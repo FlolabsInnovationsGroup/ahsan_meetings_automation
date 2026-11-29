@@ -723,6 +723,14 @@ def panel_revoke_key(key_id: str) -> dict:
     return {"revoked": True}
 
 
+@admin_router.post("/api-keys/{key_id}/delete")
+def panel_delete_key(key_id: str) -> dict:
+    """Remove a key from the list for good; an active key stops working at once."""
+    if not keys.delete(key_id):
+        raise HTTPException(status_code=404, detail="No such key.")
+    return {"deleted": True}
+
+
 @admin_router.post("/api-keys/{key_id}/rotate")
 def panel_rotate_key(key_id: str) -> dict:
     made = keys.rotate(key_id)

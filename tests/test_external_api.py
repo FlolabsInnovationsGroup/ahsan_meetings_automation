@@ -743,3 +743,19 @@ def test_audit_log_is_trimmed_to_30_days():
     path.write_text(json.dumps(old) + "\n" + json.dumps(new) + "\n", encoding="utf-8")
     assert limits.trim(now) == 1
     assert [json.loads(x)["path"] for x in path.read_text(encoding="utf-8").splitlines()] == ["/new"]
+
+
+def test_a_deleted_key_leaves_the_list_and_stops_working_at_once():
+    from fastapi.testclient import TestClient
+
+    import api.main as api_main
+    from api import keys as key_store
+
+    made = key_store.create("Gone soon", ["gadget review"])
+    client = TestClient(api_main.app)
+    auth = {"Authorization": f"Bearer {made['key']}"}
+    assert client.get("/api/v1/health", headers=auth).status_code == 200
+    assert client.post(f"/api-keys/{made['record']['id']}/delete").json() == {"deleted": True}
+    assert all(k["id"] != made["id"] for k in client.get("/api-keys").json()["keys"])
+    assert client.get("/api/v1/health", headers=auth).status_code == 401
+    assert client.post(f"/api-keys/{made['record']['id']}/delete").status_code == 404

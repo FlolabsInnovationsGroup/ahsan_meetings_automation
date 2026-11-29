@@ -127,6 +127,18 @@ def all_records() -> list[dict]:
         return _load()
 
 
+def delete(key_id: str) -> bool:
+    """Remove a key for good (an active one stops working at once). The audit
+    log keeps its past requests."""
+    with _lock:
+        keys = _load()
+        left = [k for k in keys if k["id"] != key_id]
+        if len(left) == len(keys):
+            return False
+        _save(left)
+        return True
+
+
 def revoke(key_id: str) -> bool:
     with _lock:
         keys = _load()

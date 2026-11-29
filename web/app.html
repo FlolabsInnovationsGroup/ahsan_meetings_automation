@@ -4314,6 +4314,13 @@ loadSide();
       load();
     });
     row.appendChild(rotate);
+    const del = sideEl("button", "small-btn", "Delete"); del.type = "button";
+    del.addEventListener("click", async () => {
+      if (!window.confirm(`Delete "${k.name}" for good? It stops working at once and leaves this list.`)) return;
+      const r = await call("/api-keys/" + k.id + "/delete", {});
+      if (r) load();
+    });
+    row.appendChild(del);
     return row;
   }
 
@@ -4327,8 +4334,9 @@ loadSide();
     const active = k.keys.filter((x) => !x.revoked);
     if (k.failed_auth_24h) listBox.appendChild(sideEl("p", "side-empty", `Failed key attempts in the last 24 hours: ${k.failed_auth_24h}`));
     count.textContent = active.length ? String(active.length) : "";
-    if (!k.keys.length) listBox.appendChild(sideEl("p", "side-empty", "No keys yet."));
-    k.keys.forEach((x) => listBox.appendChild(keyRow(x)));
+    // revoked keys are of no more use: only the live ones are listed
+    if (!active.length) listBox.appendChild(sideEl("p", "side-empty", "No keys yet."));
+    active.forEach((x) => listBox.appendChild(keyRow(x)));
   }
 
   form.addEventListener("submit", async (event) => {
