@@ -151,7 +151,8 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
             # is a meeting, always (no AI question)
             with _stage(job, "content_check"):
                 found = check_content(segments, duration, settings.content_min_words,
-                                      saved=job_dir / "content_check.json")
+                                      saved=job_dir / "content_check.json",
+                                      sessions=int((job.zoom_meeting or {}).get("sessions") or 1))
             if not found.has_meeting:
                 # kept on the server, never cut or posted (the autopilot skips it)
                 logger.info("job %s: no meeting in this recording (%s)", job.job_id, found.reason)
@@ -638,11 +639,29 @@ def run_zoom_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> 
     run_pipeline(job, update)
 
 
+class _Sessions:
+    """The Zoom client, but asking for a meeting returns it joined with its other
+    recording sessions (zoom.merge_sessions); everything else is the client's."""
+
+    def __init__(self, client, extra_uuids: list[str]) -> None:
+        self._client = client
+        self._extra = extra_uuids
+
+    def get_meeting(self, uuid: str) -> dict:
+        lead = self._client.get_meeting(uuid)
+        return zoom.merge_sessions(lead, [self._client.get_meeting(u) for u in self._extra])
+
+    def __getattr__(self, name: str):
+        return getattr(self._client, name)
+
+
 def _fetch_zoom_recording(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
     settings = get_settings()
     job_dir = settings.jobs_dir / job.job_id
     client = zoom.get_client()
     uuid = job.zoom_meeting_uuid or ""
+    if job.zoom_extra_uuids:  # Zoom recorded the meeting in several sessions: one recording
+        client = _Sessions(client, job.zoom_extra_uuids)
     meeting = client.get_meeting(uuid)
     # before waiting or downloading: the autopilot retries a failed meeting,
     # and each retry must not fetch gigabytes just to refuse them again

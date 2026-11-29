@@ -12,8 +12,9 @@
 	# "Authorization: Basic ..." header. Two paths are public: the privacy
 	# policy (Google requires it on the OAuth consent screen) and Zoom's
 	# webhook (Zoom's servers have no password; the app checks Zoom's
-	# signature instead, see autopilot/webhook.py).
-	@protected not path /privacy /zoom/webhook
+	# signature instead, see autopilot/webhook.py). /api/v1/* is for other
+	# servers: every caller needs a named API key (api/external.py).
+	@protected not path /privacy /zoom/webhook /api/v1/*
 	basic_auth @protected {
 		{$BASIC_AUTH_USER} {$BASIC_AUTH_HASH}
 	}

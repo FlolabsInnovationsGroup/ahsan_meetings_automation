@@ -62,6 +62,7 @@ from pipeline import run_pipeline, run_youtube_pipeline, run_zoom_pipeline
 from publish import run as publish_run
 from publish import youtube
 
+from . import external, notify
 from .auth import ApiKeyMiddleware, auth_enabled
 from .jobs import is_valid_job_id, job_store
 from .queue import (
@@ -108,6 +109,9 @@ app = FastAPI(
     openapi_url=None,
 )
 app.add_middleware(ApiKeyMiddleware)
+app.include_router(external.docs_router)  # the guide needs no key
+app.include_router(external.router)
+app.include_router(external.admin_router)
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 _STARTED_AT = time.monotonic()
@@ -279,7 +283,7 @@ def _live_zoom_job(meeting_uuid: str) -> JobRecord | None:
     return max(found, key=lambda j: _aware(j.created_at) or datetime.min.replace(tzinfo=UTC), default=None)
 
 
-def _autopilot_submit(meeting_uuid: str, allow_asr: bool) -> str | None:
+def _autopilot_submit(meeting_uuid: str, allow_asr: bool, extra_uuids: list[str] | None = None) -> str | None:
     """Start the autopilot's job for a meeting: its id, or None when busy.
     Raises PipelineError when Zoom can't be asked about it."""
     meeting = zoom.get_client().get_meeting(meeting_uuid)
@@ -300,6 +304,7 @@ def _autopilot_submit(meeting_uuid: str, allow_asr: bool) -> str | None:
             zoom_meeting_uuid=meeting_uuid,
             zoom_options_hash=_options_hash(options),
             zoom_meeting=info,
+            zoom_extra_uuids=list(extra_uuids or []),
         )
         created = _enqueue(job, run_zoom_pipeline,
                            max_wall_s=get_settings().asr_job_max_wall_s if allow_asr else None)
@@ -1572,6 +1577,10 @@ def _sweep_loop() -> None:
         _pull_forward()  # scheduled videos into earlier free slots (publish/repack.py)
         _daily_channel_check()  # starts its own thread, at most once a day
         _daily_views_pull()  # likewise (analytics/pull.py)
+        try:
+            notify.run_due()  # signed push notices to the API keys' notify URLs (api/notify.py)
+        except Exception:
+            logger.exception("API notices failed")
 
 
 @app.get("/jobs")

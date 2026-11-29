@@ -952,7 +952,7 @@ def test_the_deploy_waits_for_running_and_queued_jobs_but_not_for_a_transcript(t
 def test_the_container_healthcheck_asks_for_a_route_that_exists():
     dockerfile = (Path(__file__).resolve().parent.parent / "Dockerfile").read_text(encoding="utf-8")
     path = re.search(r"urlopen\('http://127\.0\.0\.1:8000(/[a-z]*)'", dockerfile).group(1)
-    assert path in {route.path for route in api_main.app.routes}
+    assert path in {getattr(route, "path", None) for route in api_main.app.routes}
 
 
 def test_the_job_files_zip_member_names_match_the_artifacts():

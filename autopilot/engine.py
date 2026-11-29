@@ -68,6 +68,15 @@ NOT_FOUND_GIVE_UP = timedelta(hours=24)
 OLD_GONE_ERROR = "The recording was deleted in Zoom."
 # a meeting on the never-post list leaves any of these for "skipped"
 NOT_FINAL = ("waiting_recording", "waiting_transcript", "ready", "processing", "posting", "needs_attention")
+# Zoom sometimes records one meeting as several sessions (UUIDs): sessions of
+# one meeting ID and host that start within this of each other are one meeting
+SESSION_GAP = timedelta(hours=4)
+# a joined meeting starts this long after its latest session ended (Zoom may restart it again)
+SESSION_SETTLE = timedelta(minutes=30)
+# a session this short with no speech transcript, next to a real one, is an empty room
+EMPTY_SESSION_MAX_S = 20 * 60
+# sessions of a meeting that is already being processed or done are never regrouped
+SESSION_STARTED = ("processing", "posting", "posted", "needs_attention")
 # written by deploy/auto-update.sh while it waits to restart the app
 DEPLOY_FLAG = ".deploying"
 DEPLOY_FLAG_MAX_AGE = timedelta(hours=2)
@@ -78,9 +87,10 @@ class Hooks:
     """What the autopilot needs from the API process (api/main.py)."""
 
     worker_busy: Callable[[], bool]
-    # start a job for the meeting (uuid, transcribe-with-WhisperX); its id,
-    # or None when the server is busy
-    submit: Callable[[str, bool], str | None]
+    # start a job for the meeting (uuid, transcribe-with-WhisperX, and the
+    # other Zoom sessions it joins when there are any); its id, or None when
+    # the server is busy
+    submit: Callable[..., str | None]
     # a live job someone (or the autopilot) already started for the meeting
     find_job: Callable[[str], JobRecord | None]
     get_job: Callable[[str], JobRecord | None]
@@ -748,6 +758,7 @@ class Engine:
         choice = zoom.choose_files(meeting)
         end = _recording_end(meeting, choice)
         m.recording_end = iso(end) if end else m.recording_end
+        m.recorded_s = zoom.recorded_seconds(meeting, choice) or m.recorded_s
         if not choice.parts or not choice.recording_ready:
             if end is not None and now - end > RECORDING_GIVE_UP:
                 m.state = "needs_attention"
@@ -803,8 +814,66 @@ class Engine:
             state.schedule_error = "; ".join(errors)[:300] or None
 
     # ------------------------------------------------------------- 4. start
+    def _group_sessions(self, now: datetime) -> set[str]:
+        """Zoom made several recording sessions (UUIDs) of one meeting (same
+        meeting ID and host, starting within SESSION_GAP of each other). The
+        meeting is judged and posted as a whole:
+        - an empty session (at most EMPTY_SESSION_MAX_S, no speech transcript)
+          next to a longer one or one with a transcript is skipped;
+        - two or more real sessions are joined into the first one's job, once
+          every session's recording is processed and SESSION_SETTLE has passed
+          since the last one ended;
+        - sessions of a meeting already processing or posted are never joined.
+        Returns the sessions that must wait for their group."""
+        held: set[str] = set()
+        with self.store.editing() as state:
+            for cluster in _session_clusters(state.meetings.values()):
+                started = [m for m in cluster if m.state in SESSION_STARTED]
+                open_ = [m for m in cluster if m.state in ("waiting_recording", "waiting_transcript", "ready")]
+                if not open_ or len(cluster) < 2:
+                    continue
+                real = [m for m in open_ if not _empty_session(m, cluster)]
+                for m in open_:
+                    if m not in real:
+                        self._skip_empty(m, cluster, real, now)
+                if started or len(real) < 2:
+                    continue
+                last_end = max((e for e in (parse(m.recording_end) for m in cluster) if e), default=None)
+                if (any(m.state in ("waiting_recording", "waiting_transcript") for m in real)
+                        or last_end is None or now < last_end + SESSION_SETTLE):
+                    held.update(m.uuid for m in real)
+                    continue
+                real.sort(key=lambda m: parse(m.start_time))
+                lead = next((m for m in real if m.extra_uuids), real[0])
+                for m in real:
+                    if m is lead:
+                        continue
+                    joined = [m.uuid, *m.extra_uuids]
+                    lead.extra_uuids = [*lead.extra_uuids, *[u for u in joined if u not in lead.extra_uuids]]
+                    m.extra_uuids = []
+                    m.state, m.updated_at = "skipped", iso(now)
+                    m.error = explain(
+                        m, f"Joined into the session at {_clock(lead.start_time)} UTC",
+                        why=f"Zoom recorded this meeting in {len(cluster)} sessions; the app posts them as one recording",
+                        done=f"nothing downloaded from this session on its own; the job of the session at "
+                             f"{_clock(lead.start_time)} UTC downloads it and joins it in time order",
+                        todo="nothing")
+        return held
+
+    def _skip_empty(self, m: Meeting, cluster: list[Meeting], real: list[Meeting], now: datetime) -> None:
+        main = min(real or [o for o in cluster if o is not m], key=lambda o: parse(o.start_time))
+        m.state, m.updated_at = "skipped", iso(now)
+        m.error = explain(
+            m, "Empty session of a meeting that is posted from another session",
+            why=f"Zoom recorded this meeting in {len(cluster)} sessions; this one ({_clock(m.start_time)}-"
+                f"{_clock(m.recording_end)} UTC, {_long((m.recorded_s or 0) / 60)}) has no speech transcript, "
+                f"the real meeting is the session at {_clock(main.start_time)} UTC",
+            done="nothing downloaded", todo="nothing")
+
     def _start_next(self, now: datetime) -> None:
-        ready = sorted((m for m in self.store.read().meetings.values() if m.state == "ready" and _due(m.next_try_at, now)),
+        held = self._group_sessions(now)
+        ready = sorted((m for m in self.store.read().meetings.values()
+                        if m.state == "ready" and m.uuid not in held and _due(m.next_try_at, now)),
                        key=lambda m: m.start_time or "")
         if not ready:
             return
@@ -827,7 +896,9 @@ class Engine:
         if self.hooks.worker_busy() or deploying():
             return
         try:
-            job_id = self.hooks.submit(m.uuid, m.transcript == "whisperx")
+            asr = m.transcript == "whisperx"
+            job_id = (self.hooks.submit(m.uuid, asr, list(m.extra_uuids)) if m.extra_uuids
+                      else self.hooks.submit(m.uuid, asr))
         except PipelineError as exc:
             if exc.code == "zoom_not_found":
                 self._not_found(m.uuid, now, exc, None, None)  # no list here: never a deletion
@@ -969,6 +1040,50 @@ class Engine:
 # How api/main.py's Stop everything words a job it cancelled, and the headline
 # a meeting it stopped carries.
 _STOPPED_BY_ALL = ("Cancelled by Stop everything", "Stopped by Stop everything")
+
+
+def _clock(raw: str | None) -> str:
+    stamp = parse(raw)
+    return stamp.astimezone(UTC).strftime("%H:%M") if stamp else "?"
+
+
+def _session_clusters(meetings) -> list[list[Meeting]]:
+    """Meetings that are sessions of one Zoom meeting (same meeting ID and
+    host, each starting within SESSION_GAP of another), in time order. A
+    skipped session (a person's, never-post, empty or joined) is not counted."""
+    by_key: dict[tuple[str, str], list[Meeting]] = {}
+    for m in meetings:
+        if m.meeting_id and m.host_email and m.state != "skipped" and parse(m.start_time):
+            by_key.setdefault((m.meeting_id, m.host_email.lower()), []).append(m)
+    clusters: list[list[Meeting]] = []
+    for group in by_key.values():
+        group.sort(key=lambda m: parse(m.start_time))
+        current = [group[0]]
+        for m in group[1:]:
+            if parse(m.start_time) - parse(current[-1].start_time) <= SESSION_GAP:
+                current.append(m)
+            else:
+                clusters.append(current)
+                current = [m]
+        clusters.append(current)
+    return clusters
+
+
+def _empty_session(m: Meeting, cluster: list[Meeting]) -> bool:
+    """A short session without a speech transcript, while another session of
+    the meeting has a transcript or is longer. The transcript counts as not
+    coming once the wait for it is over, or once Zoom made one for a session
+    that ended after this one (it processes sessions in order)."""
+    if m.recorded_s is None or m.recorded_s > EMPTY_SESSION_MAX_S or m.transcript == "zoom":
+        return False
+    if m.state not in ("waiting_transcript", "ready"):
+        return False
+    end = parse(m.recording_end)
+    others = [o for o in cluster if o is not m]
+    if m.state != "ready" and not any(o.transcript == "zoom" and end and (parse(o.recording_end) or end) > end
+                                      for o in others):
+        return False
+    return any(o.transcript == "zoom" or (o.recorded_s or 0) > m.recorded_s for o in others)
 
 
 def _stopped_by_all(error: str | None) -> bool:

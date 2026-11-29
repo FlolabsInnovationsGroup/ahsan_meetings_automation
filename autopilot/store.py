@@ -49,6 +49,11 @@ class Meeting(BaseModel):
     meeting_id: str | None = None
     start_time: str | None = None
     recording_end: str | None = None
+    # seconds of video Zoom recorded in this session (from its file list)
+    recorded_s: float | None = None
+    # the other sessions of the same meeting that this one's job downloads and
+    # joins into one recording (engine._group_sessions)
+    extra_uuids: list[str] = Field(default_factory=list)
     state: MeetingState = "waiting_recording"
     # "zoom" (its own transcript) or "whisperx" (we transcribe), once known
     transcript: str | None = None

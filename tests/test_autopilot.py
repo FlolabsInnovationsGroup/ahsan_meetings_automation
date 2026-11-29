@@ -32,7 +32,7 @@ PM = "pm@flomad.com"
 T0 = datetime(2026, 11, 2, 10, 0, tzinfo=UTC)  # 15:00 in Karachi
 
 
-def _meeting(uuid, start, minutes=60, transcript=True, video_ready=True, host=PM, topic="Weekly Sync"):
+def _meeting(uuid, start, minutes=60, transcript=True, video_ready=True, host=PM, topic="Weekly Sync", mid=123):
     end = start + timedelta(minutes=minutes)
     files = [{"file_type": "MP4", "recording_type": "active_speaker",
               "status": "completed" if video_ready else "processing",
@@ -42,7 +42,7 @@ def _meeting(uuid, start, minutes=60, transcript=True, video_ready=True, host=PM
         files.append({"file_type": "TRANSCRIPT", "recording_type": "audio_transcript", "status": "completed",
                       "download_url": "https://zoom.us/rec/t", "recording_start": iso(start),
                       "recording_end": iso(end)})
-    return {"uuid": uuid, "id": 123, "topic": topic, "start_time": iso(start), "duration": minutes,
+    return {"uuid": uuid, "id": mid, "topic": topic, "start_time": iso(start), "duration": minutes,
             "host_email": host, "recording_files": files}
 
 
@@ -86,6 +86,7 @@ class World:
         self.channel = FakeChannel().install(monkeypatch)
         self.busy = False
         self.submitted = []
+        self.extras = {}
         self.manual = {}
         # starting a job for these gets "not found" from Zoom
         self.submit_not_found = set()
@@ -107,13 +108,14 @@ class World:
         )
         return self.engine
 
-    def submit(self, uuid, allow_asr):
+    def submit(self, uuid, allow_asr, extra_uuids=None):
         if self.busy:
             return None
         if uuid in self.submit_not_found:
             raise PipelineError("Zoom: recording not found (HTTP 404, code 3301)", code="zoom_not_found")
         job_id = f"job{len(self.submitted) + 1}"
         self.submitted.append((uuid, allow_asr))
+        self.extras[uuid] = list(extra_uuids or [])
         api_main.job_store.create(JobRecord(job_id=job_id, status=JobStatus.QUEUED, zoom_meeting_uuid=uuid))
         return job_id
 

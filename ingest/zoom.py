@@ -565,6 +565,23 @@ def readiness(meeting: dict, choice: Choice | None = None, now: datetime | None 
     return verdict or "ready"
 
 
+def merge_sessions(lead: dict, extra: list[dict]) -> dict:
+    """Zoom sometimes records one meeting as several sessions (UUIDs), e.g. the
+    host's room closed and was opened again. One meeting record with all the
+    sessions' files, so choose_files splits them into ordered parts: the lead's
+    uuid and fields, the earliest start, the summed duration and size."""
+    sessions = [lead, *extra]
+    merged = dict(lead)
+    merged["recording_files"] = [f for s in sessions for f in (s.get("recording_files") or [])]
+    starts = [(t, s["start_time"]) for s in sessions if (t := _parse_time(s.get("start_time")))]
+    if starts:
+        merged["start_time"] = min(starts, key=lambda p: p[0])[1]
+    merged["duration"] = sum(float(s.get("duration") or 0) for s in sessions)
+    merged["total_size"] = sum(int(s.get("total_size") or 0) for s in sessions)
+    merged["session_count"] = len(sessions)
+    return merged
+
+
 def summarize(meeting: dict, now: datetime | None = None) -> dict:
     """One row of the recordings picker."""
     choice = choose_files(meeting)
@@ -599,6 +616,8 @@ def meeting_info(meeting: dict, choice: Choice | None = None) -> dict:
         "recording_type": choice.video_type,
         "transcript": choice.transcript_kind if choice.has_transcript else None,
         "segments_without_video": choice.segments_without_video,
+        # more than one when Zoom recorded the meeting in several sessions
+        "sessions": meeting.get("session_count") or 1,
         "parts": [
             {
                 "recording_type": p.video.get("recording_type"),

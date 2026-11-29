@@ -336,6 +336,9 @@ class JobRecord(BaseModel):
     zoom_meeting_uuid: str | None = None
     zoom_options_hash: str | None = None
     zoom_meeting: dict | None = None
+    # Zoom made several recording sessions (UUIDs) of one meeting: the other
+    # sessions this job downloads and joins to its own, in time order
+    zoom_extra_uuids: list[str] = Field(default_factory=list)
     # The day the meeting happened, "YYYY-MM-DD" (Zoom start_time, YouTube
     # upload date, a date in an upload's title, else the job's creation day).
     # Stored once, so the final video's name (Final_<Meeting>_<date>_Youtube.mp4,

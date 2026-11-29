@@ -41,7 +41,9 @@ def auth_enabled() -> bool:
 def _authorized(scope: Scope) -> bool:
     token = get_settings().hc_api_token
     conn = HTTPConnection(scope)  # headers and cookies only; never touches the body
-    if not token or conn.url.path in PUBLIC_PATHS:
+    # /api/v1/* is for other servers: it takes only a named key (api/external.py),
+    # never HC_API_TOKEN, so this check lets it through to that one
+    if not token or conn.url.path in PUBLIC_PATHS or conn.url.path.startswith("/api/v1/"):
         return True
     supplied = conn.headers.get(API_KEY_HEADER) or unquote(conn.cookies.get(API_KEY_COOKIE) or "")
     return hmac.compare_digest(supplied.encode(), token.encode())

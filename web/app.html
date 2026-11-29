@@ -507,6 +507,12 @@
   .retention-row input:focus { outline: 2px solid var(--blue); outline-offset: 2px; }
   .retention-row .small-btn { padding: 4px 10px; font-size: 11.5px; }
   .retention .side-empty { margin-top: 6px; line-height: 1.5; }
+  .api-keys input[type=text], .api-keys input[type=url] { width: 100%; box-sizing: border-box; margin: 2px 0 8px; }
+  .api-keys fieldset { border: 1px solid var(--line, #8885); margin: 6px 0; padding: 6px 8px; }
+  .api-check { display: block; font-size: 12.5px; margin: 3px 0; }
+  .api-key-row { border-top: 1px solid var(--line, #8885); padding: 8px 0; font-size: 12.5px; }
+  .api-key-row .small-btn { margin: 4px 4px 0 0; }
+  .api-shown code { display: block; word-break: break-all; padding: 6px; margin: 4px 0; background: #8881; }
   .never-post textarea {
     display: block; width: 100%; box-sizing: border-box; resize: vertical; margin-bottom: 6px; padding: 5px 8px;
     background: var(--bond-dim); border: 1.5px dashed var(--ink-muted); color: var(--ink);
@@ -852,6 +858,28 @@
       <details class="side-section" id="postedSection">
         <summary class="side-sub">Posted <span class="side-count" id="postedCount"></span></summary>
         <div id="postedList"><p class="side-empty">Loading…</p></div>
+      </details>
+      <details class="side-section" id="apiKeysSection">
+        <summary class="side-sub">API access <span class="side-count" id="apiKeysCount"></span></summary>
+        <div class="retention pub-set api-keys">
+          <p class="side-empty">Lets another server read the edited meetings (read-only). Send the developer the key and <a href="/api/v1/docs" target="_blank" rel="noopener">the guide</a>.</p>
+          <div id="apiKeyShown" hidden></div>
+          <div id="apiKeysList"><p class="side-empty">Open to load.</p></div>
+          <form id="apiKeyForm" class="api-key-form">
+            <p class="side-sub">New key</p>
+            <label for="apiKeyName">Name (who it is for)</label>
+            <input type="text" id="apiKeyName" maxlength="80" autocomplete="off" />
+            <fieldset><legend>Teams it may see</legend>
+              <label class="api-check"><input type="checkbox" id="apiKeyAll" /> All teams, including ones added later</label>
+              <div id="apiKeyTeams"></div>
+            </fieldset>
+            <label class="api-check"><input type="checkbox" id="apiKeyPrivate" /> Include private meetings</label>
+            <p class="side-empty">Needed for any team set to Archive or Never, and for meetings on the never-post list. Off by default.</p>
+            <label for="apiKeyNotify">Notify URL (optional, https)</label>
+            <input type="url" id="apiKeyNotify" placeholder="https://their-server.example.com/hook" autocomplete="off" />
+            <button type="submit" class="small-btn">Create key</button>
+          </form>
+        </div>
       </details>
       <details class="side-section" id="jobsSection">
         <summary class="side-sub">Jobs on the server <span class="side-count" id="jobsCount"></span></summary>
@@ -4147,6 +4175,182 @@ loadSide();
     };
   }
   load();
+})();
+</script>
+<script>
+// API access (side panel): named keys for the read-only /api/v1 API.
+// Built with createElement and textContent only. A new key and its signing
+// secret are shown once, right after they are made, and never again.
+(function () {
+  const section = document.getElementById("apiKeysSection");
+  const listBox = document.getElementById("apiKeysList");
+  const shown = document.getElementById("apiKeyShown");
+  const count = document.getElementById("apiKeysCount");
+  const form = document.getElementById("apiKeyForm");
+  const teamsBox = document.getElementById("apiKeyTeams");
+  const allBox = document.getElementById("apiKeyAll");
+  let teams = [];
+  let loaded = false;
+
+  try { section.open = localStorage.getItem("hc_side_apiKeysSection") === "open"; } catch (e) { /* closed */ }
+  section.addEventListener("toggle", () => {
+    try { localStorage.setItem("hc_side_apiKeysSection", section.open ? "open" : "closed"); } catch (e) { /* not important */ }
+    if (section.open) load();
+  });
+
+  async function call(path, payload) {
+    clearError();
+    try {
+      const res = await fetch(path, {
+        method: payload === undefined ? "GET" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: payload === undefined ? undefined : JSON.stringify(payload),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) { showError(typeof body.detail === "string" ? body.detail : "That didn't work."); return null; }
+      return body;
+    } catch (e) {
+      showError("Can't reach the server: " + e.message);
+      return null;
+    }
+  }
+
+  const TIER_NAMES = { public: "Public", archive: "Archive", never: "Never" };
+  function teamChecks(box, chosen) {
+    box.textContent = "";
+    teams.forEach((t) => {
+      const label = document.createElement("label");
+      label.className = "api-check";
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.value = t.key;
+      input.checked = chosen.includes(t.key);
+      label.append(input, ` ${t.label} (${TIER_NAMES[t.tier] || "no tier yet"})`);
+      box.appendChild(label);
+    });
+    if (!teams.length) box.appendChild(sideEl("p", "side-empty", "No teams yet. They appear as meetings are seen."));
+  }
+  const ticked = (box) => [...box.querySelectorAll("input:checked")].map((i) => i.value);
+
+  function showOnce(title, value) {
+    const row = sideEl("div", "api-shown");
+    row.appendChild(sideEl("strong", "", title));
+    row.appendChild(sideEl("code", "", value));
+    const copy = sideEl("button", "small-btn", "Copy");
+    copy.type = "button";
+    copy.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(value); copy.textContent = "Copied"; } catch (e) { copy.textContent = "Select and copy by hand"; }
+    });
+    row.appendChild(copy);
+    shown.appendChild(row);
+  }
+
+  function keyRow(k) {
+    const row = sideEl("div", "api-key-row");
+    row.appendChild(sideEl("strong", "", k.name + (k.revoked ? " (revoked)" : "")));
+    const names = k.all_teams ? "All teams" : (k.teams || []).map((key) => (teams.find((t) => t.key === key) || { label: key }).label).join(", ");
+    row.appendChild(sideEl("div", "", "Teams: " + names + (k.include_private ? " · includes private meetings" : "")));
+    row.appendChild(sideEl("div", "", `Created ${sideTime(k.created_at)} · last used ${k.last_used_at ? sideTime(k.last_used_at) : "never"}`));
+    if (k.usage) {
+      const u = k.usage;
+      row.appendChild(sideEl("div", "", `Last IP ${u.last_ip || "none yet"} · today: ${u.requests_today} requests, ${u.downloads_today} downloads, ${u.gb_today} GB`));
+    }
+    if (k.notify_url) {
+      const d = k.last_delivery;
+      row.appendChild(sideEl("div", "", "Notices to " + k.notify_url + " · " + (d ? `last: ${d.event} ${d.ok ? "delivered" : "failed (" + d.detail + ")"} ${sideTime(d.at)}` : "none sent yet")));
+    }
+    if (k.revoked) return row;
+    const edit = sideEl("details", "");
+    edit.appendChild(sideEl("summary", "", "Edit"));
+    const box = sideEl("div", "");
+    const all = document.createElement("input"); all.type = "checkbox"; all.checked = !!k.all_teams;
+    const allLabel = sideEl("label", "api-check"); allLabel.append(all, " All teams, including ones added later");
+    const tb = sideEl("div", ""); teamChecks(tb, k.teams || []);
+    const priv = document.createElement("input"); priv.type = "checkbox"; priv.checked = !!k.include_private;
+    const privLabel = sideEl("label", "api-check"); privLabel.append(priv, " Include private meetings (needed for Archive or Never teams)");
+    const url = document.createElement("input"); url.type = "url"; url.value = k.notify_url || ""; url.placeholder = "Notify URL (https), empty = none";
+    const num = (label, value, hint) => {
+      const input = document.createElement("input"); input.type = "number"; input.min = "0"; input.step = "any"; input.value = value; input.title = hint;
+      const wrap = sideEl("label", "api-check"); wrap.append(label + " ", input);
+      return [wrap, input];
+    };
+    const lim = k.limits || {};
+    const [rateLabel, rate] = num("Requests per minute", k.rate_per_min || "", "Empty = " + lim.per_minute);
+    const [dlLabel, dls] = num("Downloads per hour", k.downloads_per_hour || "", "Empty = default");
+    const [gbLabel, gb] = num("GB per day", k.gb_per_day || "", "Empty = default");
+    const allow = document.createElement("input"); allow.type = "text"; allow.value = (k.ip_allowlist || []).join(", ");
+    allow.placeholder = "Allowed IPs or ranges, comma-separated; empty = any";
+    const save = sideEl("button", "small-btn", "Save"); save.type = "button";
+    save.addEventListener("click", async () => {
+      const r = await call("/api-keys/" + k.id, { teams: ticked(tb), all_teams: all.checked, include_private: priv.checked, notify_url: url.value.trim() || null, clear_notify_url: !url.value.trim(),
+        rate_per_min: Number(rate.value) || 0, downloads_per_hour: Number(dls.value) || 0, gb_per_day: Number(gb.value) || 0, ip_allowlist: allow.value });
+      if (r) load();
+    });
+    box.append(allLabel, tb, privLabel, url, rateLabel, dlLabel, gbLabel, allow, save);
+    edit.appendChild(box);
+    row.appendChild(edit);
+    if (k.notify_url) {
+      const test = sideEl("button", "small-btn", "Send test"); test.type = "button";
+      test.addEventListener("click", async () => { const r = await call("/api-keys/" + k.id + "/test", {}); if (r) load(); });
+      row.appendChild(test);
+    }
+    const revoke = sideEl("button", "small-btn", "Revoke"); revoke.type = "button";
+    revoke.addEventListener("click", async () => {
+      if (!window.confirm(`Revoke "${k.name}"? Whoever uses it is locked out at once.`)) return;
+      const r = await call("/api-keys/" + k.id + "/revoke", {});
+      if (r) load();
+    });
+    row.appendChild(revoke);
+    const rotate = sideEl("button", "small-btn", "Rotate"); rotate.type = "button";
+    rotate.addEventListener("click", async () => {
+      if (!window.confirm(`Make a new key for "${k.name}" and revoke the old one now? Whoever uses the old key is locked out at once.`)) return;
+      const r = await call("/api-keys/" + k.id + "/rotate", {});
+      if (!r) return;
+      shown.textContent = "";
+      shown.hidden = false;
+      shown.appendChild(sideEl("p", "side-empty", "New key for " + k.name + ". Copy it now; it is not shown again. The old key no longer works."));
+      showOnce("API key", r.key);
+      showOnce("Example", `curl -H "Authorization: Bearer ${r.key}" ${location.origin}/api/v1/meetings`);
+      load();
+    });
+    row.appendChild(rotate);
+    return row;
+  }
+
+  async function load() {
+    const [s, k] = await Promise.all([call("/series"), call("/api-keys")]);
+    if (!k) return;
+    teams = ((s && s.rows) || []).map((r) => ({ key: r.key, label: r.label, tier: r.tier })).sort((a, b) => a.label.localeCompare(b.label));
+    if (!loaded || !teamsBox.childElementCount) teamChecks(teamsBox, ticked(teamsBox));
+    loaded = true;
+    listBox.textContent = "";
+    const active = k.keys.filter((x) => !x.revoked);
+    if (k.failed_auth_24h) listBox.appendChild(sideEl("p", "side-empty", `Failed key attempts in the last 24 hours: ${k.failed_auth_24h}`));
+    count.textContent = active.length ? String(active.length) : "";
+    if (!k.keys.length) listBox.appendChild(sideEl("p", "side-empty", "No keys yet."));
+    k.keys.forEach((x) => listBox.appendChild(keyRow(x)));
+  }
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const r = await call("/api-keys", {
+      name: document.getElementById("apiKeyName").value,
+      teams: ticked(teamsBox),
+      all_teams: allBox.checked,
+      include_private: document.getElementById("apiKeyPrivate").checked,
+      notify_url: document.getElementById("apiKeyNotify").value.trim() || null,
+    });
+    if (!r) return;
+    shown.textContent = "";
+    shown.hidden = false;
+    shown.appendChild(sideEl("p", "side-empty", "Copy these now. They are not shown again."));
+    showOnce("API key", r.key);
+    if (r.record.notify_url) showOnce("Signing secret (for notices)", r.signing_secret);
+    showOnce("Example", `curl -H "Authorization: Bearer ${r.key}" ${location.origin}/api/v1/meetings`);
+    form.reset();
+    teamChecks(teamsBox, []);
+    load();
+  });
 })();
 </script>
 </body>

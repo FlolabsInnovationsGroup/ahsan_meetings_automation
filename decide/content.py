@@ -32,16 +32,18 @@ def _fmt(seconds: float) -> str:
 
 
 def check_content(segments: list[Segment], duration_s: float, min_words: int,
-                  saved: Path | None = None) -> ContentCheck:
+                  saved: Path | None = None, sessions: int = 1) -> ContentCheck:
     """Count the words; the verdict is written to `saved` for the record
     (it is counted again every time: it costs nothing, and an old verdict
     from the AI must never skip a meeting)."""
     words = sum(len(s.text.split()) for s in segments)
+    # a meeting Zoom recorded in several sessions is counted as a whole
+    recording = f"{_fmt(duration_s)} of recording" + (f" across {sessions} Zoom sessions" if sessions > 1 else "")
     if words < min_words:
-        result = ContentCheck(False, f"only {words} words are spoken in {_fmt(duration_s)} of recording "
+        result = ContentCheck(False, f"only {words} words are spoken in {recording} "
                                      f"(a meeting needs at least {min_words})", words)
     else:
-        result = ContentCheck(True, f"{words} words are spoken in {_fmt(duration_s)} of recording", words)
+        result = ContentCheck(True, f"{words} words are spoken in {recording}", words)
     if saved is not None:
         try:
             saved.write_text(json.dumps(asdict(result)), encoding="utf-8")

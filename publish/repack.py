@@ -135,7 +135,7 @@ def _round(now: datetime) -> dict:
         when = schedule.rfc3339(new.at)
         outcome = optional.call("edit", UNITS, lambda vid=held.video_id, w=when: youtube_set(vid, w))
         if outcome.status != optional.DONE or not outcome.value:
-            schedule.keep(old)  # YouTube still has the old time
+            schedule.keep(old, now=now)  # YouTube still has the old time
             if outcome.status in (optional.STOP_ALL, optional.NEEDS_RECONNECT) or (
                     outcome.status == optional.RETRY and outcome.retry_at is not None
                     and "quota" in outcome.reason):
@@ -179,7 +179,7 @@ def pull_back_listed(now: datetime) -> int:
                 break
             continue
         _pulled.add(upload.video_id)
-        schedule.release(upload.key)
+        schedule.release(upload.key, now=now)
         if outcome.value:
             changed += 1
             logger.warning("made %s (%s) private: %s", upload.video_id, upload.key, why)
