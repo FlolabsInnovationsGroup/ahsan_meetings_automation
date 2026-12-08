@@ -106,29 +106,27 @@ def test_booking_does_not_move_a_slot_when_the_ledger_will_refuse_the_upload():
 # ------------------------------------------------- never-post words in what goes out
 
 
-def test_a_manual_publish_with_a_never_post_word_in_the_title_is_refused():
+def test_a_never_post_word_in_a_typed_title_or_description_no_longer_refuses_a_publish():
+    # only the meeting's title decides never-post (owner, 2026-12-08)
     _connect_fake_channel()
     job = _finished_job()
-    with pytest.raises(publish_run.PublishRefused) as info:
-        publish_run.build_plan(job, title="Keeping investor demo keys safe", privacy="private")
-    assert info.value.status_code == 400 and '"investor"' in str(info.value)
-    with pytest.raises(publish_run.PublishRefused) as info:
-        publish_run.build_plan(job, title="Fine title", description="A confidential pricing talk", privacy="private")
-    assert '"confidential"' in str(info.value)
+    assert publish_run.build_plan(job, title="Keeping investor demo keys safe", privacy="private") is not None
+    assert publish_run.build_plan(job, title="Fine title", description="A confidential pricing talk",
+                                  privacy="private") is not None
 
 
 def test_the_apps_own_team_line_and_the_owners_links_are_not_looked_at():
     pub_settings.save({"links_text": "Our private beta: https://flolabs.example/join"})
     assert publish_run.listed_words("Moving to Redis", f"Notes.\n{describe.ORG_LINE}\nOur private beta: https://flolabs.example/join") is None
-    assert publish_run.listed_words("Moving to Redis", "Notes about the private beta") == "private"
+    assert publish_run.listed_words("Moving to Redis", "Notes about the private beta") is None  # only the meeting's title decides never-post (owner, 2026-12-08)
 
 
-def test_the_autopilot_holds_a_meeting_whose_suggested_words_have_a_listed_word(monkeypatch):
+def test_a_listed_word_in_the_suggested_words_no_longer_holds_a_meeting(monkeypatch):
+    # only the meeting's title decides never-post (owner, 2026-12-08)
     job = _finished_job()
     assert publish_run.suggested_words_listed(job) is None
     monkeypatch.setattr(describe, "short_title", lambda info, job: "Keeping demo keys private")
-    why = publish_run.suggested_words_listed(job)
-    assert why is not None and '"private"' in why and "never-post list" in why
+    assert publish_run.suggested_words_listed(job) is None
 
 
 def test_the_last_check_before_an_upload_also_looks_at_the_zoom_topic_and_id(monkeypatch):

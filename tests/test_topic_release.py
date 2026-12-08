@@ -248,10 +248,9 @@ def test_build_plan_refuses_a_never_team_and_checks_the_cut(channel):
     with pytest.raises(publish_run.PublishRefused) as refused:
         publish_run.build_plan(job, topics=[(1, "A title with <angle>", None)])
     assert refused.value.status_code == 400
+    # only the meeting's title decides never-post (owner, 2026-12-08): a listed word in a cut's words is fine
     never_post.set_entries(["investor"])
-    with pytest.raises(publish_run.PublishRefused) as refused:
-        publish_run.build_plan(job, topics=[(1, "A fine title", "words about the investor")])
-    assert refused.value.status_code == 400 and "never-post" in str(refused.value)
+    assert publish_run.build_plan(job, topics=[(1, "A fine title", "words about the investor")]) is not None
 
 
 def test_build_plan_says_410_when_the_cut_file_is_gone(channel):
@@ -356,11 +355,11 @@ def test_plan_everything_leaves_out_a_cut_that_is_posted_skipped_blocked_or_has_
     assert publish_run.plan_everything(other, "public", "autopilot") is not None
 
 
-def test_suggested_words_listed_finds_a_never_post_word_in_the_cut(monkeypatch):
+def test_a_never_post_word_in_the_cut_no_longer_holds_it(monkeypatch):
+    # only the meeting's title decides never-post (owner, 2026-12-08)
     monkeypatch.setattr(never_post, "entries", lambda: ["investor"])
     job = _cut_job([topic_row(hook="The investor wanted a cheaper store.")])
-    why = publish_run.suggested_words_listed(job)
-    assert why is not None and "topic cut 1" in why and "investor" in why
+    assert publish_run.suggested_words_listed(job) is None
     assert publish_run.suggested_words_listed(_cut_job(job_id="pub-2")) is None
 
 
@@ -413,9 +412,9 @@ def test_publish_options_list_the_cuts_for_the_page():
     assert row["title"] == "Moving the session store to Redis | FloLabs IoT"
     assert row["at"] == "01:40" and row["duration_s"] == 100
     assert options["topic_cuts"] == {"on": True, "front_door": True}
-    # a cut with a never-post word starts unticked
+    # a cut with a never-post word in its words still starts ticked (only the meeting's title decides never-post (owner, 2026-12-08))
     never_post.set_entries(["redis"])
-    assert publish_run.publish_options(job)["topics"][0]["ok"] is False
+    assert publish_run.publish_options(job)["topics"][0]["ok"] is True
 
 
 def test_a_job_that_was_posted_before_topic_cuts_loads_and_publishes(channel):
