@@ -56,11 +56,11 @@ def test_order_is_named_tools_then_field_then_team_with_the_brand_last():
     assert _full_tags(job) == ["#Redis", "#Robotics", "#Engineering", "#RoboticsAndDev", "#FloLabs"]
 
 
-def test_default_is_five_and_the_line_never_passes_the_setting():
-    assert pub_settings.DEFAULTS.hashtags_max == 5
+def test_default_is_ten_and_the_line_never_passes_the_setting():
+    assert pub_settings.DEFAULTS.hashtags_max == 10
     row = _row(1, title="Moving ESP32 and FloBrain from Redis to Kafka with Docker", hook="Why Postgres and Grafana beat Nginx with Celery, Pytest and Vite.")
     tags = _short_tags(_job(rows=[row]))
-    assert len(tags) == 5 and tags[-1] == "#FloLabs" and tags[0] == "#ESP32"
+    assert len(tags) == 10 and tags[-1] == "#FloLabs" and tags[0] == "#ESP32"
 
 
 def test_three_hashtags_are_two_topic_ones_and_the_brand_last():
@@ -227,7 +227,7 @@ def test_a_registry_team_keeps_its_own_hashtags_after_the_field_and_the_brand_la
     from publish import series
 
     series.set_row("robotics and dev", hashtags=["#RoboLab", "#Builders"])
-    assert _short_tags(_job(rows=[_row(1)])) == ["#Redis", "#Robotics", "#Engineering", "#RoboLab", "#FloLabs"]
+    assert _short_tags(_job(rows=[_row(1)])) == ["#Redis", "#Robotics", "#Engineering", "#RoboLab", "#Builders", "#FloLabs"]
 
 
 # ------------------------------------------------------ description limits

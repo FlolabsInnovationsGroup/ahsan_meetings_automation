@@ -844,7 +844,8 @@ def _hashtags(job: JobRecord, extra: str | list[str] | tuple[str, ...] = ()) -> 
     `extra` tools and topics said in the video (each "#Name"), the team's field,
     the team's own tags, and #FloLabs always last. Each is letters and digits
     only, at most 30 characters, never #shorts, and appears once (any case).
-    YouTube shows the first three above the title and ignores them all past 60."""
+    YouTube shows the first three above the title and ignores ALL of them when
+    a video has more than 15 (the setting's top)."""
     limit = pub_settings.current().hashtags_max
     if limit <= 0:
         return ""
@@ -957,6 +958,33 @@ def _summary_lines(job: JobRecord) -> list[str]:
     return lines
 
 
+def _ai_body(job: JobRecord, kind: str, index: int | None, title: str, text: str, chapters: list[str]) -> str:
+    """The AI-written body of a description (publish/longdesc.py), "" when the
+    ai_descriptions setting is off or it could not be made: the template
+    summary is used then."""
+    try:
+        from publish import longdesc
+
+        return longdesc.body_for(job, kind=kind, index=index, title=title, team=_team_name(job), text=text,
+                                 chapters=chapters, meeting=job.title or "")
+    except Exception:  # a nicety must never stop a publish
+        logger.warning("long description failed for job %s", getattr(job, "job_id", "?"), exc_info=True)
+        return ""
+
+
+def _shrink(body: str, fits) -> str:
+    """The longest start of `body`, in whole lines (never a heading without its
+    bullets), for which fits(text) is true; "" when none."""
+    lines = body.splitlines()
+    while lines:
+        lines.pop()
+        while lines and (not lines[-1] or (lines[-1].endswith(":") and not lines[-1].startswith("- "))):
+            lines.pop()
+        if lines and fits("\n".join(lines)):
+            return "\n".join(lines)
+    return ""
+
+
 def full_description(job: JobRecord) -> str:
     """What a viewer and a search engine read about the full video: (topic_first)
     a short summary, then the chapters, then links and hashtags. The chapters
@@ -967,11 +995,21 @@ def full_description(job: JobRecord) -> str:
     summary = "\n".join(_summary_lines(job)) if cfg.title_style == "topic_first" else ""
     tags = _hashtags(job, named_hashtags(job, "full")) if cfg.hashtags else ""
     links = cfg.links_text.strip()
+    ai = ""
+    if cfg.ai_descriptions:
+        from publish import longdesc
+
+        ai = _ai_body(job, "full", None, full_title(job), longdesc.meeting_text(job, longdesc.LIMITS["full"][2]),
+                      _chapter_entries(job))
 
     def build(summary_text: str, links_text: str) -> str:
         return "\n\n".join(p for p in (summary_text, chapters, links_text, tags) if p)
 
     budget = DESCRIPTION_LIMIT - SHORTS_ROOM
+    if ai:  # the AI body gives way first, whole lines at a time; chapters are never cut
+        summary = ai
+        if len(build(summary, links).encode("utf-8")) > budget:
+            summary = _shrink(ai, lambda t: len(build(t, links).encode("utf-8")) <= budget)
     text = build(summary, links)
     if len(text.encode("utf-8")) > budget and links:  # links go first: keep as many whole lines as fit
         kept: list[str] = []
@@ -1084,22 +1122,28 @@ def topic_description(info: TopicInfo, job: JobRecord, full_url: str | None = No
     if full_url:
         at = full_at_s if full_at_s is not None else info.at_s
         rest.append(f"Full meeting: {full_url}?t={at}" if at else f"Full meeting: {full_url}")
-    intro = "\n\n".join(p for p in (hook, "\n".join(rest)) if p)
+    ai = ""
+    if cfg.ai_descriptions:
+        ai = _ai_body(job, "topic", info.index, topic_title(info, job), info.text,
+                      [t for _, t in topic_chapters(info)])
     chapters = _redacted_chapters("\n".join(f"{fmt_clock(t)} {title}" for t, title in topic_chapters(info)))
     tags = _hashtags(job, named_hashtags(job, "topic", info.index)) if cfg.hashtags else ""
     links = cfg.links_text.strip()
 
-    def build(links_text: str) -> str:
+    def build(links_text: str, body: str = "") -> str:
+        intro = "\n\n".join(p for p in (hook, body, "\n".join(rest)) if p)
         return "\n\n".join(p for p in (intro, chapters, links_text, tags) if p)
 
-    text = build(links)
+    if ai and len(build(links, ai).encode("utf-8")) > DESCRIPTION_LIMIT:
+        ai = _shrink(ai, lambda t: len(build(links, t).encode("utf-8")) <= DESCRIPTION_LIMIT)
+    text = build(links, ai)
     if len(text.encode("utf-8")) > DESCRIPTION_LIMIT and links:
         kept: list[str] = []
         for line in links.splitlines():
-            if len(build("\n".join([*kept, line])).encode("utf-8")) > DESCRIPTION_LIMIT:
+            if len(build("\n".join([*kept, line]), ai).encode("utf-8")) > DESCRIPTION_LIMIT:
                 break
             kept.append(line)
-        text = build("\n".join(kept))
+        text = build("\n".join(kept), ai)
     return text
 
 
@@ -1127,6 +1171,7 @@ def short_description(info: ShortInfo, job: JobRecord, full_url: str | None = No
     hook = "" if _leaks(info.hook) else one_line(info.hook, 300)
     if hook:
         lines += [hook, ""]
+    lines += _short_body_lines(info, job)
     topic = _topic(job)
     day = "" if date_in_text(topic) is not None else f" ({meeting_date(job)})"
     lines.append(f"From the full meeting: {topic}{day}" if topic else f"From the full meeting{day}")
@@ -1143,11 +1188,20 @@ def short_description(info: ShortInfo, job: JobRecord, full_url: str | None = No
     return "\n".join(lines)
 
 
+def _short_body_lines(info: ShortInfo, job: JobRecord) -> list[str]:
+    """The AI body of a Short's description and a blank line, or []."""
+    if not pub_settings.current().ai_descriptions:
+        return []
+    body = _ai_body(job, "short", info.index, short_title(info, job), info.text, [])
+    return [body, ""] if body else []
+
+
 def _short_description_cut(info: ShortInfo, job: JobRecord, cut_url: str, cut_at_s: int | None) -> str:
     lines: list[str] = []
     hook = "" if _leaks(info.hook) else one_line(info.hook, 300)
     if hook:
         lines += [hook, ""]
+    lines += _short_body_lines(info, job)
     topic = _topic(job)
     day = "" if date_in_text(topic) is not None else f" ({meeting_date(job)})"
     lines.append(f"From the full meeting: {topic}{day}" if topic else f"From the full meeting{day}")

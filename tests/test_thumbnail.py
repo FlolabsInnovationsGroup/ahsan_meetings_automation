@@ -75,14 +75,15 @@ def test_the_label_is_two_to_five_words(tmp_path):
         assert thumbnail.label_for(job, "short", {"index": 1}) is None
 
 
-def test_a_label_with_a_name_an_unsaid_number_or_a_never_post_word_is_dropped(tmp_path):
+def test_a_label_with_a_name_or_an_unsaid_number_is_dropped_but_a_never_post_word_is_fine(tmp_path):
     job = _job(tmp_path, shorts=[_short_row(1, "Maria fixed the cache", "we fixed the cache today")],
                speakers=["Maria Lopez"])
     assert thumbnail.label_for(job, "short", {"index": 1}) is None
     job = _job(tmp_path, shorts=[_short_row(1, "Cut costs by 80 percent", "we cut costs by half")])
     assert thumbnail.label_for(job, "short", {"index": 1}) is None
+    # only the meeting's title decides never-post (owner, 2026-12-08): a listed word said in it is fine
     job = _job(tmp_path, shorts=[_short_row(1, "Investor update this week", "the investor update this week")])
-    assert thumbnail.label_for(job, "short", {"index": 1}) is None
+    assert thumbnail.label_for(job, "short", {"index": 1}) is not None
     job = _job(tmp_path, shorts=[_short_row(1, "Angle <b> brackets here", "angle brackets here")])
     assert thumbnail.label_for(job, "short", {"index": 1}) is None
 
@@ -553,14 +554,14 @@ def test_a_title_that_fails_a_check_gives_no_design(tmp_path, costs, change):
     assert costs  # the call still cost something and is recorded
 
 
-def test_a_title_naming_a_person_or_a_never_post_word_gives_no_design(tmp_path, costs):
+def test_a_title_naming_a_person_gives_no_design_but_a_never_post_word_is_fine(tmp_path, costs):
     job = _said_job(tmp_path, speakers=["Maria Lopez"])
     got, _ = _ask(job, {**GOOD, "title_lines": ["Maria moves", "the session store"]})
     assert got is None
     corpus = SAID + " investor update"
     caller = FakeCaller({**GOOD, "title_lines": ["Investor update", "session store"]})
     assert thumbdesign.ask(_said_job(tmp_path, "job2"), title="x", hook="", team="", excerpt="", corpus=corpus,
-                           caller=caller) is None
+                           caller=caller) is not None  # only the meeting's title decides never-post
 
 
 def test_a_bad_subtitle_is_dropped_but_a_good_title_stays(tmp_path, costs):
@@ -697,7 +698,7 @@ def test_card_only_ignores_a_good_frame(tmp_path, design_ai):
 
 
 def test_no_safe_words_gives_the_neutral_team_card_never_an_empty_one(tmp_path, design_ai):
-    titles = ("", "Investor update for the board | FloLabs Space", "日本語のタイトル | FloLabs Space")
+    titles = ("", "日本語のタイトル | FloLabs Space")
     for n, title in enumerate(titles, start=10):
         task = _build(tmp_path, _cfg(thumbnail_mode="custom", thumbnail_ai=False), title=title, n=n)
         assert task.state == extras.WAITING and Path(task.file).is_file(), title
@@ -770,7 +771,7 @@ def test_a_card_with_a_label_or_not_posted_by_the_app_is_left_alone(tmp_path, de
 
 
 def test_a_video_with_no_safe_words_is_redone_with_the_neutral_card(tmp_path, design_ai):
-    task_id, _i, _u = _old_empty_card_task(1, title="Investor update | FloLabs Space")
+    task_id, _i, _u = _old_empty_card_task(1, title="日本語のタイトル | FloLabs Space")
     assert thumbnail.redo_empty_cards() is True
     task = extras._get(task_id)
     assert task.state == extras.WAITING and task.data["redo"] is True and task.data["design"] == "neutral"

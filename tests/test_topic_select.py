@@ -149,12 +149,13 @@ def test_stands_alone_gate_and_unknown_passes():
     assert len(run([moment(0, 400, 1000, stands_alone=None, screen_hook=None)])) == 1
 
 
-def test_never_post_word_in_a_chapter_title_blocks_the_candidate():
+def test_a_never_post_word_in_a_chapter_title_no_longer_blocks_the_candidate():
+    # only the meeting's title decides never-post (owner, 2026-12-08)
     _, chapters = plain()
-    blocked = [Chapter(start=c.start, title="Weekly operations review") for c in chapters]
+    said = [Chapter(start=c.start, title="Weekly operations review") for c in chapters]
     mo = [moment(0, 400, 1000)]
-    assert run(mo, chapters=blocked, never_words=["operations"]) == []
-    assert len(run(mo, chapters=blocked, never_words=["payroll"])) == 1
+    assert len(run(mo, chapters=said, never_words=["operations"])) == 1
+    assert len(run(mo, chapters=said, never_words=["payroll"])) == 1
 
 
 def test_moment_must_overlap_sixty_percent_of_its_own_length():

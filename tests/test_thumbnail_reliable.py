@@ -181,10 +181,11 @@ def test_the_neutral_card_is_the_team_the_series_name_and_the_brand(tmp_path):
     assert data["design"] == "neutral" and data["label"] == "Space" and out.is_file()
 
 
-def test_a_never_post_series_name_is_not_drawn_on_the_neutral_card(tmp_path):
+def test_a_never_post_word_in_a_series_name_no_longer_hides_it_on_the_neutral_card(tmp_path):
+    # only the meeting's title decides never-post (owner, 2026-12-08)
     never_post.set_entries(["secret"])
     data = thumbnail._neutral_card("Secret", "3A5BA0", tmp_path / "n.jpg", thumbnail.SIZE_FULL)
-    assert data["label"] == thumbnail.BRAND
+    assert data["label"] != thumbnail.BRAND
 
 
 # ------------------------------------------------------------- 7: dedupe on the video id

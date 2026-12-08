@@ -181,9 +181,17 @@ def match(topic: str | None, meeting_id: object = None, listed: list[str] | None
 
 
 def match_words(text: str | None, listed: list[str] | None = None) -> str | None:
-    """The first word or phrase of the never-post list found in `text` (a
-    title or a description that is about to go out), or None. Zoom IDs are not
-    looked for: they name a meeting, not words."""
+    """Text that goes out (a generated title, description, hashtag or label) is
+    no longer checked against the list: owner, 2026-12-08: "if someone in the
+    meeting says a never-post word that's fine, it's the title of the meeting we
+    need to check". Only the meeting's own title and Zoom ID decide (match,
+    match_job, personal_room). Always None; `words_in` keeps the old search."""
+    return None
+
+
+def words_in(text: str | None, listed: list[str] | None = None) -> str | None:
+    """The first word or phrase of the never-post list found in `text`, or
+    None (Zoom IDs are not looked for). Not used to block anything any more."""
     found = f" {_words(text or '')} "
     for entry in entries() if listed is None else listed:
         if _as_zoom_id(entry) is None and _words(entry) and f" {_words(entry)} " in found:

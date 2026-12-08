@@ -2866,7 +2866,8 @@ const PUB_GROUPS = [
     ["title_style", "select", "Title style", "How each video is named.",
       [["topic_first", "Topic first, then the team (recommended)"], ["meeting_date", "Meeting name and date"]]],
     ["hashtags", "check", "Add hashtags", "Hashtags at the end of each description."],
-    ["hashtags_max", "number", "Most hashtags per video", "0-15, default 5; 0 = none. Tools and the field named in the video come first, #FloLabs is always last. YouTube shows the first 3 above the title."],
+    ["ai_descriptions", "check", "Let the AI write long descriptions", "One AI call per video (cached): what the video covers, bullet points and takeaways, from what was said. Off = the short template summary."],
+    ["hashtags_max", "number", "Most hashtags per video", "0-15, default 10; 0 = none. YouTube ignores all hashtags when a video has more than 15. Tools and the field named in the video come first, #FloLabs is always last. YouTube shows the first 3 above the title."],
     ["links_text", "area", "Links added to every full video's description", "Your website or socials. No < or > signs."],
   ]],
   ["Upload fields", [

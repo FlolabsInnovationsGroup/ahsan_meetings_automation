@@ -264,20 +264,19 @@ def test_the_short_description_is_unchanged_without_a_cut():
 # ------------------------------------------------------------------ never-post
 
 
-def test_listed_words_finds_a_never_post_word_in_the_cut_words(monkeypatch):
+def test_a_never_post_word_said_in_the_cut_no_longer_blocks_it(monkeypatch):
+    # only the meeting's title decides never-post (owner, 2026-12-08): a listed word
+    # said in the meeting, its title or its description is fine
     from autopilot import never_post
 
     monkeypatch.setattr(never_post, "entries", lambda: ["investor", "salary"])
     job = job_with_topics([topic_row(hook="The investor wanted a cheaper store.")])
     info = _info(job)
-    assert publish_run.listed_words(describe.topic_title(info, job), describe.topic_description(info, job)) == "investor"
-    clean = job_with_topics([topic_row()], job_id="pub-2")
-    info = _info(clean)
-    assert publish_run.listed_words(describe.topic_title(info, clean), describe.topic_description(info, clean)) is None
+    assert publish_run.listed_words(describe.topic_title(info, job), describe.topic_description(info, job)) is None
     word_in_title = job_with_topics([topic_row(title="Salary review for the session store",
                                                text=CUT_TEXT + " salary review")], job_id="pub-3")
     info = _info(word_in_title)
-    assert publish_run.listed_words(describe.topic_title(info, word_in_title), "") == "salary"
+    assert publish_run.listed_words(describe.topic_title(info, word_in_title), "") is None
 
 
 # ------------------------------------------------------------------ the ledger
