@@ -79,6 +79,9 @@ jobs:
         env:
           SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           HOST_KEY: ${{ secrets.DEPLOY_HOST_KEY }}
+          # Optional: the Claude key the server should use. Change the secret
+          # and run the deploy again to switch keys.
+          CLAUDE_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
           if [ -z "$SSH_KEY" ] || [ -z "$HOST_KEY" ]; then
             echo "::notice::DEPLOY_SSH_KEY / DEPLOY_HOST_KEY not set, skipping the server update."
@@ -105,7 +108,10 @@ jobs:
           esac
           echo "$DEPLOY_HOST $host_key" > ~/.ssh/known_hosts
           set +e
-          ssh -i ~/.ssh/deploy -o StrictHostKeyChecking=yes -o ServerAliveInterval=30 \
+          # The key goes over the encrypted connection on stdin, never as an argument.
+          clean_key="$(printf '%s' "$CLAUDE_KEY" | tr -d ' \r\n\t')"
+          if [ -n "$clean_key" ]; then printf 'ANTHROPIC_API_KEY=%s\n' "$clean_key"; fi | \
+            ssh -i ~/.ssh/deploy -o StrictHostKeyChecking=yes -o ServerAliveInterval=30 \
             -o ConnectTimeout=20 "ubuntu@$DEPLOY_HOST" update 2> >(tee ssh.err >&2)
           code=$?
           set -e

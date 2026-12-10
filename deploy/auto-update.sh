@@ -19,6 +19,12 @@ main() {
   log="$repo_dir/auto-update.log"
   cd "$repo_dir"
 
+  # GitHub may hand over a new Claude key on stdin (never as an argument, which
+  # every process on the machine could read, and never printed).
+  local new_key
+  new_key="$(incoming_key)"
+  exec </dev/null
+
   # One update at a time.
   exec 9>"$repo_dir/.auto-update.lock"
   if ! flock -n 9; then
@@ -64,6 +70,10 @@ main() {
   git reset --quiet --hard origin/main
   after="$(git rev-parse --short HEAD)"
   echo "$before -> $after"
+
+  if [[ -n "$new_key" ]]; then
+    set_claude_key "$new_key"
+  fi
 
   # Every build leaves layers in Docker's build cache, and the image is large
   # (torch, WhisperX): the cache filled the disk once (2026-11-24, "no space
@@ -111,6 +121,55 @@ main() {
   echo "The app didn't become healthy within 5 minutes. Recent logs:"
   docker compose logs --tail 40 app
   exit 1
+}
+
+# The Claude key GitHub sent: one line on stdin, ANTHROPIC_API_KEY=<key>.
+# Nothing when the script is run by hand or no key was sent.
+incoming_key() {
+  local line=""
+  if [[ -t 0 ]]; then
+    return 0
+  fi
+  IFS= read -r -t 10 line || true
+  line="${line%$'\r'}"
+  if [[ "$line" == ANTHROPIC_API_KEY=* ]]; then
+    printf '%s' "${line#ANTHROPIC_API_KEY=}"
+  fi
+}
+
+# Puts a new Claude key in .env (the container picks it up when it is started
+# again below). A key Claude doesn't accept never replaces the one in use. The
+# key itself is never printed: this script's output is a public CI log.
+set_claude_key() {
+  local key="$1" code tmp
+  if [[ ! "$key" =~ ^sk-ant-[A-Za-z0-9_-]{20,}$ ]]; then
+    echo "==> Claude key: what GitHub sent doesn't look like a key. Keeping the current one."
+    return 0
+  fi
+  if [[ ! -f .env ]]; then
+    echo "==> Claude key: there is no .env on this server. Not changed."
+    return 0
+  fi
+  if grep -qxF -f <(printf 'ANTHROPIC_API_KEY=%s\n' "$key") .env; then
+    echo "==> Claude key: already the one in use."
+    return 0
+  fi
+  # curl reads the header from stdin, so the key isn't in the process list
+  code="$(printf 'header = "x-api-key: %s"\n' "$key" \
+    | curl -sS -m 20 -o /dev/null -w '%{http_code}' -K - \
+        -H 'anthropic-version: 2023-06-01' https://api.anthropic.com/v1/models 2>/dev/null || true)"
+  if [[ "$code" != "200" ]]; then
+    echo "==> Claude key: Claude didn't accept the new key (HTTP ${code:-none}). Keeping the current one."
+    return 0
+  fi
+  tmp="$(umask 077; mktemp .env.XXXXXX)"
+  {
+    grep -vE '^[[:space:]]*(export[[:space:]]+)?ANTHROPIC_API_KEY[[:space:]]*=' .env || true
+    printf 'ANTHROPIC_API_KEY=%s\n' "$key"
+  } > "$tmp"
+  chmod --reference=.env "$tmp"
+  mv -f "$tmp" .env
+  echo "==> Claude key: the new key works and is now in place."
 }
 
 # Prints how many jobs are still being processed, waiting in the queue, or
