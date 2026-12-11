@@ -547,10 +547,10 @@ class ShortResult:
 
 
 def pick_style(setting: str, job_id: str, index: int) -> str:
-    """'classic' or 'new' for one Short. 'alternate' gives consecutive Shorts of a
+    """'classic', 'new' or 'reel' for one Short. 'alternate' gives consecutive Shorts of a
     meeting opposite styles, starting from a per-meeting offset, and always the
     same answer for the same job (a re-render keeps each Short's style)."""
-    if setting in ("classic", "new"):
+    if setting in ("classic", "new", "reel"):
         return setting
     offset = int(hashlib.sha256(job_id.encode()).hexdigest()[:8], 16)
     return ("new", "classic")[(offset + index) % 2]
@@ -695,11 +695,19 @@ def render_short_clip(
     silences: SilenceMap | None = None,
     card_title: str = "",
     card_picture: Path | None = None,
+    reel_plan: Callable | None = None,
 ) -> ShortResult:
     """One vertical short cut from the SOURCE at [clip.start, clip.end]
     (plan D7): blurred background, captions burned in (and written as .srt),
     audio from the FLAC with short fades. Frame-exact, asserted. With
-    style='new' (and a look) the new Shorts look is rendered instead."""
+    style='new' (and a look) the new Shorts look is rendered instead; with
+    style='reel' (and a look and a `reel_plan`) the reel: the speaker on white
+    over drawings. Whatever stops a reel falls back to the new look."""
+    if style == "reel":
+        return _render_short_reel(source, audio_flac, clip, media, words, out_path, srt_path, work_dir, font,
+                                  width=width, height=height, burn_captions=burn_captions, look=look,
+                                  recording_type=recording_type, job_id=job_id, index=index, silences=silences,
+                                  card_title=card_title, card_picture=card_picture, reel_plan=reel_plan)
     if style == "new" and look is not None:
         return _render_short_new(source, audio_flac, clip, media, words, out_path, srt_path, work_dir, font,
                                  width=width, height=height, burn_captions=burn_captions, look=look,
@@ -744,6 +752,79 @@ def render_short_clip(
         return ShortResult(clip, out_path, srt_path, frames, float(Fraction(frames) / fps), len(cues), header, notes)
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
+
+
+class _NoReel(Exception):
+    """The clip gets no reel (the AI saw none in it, or there is nothing to plan it with)."""
+
+
+REEL_MIN_S = 15.0
+
+
+def _reel_storyboard(clip: ShortClip, words: list[Word], word_times: dict, reel_plan: Callable, out_path: Path,
+                     max_s: float):
+    """The reel's storyboard, from the file next to the Short (shorts/reel_NN.json)
+    when it was planned for this very window and prompt: a re-render costs
+    nothing. A "no reel" answer is saved too. Nothing else lists or uploads the
+    file (only registered artifacts are bundled)."""
+    from reel.model import Storyboard
+    from reel.prompt import PROMPT_VERSION
+
+    cache = out_path.parent / f"reel_{clip.index:02d}.json"
+    key = {"version": PROMPT_VERSION, "start": round(clip.start, 3), "end": round(clip.end, 3),
+           "max_s": round(max_s, 1)}
+    try:
+        saved = json.loads(cache.read_text(encoding="utf-8"))
+        if saved.get("key") == key:
+            return Storyboard.from_dict(saved["storyboard"]) if saved.get("storyboard") else None
+    except (OSError, ValueError, KeyError, TypeError):
+        pass  # no usable saved plan: plan again
+    storyboard = reel_plan(clip, words, word_times, max_s)
+    try:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps({"key": key, "storyboard": storyboard.as_dict() if storyboard else None}),
+                         encoding="utf-8")
+    except OSError as exc:
+        logger.warning("short %s: reel plan not saved: %s", clip.index, exc)
+    return storyboard
+
+
+def _render_short_reel(source, audio_flac, clip, media, words, out_path, srt_path, work_dir, font, *, width, height,
+                       burn_captions, look, recording_type, job_id, index, silences, card_title, card_picture,
+                       reel_plan) -> ShortResult:
+    """The reel look, or (with a note on the result) the new look when a reel
+    cannot be made: no plan, no look settings, an AI or render error. Only what
+    is_fatal says (cancelled, disk full...) is raised."""
+    try:
+        if look is None:
+            raise _NoReel("no look settings")
+        if reel_plan is None:
+            raise _NoReel("no AI available for the plan")
+        card_s = look.end_card_seconds if getattr(look, "end_card", False) else 0.0
+        max_s = max(REEL_MIN_S, get_settings().shorts_max_s - card_s)
+        word_times = _aligned_times(audio_flac, words, clip.start, clip.end)
+        storyboard = _reel_storyboard(clip, words, word_times, reel_plan, out_path, max_s)
+        if storyboard is None:
+            raise _NoReel("the AI found no reel in it")
+        from reel.render import render_reel
+
+        return render_reel(source, audio_flac, clip, media, words, out_path, srt_path, work_dir,
+                           storyboard=storyboard, look=look, width=width, height=height, silences=silences,
+                           card_title=card_title, card_picture=card_picture, word_times=word_times)
+    except Exception as exc:
+        if is_fatal(exc):
+            raise
+        reason = str(exc) if isinstance(exc, _NoReel) else f"{type(exc).__name__}: {exc}"
+        reason = " ".join(reason.split())[:90]
+        logger.warning("short %s: reel look not possible (%s): standard look used", clip.index, reason)
+        shutil.rmtree(work_dir, ignore_errors=True)
+        result = render_short_clip(
+            source, audio_flac, clip, media, words, out_path, srt_path, work_dir, font, width=width, height=height,
+            burn_captions=burn_captions, style="new" if look is not None else "classic", look=look,
+            recording_type=recording_type, job_id=job_id, index=index, silences=silences, card_title=card_title,
+            card_picture=card_picture)
+        result.notes.append(f"reel look not possible ({reason}): standard look used")
+        return result
 
 
 def _render_short_new(

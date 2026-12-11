@@ -26,8 +26,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # torchcodec < 0.8, which loads ffmpeg 4-7 libraries (pyannote reads audio
 # files with it). The ffmpeg/ffprobe commands are the 9.0.1 build below.
 # git: requirements.txt installs WhisperX and yt-dlp from GitHub.
+# libgl1 to libfontconfig1: the reel's drawing library (skia) loads them.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg git ca-certificates \
+        libgl1 libegl1 libexpat1 libfontconfig1 \
     && rm -rf /var/lib/apt/lists/*
 
 # CPU-only torch first. Without this, pip pulls the CUDA build from PyPI
@@ -39,6 +41,21 @@ RUN pip install --index-url https://download.pytorch.org/whl/cpu \
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install -r requirements.txt
+
+# Reads the names on the camera boxes, for the reels. Without its dependencies:
+# it asks for the desktop build of OpenCV, and everything it needs is above.
+RUN pip install --no-deps rapidocr-onnxruntime==1.4.4
+
+# Cuts the speaker out of their background, for the reels (Robust Video Matting,
+# mobile size, 14 MB). A wrong or missing file stops the build; the running app
+# stays up.
+ADD --checksum=sha256:88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cbbd2828 --chmod=644 \
+    https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx \
+    /opt/models/rvm_mobilenetv3_fp32.onnx
+
+# The build stops if the reel's parts can't be loaded (a missing system library).
+RUN python -c "import skia, cv2, onnxruntime; from rapidocr_onnxruntime import RapidOCR; RapidOCR(); \
+    onnxruntime.InferenceSession('/opt/models/rvm_mobilenetv3_fp32.onnx', providers=['CPUExecutionProvider'])"
 
 # The pinned ffmpeg/ffprobe 9.0.1 (static: no libraries needed). /usr/local/bin
 # comes before Debian's /usr/bin on PATH, so the app (FFMPEG_BIN=ffmpeg) and

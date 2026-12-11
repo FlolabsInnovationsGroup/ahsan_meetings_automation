@@ -63,17 +63,20 @@ def _record_job(job: JobRecord) -> None:
                         provider=provider, model=model, usd=usd, grows_by="calls", **fields)
 
 
-def record_call(key: str, usage: dict, *, job_id: str = "", meeting: str = "") -> None:
+def record_call(key: str, usage: dict, *, job_id: str = "", meeting: str = "", provider: str = "",
+                model: str = "") -> None:
     """Record the AI usage of one extra call that no job's own usage covers
     (translations). `key` is the event's identity ("ai:translate:<item key>"):
-    recording the same key again updates that row, never adds one."""
+    recording the same key again updates that row, never adds one. `provider`
+    and `model` name a call made on another model than the configured one (the
+    reel plans); left out, it is the configured one."""
     try:
-        _record_call(key, usage or {}, job_id, meeting)
+        _record_call(key, usage or {}, job_id, meeting, provider, model)
     except Exception:
         logger.exception("cost meter: could not record %s", key)
 
 
-def _record_call(key: str, usage: dict, job_id: str, meeting: str) -> None:
+def _record_call(key: str, usage: dict, job_id: str, meeting: str, provider: str = "", model: str = "") -> None:
     calls = int(usage.get("calls") or 0)
     if not calls:
         return
@@ -84,7 +87,8 @@ def _record_call(key: str, usage: dict, job_id: str, meeting: str) -> None:
         "cache_read_tokens": int(usage.get("cache_read_tokens") or 0),
         "cache_write_tokens": int(usage.get("cache_write_tokens") or 0)}
     with db.connect() as con:
-        provider, model = _llm_now()
+        if not model:
+            provider, model = _llm_now()
         usd = db.usd_for(db.load_prices(con), model, calls=calls, input_tokens=fields["input_tokens"],
                          output_tokens=fields["output_tokens"], cache_read=fields["cache_read_tokens"],
                          cache_write=fields["cache_write_tokens"])

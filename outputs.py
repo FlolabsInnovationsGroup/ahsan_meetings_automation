@@ -87,6 +87,9 @@ class RenderInputs:
     # Zoom's recording type (None for uploads) and the job id, for the Shorts look
     recording_type: str | None = None
     job_id: str = ""
+    # (clip, words, word_times, max_s) -> a reel storyboard, or None; built by the
+    # pipeline on a Claude caller (reel/storyboard.py). None = no reels.
+    reel_plan: Callable | None = None
 
 
 @dataclass
@@ -343,7 +346,7 @@ def render_outputs(inp: RenderInputs, *, set_status: StatusFn, on_progress: Prog
                         burn_captions=settings.shorts_burn_captions,
                         style=pick_style(looks.shorts.style, inp.job_id, clip.index), look=looks.shorts,
                         recording_type=inp.recording_type, job_id=inp.job_id, index=clip.index,
-                        silences=silences, card_title=inp.title,
+                        silences=silences, card_title=inp.title, reel_plan=inp.reel_plan,
                         card_picture=_card_picture(job_dir, inp.source, clip, work) if looks.shorts.end_card else None,
                     )
                     analysis_s += result.analysis_s

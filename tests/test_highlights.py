@@ -16,7 +16,7 @@ def _many_shorts_per_meeting():
     cap (tests/test_shorts_selection.py), so the cap is out of the way."""
     from publish import settings as publish_settings
 
-    publish_settings.save({"shorts_per_meeting": 10})
+    publish_settings.save({"shorts_per_meeting": 10, "shorts_style": "alternate"})
 
 
 def _j(i, score=0, cat="none", start=None, length=4.0, gap=1.0, decision="keep", removal="none", text=None):

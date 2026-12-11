@@ -2858,7 +2858,7 @@ const PUB_GROUPS = [
     ["max_days_ahead", "number", "Days ahead before a video waits for a person", "With no free time that soon, it is not uploaded; you press Publish."],
   ]],
   ["What is posted", [
-    ["shorts_per_meeting", "number", "Shorts per meeting", "Shorts per meeting: the most to make; every Short that meets the quality bar is used, up to this number."],
+    ["shorts_per_meeting", "number", "Shorts per meeting", "The most to make; every Short must meet the quality bar. With the reel style a meeting gets one, or two when the second is just as strong."],
     ["hold_over_minutes", "number", "Hold for a person when the video is longer than (minutes)", "0 = never hold."],
     ["hold_under_minutes", "number", "Hold for a person when the video is shorter than (minutes)", "0 = never hold."],
   ]],
@@ -2875,8 +2875,8 @@ const PUB_GROUPS = [
     ["language", "text", "Language code", "For example en or en-GB."],
   ]],
   ["Shorts look", [
-    ["shorts_style", "select", "Shorts style", "Classic (today's), new (hook card, cropped slides, bigger captions, HD, levelled sound), or alternate (one of each per meeting, logged, so the two can be compared).",
-      [["alternate", "Alternate new and classic (recommended)"], ["new", "New"], ["classic", "Classic"]]],
+    ["shorts_style", "select", "Shorts style", "Reel (the speaker on white, with drawings that build up as they talk; the new look if a reel can't be made), new (hook card, cropped slides, bigger captions, HD, levelled sound), classic (today's), or alternate (new and classic in turn, logged, so the two can be compared).",
+      [["reel", "Reel: speaker on white with drawings (recommended)"], ["alternate", "Alternate new and classic"], ["new", "New"], ["classic", "Classic"]]],
     ["shorts_hook_seconds", "number", "Hook card seconds", "How long the on-screen hook shows, large, from the first frame; 0 = none (new style)."],
     ["shorts_top_text", "select", "Text at the top after the hook", "A small title at the top for the rest of the Short, or nothing (new style).",
       [["title", "Small title"], ["none", "Nothing"]]],

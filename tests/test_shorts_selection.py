@@ -1,11 +1,21 @@
 """Fewer, better Shorts: the re-rank's hook / stands_alone / short_start fields,
 how select_shorts uses them, and the manifest rows that carry them."""
 
+import pytest
+
 from core.models import Moment, SegmentJudgment, ShortClip, Word
 from decide.gemini_client import _apply_rerank, parse_rerank_lines
 from deliver import clip_text, shorts_manifest_rows
 from edl.highlights import select_shorts
 from publish import settings as publish_settings
+
+
+@pytest.fixture(autouse=True)
+def _every_quality_short():
+    """These tests are about which moments make Shorts and what they carry, not
+    the reel's one-or-two rule (tests/test_reel_wiring.py): the old style
+    choice and cap are saved."""
+    publish_settings.save({"shorts_style": "alternate", "shorts_per_meeting": 10})
 
 
 def _j(i, length=9.0, text=None):

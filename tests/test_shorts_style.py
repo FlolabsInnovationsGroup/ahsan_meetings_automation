@@ -27,8 +27,9 @@ HAVE_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is 
 # ----------------------------------------------------------------- pick_style
 
 
-def test_pick_style_honours_classic_and_new():
+def test_pick_style_honours_classic_new_and_reel():
     for job_id in ("a", "b", "c"):
+        assert pick_style("reel", job_id, 3) == "reel"
         assert pick_style("classic", job_id, 1) == "classic"
         assert pick_style("new", job_id, 2) == "new"
 
@@ -182,6 +183,7 @@ def test_render_inputs_carry_the_recording_type_and_job_id(monkeypatch):
         return fake(*a, **kw)
 
     monkeypatch.setattr(outputs_module, "render_short_clip", spy)
+    pub_settings.save({"shorts_style": "alternate"})
     job = _make_job("job-rt", native_transcript_path="t.vtt", zoom_meeting={"recording_type": "shared_screen"})
     pipeline_module.run_pipeline(job, lambda j: None)
     assert job.status == JobStatus.DONE, job.error
@@ -212,6 +214,7 @@ def test_shorts_json_and_manifest_carry_style_layout_and_gain(monkeypatch):
         return result
 
     monkeypatch.setattr(outputs_module, "render_short_clip", styled)
+    pub_settings.save({"shorts_style": "alternate", "shorts_per_meeting": 3})
     job = _make_job("job-rows", native_transcript_path="t.vtt")
     pipeline_module.run_pipeline(job, lambda j: None)
     assert job.status == JobStatus.DONE, job.error

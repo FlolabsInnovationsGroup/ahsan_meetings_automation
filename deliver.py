@@ -150,7 +150,7 @@ def deliver(job: JobRecord, update: Callable[[JobRecord], None], inp: DeliverInp
                  "category": r.clip.category, "captions": row[0].replace(".mp4", ".srt"),
                  "style": r.style, "layout": r.layout_kind, "gain_db": r.gain_db,
                  "length_type": r.clip.length_type,
-                 "screen_hook_shown": r.hook_text if r.style == "new" else "",
+                 "screen_hook_shown": r.hook_text if r.style in ("new", "reel") else "",
                  "trimmed_s": r.trimmed_s}
                 for row, r in zip(shorts_rows, out.shorts, strict=True)])
             job.artifacts["shorts/shorts.json"] = ArtifactInfo(path="shorts/shorts.json", kind="json")
@@ -341,7 +341,7 @@ def shorts_manifest_rows(shorts_rows, clips, words: list[Word], results=None) ->
             for (f, s, e, t, h), c in zip(shorts_rows, clips, strict=True)]
     for row, r in zip(rows, results or [], strict=False):
         row.update(style=r.style, layout=r.layout_kind, gain_db=r.gain_db, length_type=r.clip.length_type,
-                   screen_hook_shown=r.hook_text if r.style == "new" else "", trimmed_s=r.trimmed_s)
+                   screen_hook_shown=r.hook_text if r.style in ("new", "reel") else "", trimmed_s=r.trimmed_s)
     return rows
 
 

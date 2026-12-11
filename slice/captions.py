@@ -29,6 +29,47 @@ class Cue:
     text: str
 
 
+def timed_words(
+    items: list[Word],
+    word_times: dict[int, list[tuple[float, float]]] | None = None,
+    clip_start: float = float("-inf"),
+    clip_end: float = float("inf"),
+) -> list[tuple[Word, str, float, float]]:
+    """(item, word, start, end) in source seconds for every word of the items
+    that touch [clip_start, clip_end], in time order. `word_times` maps
+    id(item) to the aligned (start, end) of each of its words (slice.align); an
+    item without an entry (or with the wrong word count) has its words spread
+    across its time by character weight. A word never starts before the
+    previous one ends: rolling/overlapping transcript cues otherwise interleave
+    their words and put two captions on screen at once."""
+    out: list[tuple[Word, str, float, float]] = []
+    cursor = float("-inf")
+    for item in sorted(items, key=lambda w: w.start):
+        if item.end <= clip_start or item.start >= clip_end:
+            continue
+        words = item.word.split()
+        if not words:
+            continue
+        exact = (word_times or {}).get(id(item))
+        if exact is not None and len(exact) == len(words):
+            for w, (w0, w1) in zip(words, exact, strict=True):
+                w0 = max(w0, cursor)
+                w1 = max(w1, w0 + 0.02)
+                cursor = w1
+                out.append((item, w, w0, w1))
+            continue
+        begin = max(item.start, cursor)
+        end = max(item.end, begin + 0.25 * len(words))
+        cursor = end
+        weight = sum(len(w) + 1 for w in words)
+        t = begin
+        for w in words:
+            d = (end - begin) * (len(w) + 1) / weight
+            out.append((item, w, t, t + d))
+            t += d
+    return out
+
+
 def caption_cues(
     items: list[Word],
     clip_start: float,
@@ -47,35 +88,9 @@ def caption_cues(
     slice.align); an item without an entry (or with the wrong word count)
     has its words spread across its time by character weight."""
     tokens: list[tuple[float, float, str]] = []
-    cursor = float("-inf")
-    for item in sorted(items, key=lambda w: w.start):
-        if item.end <= clip_start or item.start >= clip_end:
-            continue
-        words = item.word.split()
-        if not words:
-            continue
-        # a line never starts before the previous one ends: rolling/overlapping
-        # transcript cues otherwise interleave their words and put two
-        # captions on screen at once
-        exact = (word_times or {}).get(id(item))
-        if exact is not None and len(exact) == len(words):
-            for w, (w0, w1) in zip(words, exact, strict=True):
-                w0 = max(w0, cursor)
-                w1 = max(w1, w0 + 0.02)
-                cursor = w1
-                if clip_start <= (w0 + w1) / 2 < clip_end:
-                    tokens.append((max(w0, clip_start), min(w1, clip_end), w))
-            continue
-        begin = max(item.start, cursor)
-        end = max(item.end, begin + 0.25 * len(words))
-        cursor = end
-        weight = sum(len(w) + 1 for w in words)
-        t = begin
-        for w in words:
-            d = (end - begin) * (len(w) + 1) / weight
-            if clip_start <= t + d / 2 < clip_end:
-                tokens.append((max(t, clip_start), min(t + d, clip_end), w))
-            t += d
+    for _, w, w0, w1 in timed_words(items, word_times, clip_start, clip_end):
+        if clip_start <= (w0 + w1) / 2 < clip_end:
+            tokens.append((max(w0, clip_start), min(w1, clip_end), w))
 
     groups: list[list[tuple[float, float, str]]] = []
     current: list[tuple[float, float, str]] = []

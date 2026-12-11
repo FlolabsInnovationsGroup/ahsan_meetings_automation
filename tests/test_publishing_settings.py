@@ -92,7 +92,7 @@ def test_the_release_plan_defaults_are_fast_and_all_day_one_hour_apart():
     d = publishing.DEFAULTS
     assert (d.review_hours, d.window_start_hour, d.window_end_hour, d.shorts_after_full_hours) == (0, 0, 24, 1.0)
     assert (d.max_per_day, d.min_gap_hours) == (24, 1.0)
-    assert (d.full_per_day, d.topic_per_day, d.shorts_per_day, d.shorts_per_meeting) == (8, 8, 16, 10)
+    assert (d.full_per_day, d.topic_per_day, d.shorts_per_day, d.shorts_per_meeting) == (8, 8, 16, 2)
     assert publishing.capacity_warning(d) is None
 
 
@@ -108,7 +108,7 @@ def test_every_new_field_exists_and_comes_back_with_its_default(client):
     for name in NEW_FIELDS:
         assert name in body["settings"], name
         assert body["settings"][name] == getattr(publishing.DEFAULTS, name)
-    assert body["settings"]["shorts_style"] == "alternate"
+    assert body["settings"]["shorts_style"] == "reel"
     assert body["settings"]["translations"] is False
     assert body["settings"]["translation_languages"] == "es,pt,hi,id,ja,de"
     assert body["warning"] is None
@@ -294,7 +294,7 @@ def test_looks_are_frozen_snapshots_that_match_current():
         lk.shorts.style = "new"
     # a later change does not alter a snapshot already taken
     publishing.save({"shorts_style": "classic", "full_hd": True})
-    assert lk.shorts.style == "alternate"
+    assert lk.shorts.style == "reel"
     assert lk.full.hd is False
     assert publishing.looks().shorts.style == "classic"
     assert publishing.looks().full.hd is True

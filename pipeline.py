@@ -233,6 +233,8 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
             finally:
                 job.llm_usage = _add_usage(prior_usage, caller.usage.as_dict())
 
+        reel_plan = _reel_planner(job, caller, settings, prior_usage)
+
         # looked up per job, so a clip the owner swaps in is used by the next job
         clips = find_intro_outro(settings, opts.intro_outro)
         job.warnings.extend(clips.notes)
@@ -255,6 +257,7 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
                 outro=clips.outro,
                 recording_type=(job.zoom_meeting or {}).get("recording_type"),
                 job_id=job.job_id,
+                reel_plan=reel_plan,
             ),
             reel=reel,
             chapter_fn=chapter_fn if settings.chapters_enabled else None,
@@ -268,6 +271,63 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
 
 
 # ------------------------------------------------------------------ stages
+
+
+def _reel_planner(job: JobRecord, caller, settings, prior_usage: dict):
+    """The function the Shorts render calls to plan a reel: one short Claude
+    Sonnet call, on its own time budget ("reels"). It uses the job's caller when
+    that is already Anthropic; else a Sonnet caller of its own when an Anthropic
+    key is set (made on first use, so a bad key only costs the reel look); else
+    the job's caller.
+
+    Cost: on the job's caller it is counted with the rest. On a caller of its
+    own it is added to the job's usage when that runs on the same model, and
+    otherwise recorded in the cost meter under its own model, so no call is
+    priced at another model's rate."""
+    made: dict = {}
+
+    def reel_plan(clip, words, word_times, max_s):
+        from reel.storyboard import plan_reel
+
+        if "caller" not in made:
+            made["caller"], made["own"] = _reel_caller(caller, settings)
+        rc = made["caller"]
+        rc.start_stage("reels", settings.reels_max_wall_s)
+        before = rc.usage.as_dict()
+        try:
+            return plan_reel(clip, words, word_times, caller=rc, max_s=max_s)
+        finally:
+            used = {k: v - before.get(k, 0) for k, v in rc.usage.as_dict().items()}
+            if not made["own"]:
+                job.llm_usage = _add_usage(prior_usage, caller.usage.as_dict())
+            elif used.get("calls"):
+                from decide.gemini_client import llm_model
+
+                if rc.model == llm_model(settings):
+                    prior_usage.update(_add_usage(prior_usage, used))  # later stages start from it
+                    job.llm_usage = _add_usage(prior_usage, caller.usage.as_dict())
+                else:
+                    from costs.record import record_call
+
+                    record_call(f"ai:reel:{job.job_id}:{clip.index}", used, job_id=job.job_id, meeting=job.title,
+                                provider="anthropic", model=rc.model)
+
+    return reel_plan
+
+
+def _reel_caller(caller, settings):
+    """(the caller for reel plans, whether it is a separate one)."""
+    if (settings.llm_provider or "").strip().lower() == "anthropic":
+        return caller, False
+    if (settings.anthropic_api_key or "").strip():
+        from decide.anthropic_client import AnthropicCaller
+        from decide.gemini_client import _api_key
+
+        return AnthropicCaller(
+            _api_key(settings.anthropic_api_key, "ANTHROPIC_API_KEY"), settings.anthropic_model,
+            settings.anthropic_rpm, settings.reels_max_wall_s, timeout_s=settings.anthropic_request_timeout_s,
+            max_output_tokens=settings.reels_max_output_tokens), True
+    return caller, False
 
 
 def _transcribe(job: JobRecord, source_path: Path, duration: float) -> tuple[list[Word], list[Segment]]:

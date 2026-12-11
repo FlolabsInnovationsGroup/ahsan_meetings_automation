@@ -267,6 +267,24 @@ SHORT_TAIL_PAD_S = 0.5
 _LONG_MIN_SCORE = 8.0
 
 
+# With the reel style a Short after the first is only worth making when it is
+# about as strong as the first one
+_REEL_MIN_SCORE = 8.0
+_REEL_SCORE_GAP = 0.5
+
+
+def second_is_as_strong(first, candidate) -> bool:
+    """Whether `candidate` may follow `first` as another reel (anything with
+    .score and .stands_alone): both stand-alone and re-rank scores at least 8,
+    the score within 0.5 of the first's. An unknown stands_alone only counts
+    when the first one's is unknown too (no re-rank to judge by)."""
+    if candidate.score < _REEL_MIN_SCORE or first.score - candidate.score > _REEL_SCORE_GAP:
+        return False
+    if candidate.stands_alone is None:
+        return first.stands_alone is None
+    return candidate.stands_alone >= _REEL_MIN_SCORE
+
+
 def _ends_sentence(j: SegmentJudgment) -> bool:
     return bool(_SENTENCE_END.search(j.text.strip()))
 
@@ -334,6 +352,9 @@ def select_shorts(
     count = cap if count is None else min(count, cap)
     if count <= 0 or not judgments:
         return []
+    reel = publishing().shorts_style == "reel"
+    if reel:
+        long_max_s = None  # a reel is never longer than the standard maximum
     if any(m.reranked for m in moments):
         pool = [m for m in moments if m.short_worthy and m.score >= min_score]
     else:
@@ -350,9 +371,12 @@ def select_shorts(
         return (tier, m.category not in preferred_categories, -m.score, m.start)
 
     shorts: list[ShortClip] = []
+    first_moment: Moment | None = None
     for m in sorted(pool, key=rank):
         if len(shorts) >= count:
             break
+        if reel and first_moment is not None and not second_is_as_strong(first_moment, m):
+            continue
         cap = max_s
         if (long_max_s and long_max_s > max_s and m.score >= _LONG_MIN_SCORE
                 and m.stands_alone is not None and m.stands_alone >= _LONG_MIN_SCORE
@@ -380,6 +404,7 @@ def select_shorts(
         end = max(end, min(pad_to, start + (cap if length_type == "long" else max_s)))
         if any(start < s.end and s.start < end for s in shorts):
             continue
+        first_moment = first_moment or m
         shorts.append(ShortClip(index=0, moment_id=m.id, start=start, end=end, score=m.score,
                                 category=m.category, title=m.title, hook=m.hook,
                                 screen_hook=m.screen_hook, stands_alone=m.stands_alone,

@@ -24,6 +24,7 @@ jobs:
             "pydantic-settings>=2.3" "python-multipart>=0.0.9" "google-genai>=0.3" \
             yt-dlp "anthropic>=1.9,<2" google-api-python-client google-auth-oauthlib \
             "numpy>=1.26" "reportlab>=4.4,<6" pypdf \
+            skia-python==144.1 "opencv-python-headless>=4.10" \
             "pytest>=8.2" "httpx>=0.27" "ruff>=0.6"
 
       - name: Lint
@@ -47,7 +48,7 @@ jobs:
           docker rm "$id" > /dev/null
           echo "$RUNNER_TEMP/ffmpeg" >> "$GITHUB_PATH"
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends fonts-dejavu-core
+          sudo apt-get install -y -qq --no-install-recommends fonts-dejavu-core libgl1 libegl1 libfontconfig1
           "$RUNNER_TEMP/ffmpeg/ffmpeg" -hide_banner -version | head -n 1
 
       - name: Tests

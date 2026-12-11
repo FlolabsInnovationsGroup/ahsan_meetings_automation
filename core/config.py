@@ -67,6 +67,11 @@ class Settings(BaseSettings):
     # chapters (after rendering) get their own, smaller budget.
     decide_max_wall_s: float = 1800.0
     chapters_max_wall_s: float = 300.0
+    # The reel plan (one short Claude call per reel, while the Shorts render)
+    # gets this much time for each call; past it the Short is made in the
+    # standard look.
+    reels_max_wall_s: float = 180.0
+    reels_max_output_tokens: int = 3000
     # A chunk whose kept sentences all score 0 is re-scored once (scores
     # sometimes collapse for a whole chunk); at most this many per job.
     gemini_max_rescores: int = 4

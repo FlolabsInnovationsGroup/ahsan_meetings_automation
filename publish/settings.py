@@ -23,7 +23,7 @@ from ledger import prefs
 # Every choice setting: name -> the values it accepts.
 _CHOICES: dict[str, tuple[str, ...]] = {
     "title_style": ("topic_first", "meeting_date"),
-    "shorts_style": ("classic", "new", "alternate"),
+    "shorts_style": ("classic", "new", "reel", "alternate"),
     "shorts_top_text": ("title", "none"),
     "shorts_layout": ("auto", "fit"),
     "shorts_screen_zoom": ("whole_slide", "zoom"),
@@ -73,8 +73,10 @@ class Publishing:
     # --- what is made and posted ------------------------------------------
     # The most Shorts cut per meeting. Every Short that meets the quality bar
     # is used, up to this number (a safety cap on render time). This setting
-    # decides the count; SHORTS_COUNT from .env no longer caps it.
-    shorts_per_meeting: int = 10
+    # decides the count; SHORTS_COUNT from .env no longer caps it. With the
+    # "reel" style the second one is made only when it is as strong as the
+    # first (edl/highlights.second_is_as_strong).
+    shorts_per_meeting: int = 2
     # The autopilot holds a meeting for a person instead of posting it when
     # its final video is longer / shorter than this (minutes; 0 = no limit).
     hold_over_minutes: float = 120.0
@@ -104,8 +106,10 @@ class Publishing:
 
     # --- Shorts look (render/shorts look; "new style" fields only matter when
     # a Short is made in the new style) --------------------------------------
-    # classic, new, or alternate (one of each per meeting, logged to compare).
-    shorts_style: str = "alternate"
+    # classic, new, reel (the speaker on white over drawings that build up as
+    # they talk; the new look when a reel can't be made), or alternate (classic
+    # and new in turn, logged to compare).
+    shorts_style: str = "reel"
     shorts_hook_seconds: float = 2.5
     shorts_top_text: str = "title"
     shorts_end_line: str = "Full meeting on our channel"
@@ -323,7 +327,8 @@ WEEKLY_MEETINGS = 9
 # About what share of meetings make a topic cut (score and length rules).
 TOPIC_SHARE = 0.6
 # About how many Shorts a meeting really yields: the quality bar, not the
-# "Shorts per meeting" cap, decides, and few moments clear it.
+# "Shorts per meeting" cap, decides, and few moments clear it (with the reel
+# style it is one, two when the second is as strong: the cap of 2 applies).
 TYPICAL_SHORTS = 3
 
 
@@ -377,15 +382,17 @@ def _without_main_language(values: dict) -> None:
 # behind. Those saved release numbers are dropped once, in favour of today's
 # defaults; a save from now on keeps only what differs from the defaults, so
 # a later change of the rules reaches every server.
-RULES_VERSION = 6
+RULES_VERSION = 7
 _RULES_KEY = "_rules_version"
 RELEASE_FIELDS = (
     "review_hours", "min_gap_hours", "max_per_day", "shorts_per_day", "full_per_day", "topic_per_day",
     "window_start_hour", "window_end_hour", "shorts_after_full_hours", "max_days_ahead", "shorts_per_meeting",
 )
 # field -> the rules version that reset it: a value saved before that version
-# is dropped once (version 4: thumbnails went from the A/B test to ours on all; version 5: hashtags_max 8 -> 5; version 6: hashtags_max 5 -> 10).
-_RESET_AT = {**dict.fromkeys(RELEASE_FIELDS, 3), "thumbnail_mode": 4, "hashtags_max": 6}
+# is dropped once (version 4: thumbnails went from the A/B test to ours on all; version 5: hashtags_max 8 -> 5; version 6: hashtags_max 5 -> 10;
+# version 7: the reel, one or two Shorts a meeting: shorts_style and shorts_per_meeting move to the new defaults; the other release fields keep their saved values).
+_RESET_AT = {**dict.fromkeys(RELEASE_FIELDS, 3), "thumbnail_mode": 4, "hashtags_max": 6,
+             "shorts_style": 7, "shorts_per_meeting": 7}
 
 
 def _saved() -> dict:

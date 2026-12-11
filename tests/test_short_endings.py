@@ -1,9 +1,19 @@
 """A Short ends on a finished sentence: the 60 s cap, extension, the tail pad,
 long Shorts and trim_to_speech never cut the end early."""
 
+import pytest
+
 from core.models import Moment, SegmentJudgment
 from edl.highlights import select_shorts
 from slice.silence import trim_to_speech
+
+
+@pytest.fixture(autouse=True)
+def _long_shorts_allowed():
+    """Long Shorts are about the old looks: a reel never runs past the standard maximum."""
+    from publish import settings as publish_settings
+
+    publish_settings.save({"shorts_style": "alternate"})
 
 
 def _j(i, start, length, text, speaker="A"):

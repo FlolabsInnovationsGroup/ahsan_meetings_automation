@@ -58,7 +58,7 @@ def set_poll_hook(hook: Callable[[], None] | None, interval: float = 30.0) -> No
     _hooks.interval = interval
 
 
-def _poll_hook() -> Callable[[], None] | None:
+def poll_hook() -> Callable[[], None] | None:
     return getattr(_hooks, "poll", None)
 
 
@@ -73,7 +73,7 @@ def run_checked(
     non-zero exit or a timeout, with the command and the stderr tail in the
     message."""
     cmd = [str(c) for c in cmd]
-    hook = _poll_hook()
+    hook = poll_hook()
     if poll_interval is None:
         poll_interval = getattr(_hooks, "interval", 30.0)
     try:
@@ -111,7 +111,7 @@ def stream_checked(
     command and the stderr tail on a non-zero exit or after `timeout`, and
     the poll hook (heartbeat / cancel) runs about every `poll_interval`."""
     cmd = [str(c) for c in cmd]
-    hook = _poll_hook()
+    hook = poll_hook()
     if poll_interval is None:
         poll_interval = getattr(_hooks, "interval", 30.0)
     # stderr goes to a file, not a pipe: nobody reads it while stdout streams,
