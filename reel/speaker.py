@@ -175,6 +175,21 @@ def find_tile(labels: list[Label], speaker: str, known: list[str], width: int, h
     return Tile(x, y, w, h, max(int(h * 0.6), cut)) if w >= 100 and h >= 60 else None
 
 
+def picture(frame: np.ndarray, tile: Tile) -> Tile:
+    """The camera's own picture inside its box: Zoom puts black bars round a camera that is narrower
+    (or wider) than the box, and enlarging the bars would only make the person small."""
+    box = frame[tile.y: tile.y + tile.h, tile.x: tile.x + tile.w]
+    lit = box.max(axis=2) > 24
+    cols = np.flatnonzero(lit.mean(axis=0) > 0.25)
+    rows = np.flatnonzero(lit[:, cols[0]: cols[-1] + 1].mean(axis=1) > 0.25) if cols.size else cols
+    if cols.size < tile.w * 0.4 or rows.size < tile.h * 0.4:
+        return tile  # mostly dark: a camera that is off, or a dark room; leave the box as it is
+    x0, x1, y0, y1 = int(cols[0]), int(cols[-1]) + 1, int(rows[0]), int(rows[-1]) + 1
+    if x0 < 4 and x1 > tile.w - 4 and y0 < 4 and y1 > tile.h - 4:
+        return tile
+    return Tile(tile.x + x0, tile.y + y0, x1 - x0, y1 - y0, max(8, min(y1, tile.cut) - y0))
+
+
 # ------------------------------------------------------------------ cutting out
 
 

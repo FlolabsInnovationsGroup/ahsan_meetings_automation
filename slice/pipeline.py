@@ -761,6 +761,15 @@ class _NoReel(Exception):
 REEL_MIN_S = 15.0
 
 
+def _plain_storyboard(clip: ShortClip):
+    """A reel without a plan: the whole window, no drawings, the clip's own hook on top."""
+    from reel.model import Storyboard
+    from reel.storyboard import HOOK_CHARS, HOOK_WORDS, _text
+
+    hook = _text(choose_hook(clip.screen_hook, clip.title), HOOK_CHARS, HOOK_WORDS, sentence=True)
+    return Storyboard(keep=[(clip.start, clip.end)], boards=[], hook=hook)
+
+
 def _reel_storyboard(clip: ShortClip, words: list[Word], word_times: dict, reel_plan: Callable, out_path: Path,
                      max_s: float):
     """The reel's storyboard, from the file next to the Short (shorts/reel_NN.json)
@@ -803,20 +812,35 @@ def _render_short_reel(source, audio_flac, clip, media, words, out_path, srt_pat
         card_s = look.end_card_seconds if getattr(look, "end_card", False) else 0.0
         max_s = max(REEL_MIN_S, get_settings().shorts_max_s - card_s)
         word_times = _aligned_times(audio_flac, words, clip.start, clip.end)
-        storyboard = _reel_storyboard(clip, words, word_times, reel_plan, out_path, max_s)
+        plain = ""
+        try:
+            storyboard = _reel_storyboard(clip, words, word_times, reel_plan, out_path, max_s)
+        except Exception as exc:
+            if is_fatal(exc):
+                raise
+            logger.exception("short %s: the reel could not be planned", clip.index)
+            storyboard, plain = None, f"{type(exc).__name__}: {exc}"
         if storyboard is None:
-            raise _NoReel("the AI found no reel in it")
+            # still a reel, without drawings: the speaker on white and the captions
+            storyboard = _plain_storyboard(clip)
+            plain = " ".join((plain or "the AI found no drawings for it").split())[:90]
         from reel.render import render_reel
 
-        return render_reel(source, audio_flac, clip, media, words, out_path, srt_path, work_dir,
-                           storyboard=storyboard, look=look, width=width, height=height, silences=silences,
-                           card_title=card_title, card_picture=card_picture, word_times=word_times)
+        result = render_reel(source, audio_flac, clip, media, words, out_path, srt_path, work_dir,
+                             storyboard=storyboard, look=look, width=width, height=height, silences=silences,
+                             card_title=card_title, card_picture=card_picture, word_times=word_times)
+        if plain:
+            result.notes.append(f"reel made without drawings ({plain})")
+        return result
     except Exception as exc:
         if is_fatal(exc):
             raise
         reason = str(exc) if isinstance(exc, _NoReel) else f"{type(exc).__name__}: {exc}"
         reason = " ".join(reason.split())[:90]
-        logger.warning("short %s: reel look not possible (%s): standard look used", clip.index, reason)
+        if isinstance(exc, _NoReel):
+            logger.warning("short %s: reel look not possible (%s): standard look used", clip.index, reason)
+        else:  # the whole story in the job log, so the cause can be found
+            logger.exception("short %s: reel look not possible (%s): standard look used", clip.index, reason)
         shutil.rmtree(work_dir, ignore_errors=True)
         result = render_short_clip(
             source, audio_flac, clip, media, words, out_path, srt_path, work_dir, font, width=width, height=height,

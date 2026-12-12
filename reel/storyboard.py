@@ -246,6 +246,8 @@ def _shape(kind: str, items: list[Item], loop: bool) -> tuple[list[Item], bool] 
         for i in others:
             i.side = ""
         centre.side = "center"
+        if others:  # the middle comes first: everything else is wired to it
+            centre.at = min(centre.at, *(i.at for i in others))
         return ([centre, *others], False) if others else None
     if kind == "compare":
         left = [i for i in items if i.side == "left"][:4]  # a heading and up to three points

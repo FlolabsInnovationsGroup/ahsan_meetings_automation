@@ -114,7 +114,7 @@ def test_a_no_reel_answer_is_saved_too(rig):
     rig.plan_answer = None
     for _ in range(2):
         got = rig.render()
-        assert got.style == "new"
+        assert got.style == "reel" and rig.reels[-1]["storyboard"].boards == []
     assert len(rig.plans) == 1
 
 
@@ -127,25 +127,30 @@ def test_a_damaged_saved_plan_is_planned_again(rig):
 NOTE = "reel look not possible ({}): standard look used"
 
 
-@pytest.mark.parametrize("case", ["no_plan", "no_storyboard", "plan_raises", "render_raises"])
-def test_every_failure_lands_on_the_new_look_with_a_note(rig, case):
+@pytest.mark.parametrize("case", ["no_plan", "render_raises"])
+def test_a_reel_that_cannot_be_made_lands_on_the_new_look_with_a_note(rig, case):
     kwargs = {}
     if case == "no_plan":
         kwargs["plan"] = None
-    elif case == "no_storyboard":
-        rig.plan_answer = None
-    elif case == "plan_raises":
-        rig.plan_answer = RuntimeError("the AI is down")
-    elif case == "render_raises":
+    else:
         rig.reel_error = ValueError("no speaker found")
     got = rig.render(**kwargs)
     assert len(got.notes) == 1
     assert got.notes[0].startswith("reel look not possible (") and got.notes[0].endswith("): standard look used")
     assert got.style == "new" and len(rig.news) == 1
-    if case == "plan_raises":
-        assert "the AI is down" in got.notes[0]
     if case == "render_raises":
         assert "no speaker found" in got.notes[0]
+
+
+@pytest.mark.parametrize("case", ["no_storyboard", "plan_raises"])
+def test_without_a_plan_it_is_still_a_reel_just_without_drawings(rig, case):
+    rig.plan_answer = None if case == "no_storyboard" else RuntimeError("the AI is down")
+    got = rig.render()
+    assert got.style == "reel" and not rig.news
+    plain = rig.reels[-1]["storyboard"]
+    assert plain.boards == [] and plain.keep == [(CLIP.start, CLIP.end)] and plain.hook == "A title"
+    assert got.notes == [f"reel made without drawings ({'the AI is down' if case == 'plan_raises' else 'the AI found no drawings for it'})"
+                         ] or (case == "plan_raises" and "the AI is down" in got.notes[0])
 
 
 def test_without_look_settings_the_classic_short_is_made(rig, monkeypatch):

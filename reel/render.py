@@ -265,6 +265,7 @@ def cast(source: Path, media: MediaInfo, words: list[Word], tl: Timeline, cutter
         for n, tile in seen.tiles.items():
             if tile is None:
                 continue
+            tile = speaker.picture(frame, tile)
             # the same box a few pixels out is the same box: one crop, so the picture doesn't twitch
             tile = seen.tiles[n] = next((k[1] for k in out.facts if k[0] == n and _close(k[1], tile)), tile)
             if (n, tile) not in out.facts:
@@ -536,7 +537,13 @@ def render_reel(
         srt_tmp.write_text(srt_text(cues), encoding="utf-8")
 
         cutter = speaker.Cutter()
-        people = cast(source, media, words, tl, cutter)
+        try:
+            people = cast(source, media, words, tl, cutter)
+        except Exception as exc:
+            if is_fatal(exc):
+                raise
+            logger.exception("reel %s: the speaker could not be found; their voice is drawn instead", clip.index)
+            people = Cast([])
         panel = None
         if any(b.kind == "screen" for b in storyboard.boards):
             panel = _shared_screen(source, tl, media)
