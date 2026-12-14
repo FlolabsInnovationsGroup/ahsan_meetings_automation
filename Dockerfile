@@ -53,9 +53,9 @@ ADD --checksum=sha256:88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cb
     https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx \
     /opt/models/rvm_mobilenetv3_fp32.onnx
 
-# The build stops if the reel's parts can't be loaded (a missing system library).
-RUN python -c "import skia, cv2, onnxruntime; from rapidocr_onnxruntime import RapidOCR; RapidOCR(); \
-    onnxruntime.InferenceSession('/opt/models/rvm_mobilenetv3_fp32.onnx', providers=['CPUExecutionProvider'])"
+# ADD made the folder as unreadable as the file (644: no way in), so the app,
+# which doesn't run as root, could not open the model and every reel fell back.
+RUN chmod 755 /opt/models && chmod 644 /opt/models/rvm_mobilenetv3_fp32.onnx
 
 # The pinned ffmpeg/ffprobe 9.0.1 (static: no libraries needed). /usr/local/bin
 # comes before Debian's /usr/bin on PATH, so the app (FFMPEG_BIN=ffmpeg) and
@@ -84,6 +84,11 @@ RUN test -f assets/fonts/Montserrat-ExtraBold.ttf \
     && test -f assets/fonts/OFL.txt
 
 USER app
+
+# The build stops if the reel's parts can't be loaded, checked as the user the
+# app runs as (a check as root once passed while the app was locked out).
+RUN python -c "import skia, cv2, onnxruntime; from rapidocr_onnxruntime import RapidOCR; RapidOCR(); \
+    onnxruntime.InferenceSession('/opt/models/rvm_mobilenetv3_fp32.onnx', providers=['CPUExecutionProvider'])"
 ENV STORAGE_DIR=/data \
     HF_HOME=/home/app/.cache/huggingface \
     TORCH_HOME=/home/app/.cache/torch \

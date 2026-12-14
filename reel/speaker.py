@@ -196,8 +196,11 @@ def picture(frame: np.ndarray, tile: Tile) -> Tile:
 def model_path() -> Path | None:
     for folder in (os.environ.get("REEL_MODEL_DIR", ""), *MODEL_DIRS):
         path = Path(folder) / MODEL_NAME if folder else None
-        if path is not None and path.is_file():
-            return path
+        try:
+            if path is not None and path.is_file() and os.access(path, os.R_OK):
+                return path
+        except OSError as exc:  # a folder we may not look into: say so, and look in the next one
+            logger.warning("reel: cut-out model at %s can't be read: %s", path, exc)
     return None
 
 
