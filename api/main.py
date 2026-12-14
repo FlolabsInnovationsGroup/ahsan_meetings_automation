@@ -35,11 +35,13 @@ import publish
 from autopilot import emails as zoom_emails
 from autopilot import loop as autopilot_loop
 from autopilot import never_post
+from autopilot import notes as ai_notes_store
 from autopilot import webhook as zoom_webhook
-from autopilot.engine import Engine, Hooks
+from autopilot.engine import Engine, Hooks, already_on_youtube
 from autopilot.engine import parse as parse_stamp
 from autopilot.store import store as autopilot_store
 from core import disk
+from core.ai_notes import clean as ai_notes_text
 from core.config import get_settings
 from core.errors import PipelineError
 from core.logging import configure_logging, get_logger
@@ -248,8 +250,9 @@ def _enqueue(job: JobRecord, runner, *args, max_wall_s: float | None = None) -> 
 
 
 def _options_hash(options: JobOptions) -> str:
-    # allow_asr is how a job may transcribe, not what it makes: never part of the key
-    return hashlib.sha256(options.model_dump_json(exclude={"allow_asr"}).encode()).hexdigest()[:16]
+    # allow_asr is how a job may transcribe, not what it makes: never part of the key;
+    # the notes only steer it, so a meeting with other notes is still the same job
+    return hashlib.sha256(options.model_dump_json(exclude={"allow_asr", "ai_notes"}).encode()).hexdigest()[:16]
 
 
 def _safe_get_job(job_id: str) -> JobRecord | None:
@@ -288,7 +291,7 @@ def _autopilot_submit(meeting_uuid: str, allow_asr: bool, extra_uuids: list[str]
     Raises PipelineError when Zoom can't be asked about it."""
     meeting = zoom.get_client().get_meeting(meeting_uuid)
     choice = zoom.choose_files(meeting)
-    options = JobOptions(allow_asr=allow_asr)
+    options = JobOptions(allow_asr=allow_asr, ai_notes=ai_notes_store.for_meeting(meeting.get("topic"), meeting_uuid))
     with _zoom_submit_lock:
         existing = _live_zoom_job(meeting_uuid)
         if existing is not None:
@@ -311,12 +314,25 @@ def _autopilot_submit(meeting_uuid: str, allow_asr: bool, extra_uuids: list[str]
     return created.job_id if isinstance(created, JobRecord) else None
 
 
+def _retire_job(job_id: str) -> None:
+    """Take a job out of the way: cancelled (so it is no longer live), then its
+    files go (unless protected, then it just stays cancelled)."""
+    job = _safe_get_job(job_id)
+    if job is None:
+        return
+    job.status = JobStatus.CANCELLED
+    job.error = "Replaced by a new edit with the current notes."
+    job_store.update(job)
+    delete_job_files(job_store, job_id)
+
+
 autopilot_engine = Engine(Hooks(
     worker_busy=job_queue.is_busy,
     submit=_autopilot_submit,
     find_job=_live_zoom_job,
     get_job=_safe_get_job,
     update_job=job_store.update,
+    retire_job=_retire_job,
 ))
 autopilot_loop.set_engine(autopilot_engine)
 
@@ -364,6 +380,14 @@ async def styles() -> FileResponse:
     return FileResponse(WEB_DIR / "styles.css", media_type="text/css")
 
 
+def _notes_for_new_job(note: str | None = None, topic: str | None = None, uuid: str | None = None) -> str:
+    """The notes a new job is made with: the general note while it is in force,
+    the team's and the meeting's, then the note typed in the request, if any."""
+    base = ai_notes_store.for_meeting(topic, uuid)
+    extra = ai_notes_text(note)
+    return (base + "\n" + f"This job: {extra}" if base else f"This job: {extra}") if extra else base
+
+
 @app.post("/jobs", response_model=JobRecord)
 def create_job(
     file: UploadFile,
@@ -377,6 +401,7 @@ def create_job(
     title: str | None = Form(None),
     cut_silence: bool | None = Form(None),
     intro_outro: bool | None = Form(None),
+    ai_notes: str | None = Form(None),
 ):
     """Hidden upload path (ops/regression); production jobs come from Zoom.
     `title` (the meeting name on the title card and in the report) defaults
@@ -395,6 +420,7 @@ def create_job(
             shorts_criteria=(shorts_criteria or "").strip() or None,
             cut_silence=cut_silence,
             intro_outro=intro_outro,
+            ai_notes=_notes_for_new_job(ai_notes),
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -531,6 +557,10 @@ def create_zoom_job(body: ZoomJobRequest):
         exc = zoom.not_ready_error(readiness)
         return _error_response(425 if exc.retryable else 422, exc.code, str(exc), exc.retryable, exc.retry_after_s)
 
+    # the page's Process button: the notes in force now (a request that brings its own keeps them)
+    if not body.options.ai_notes:
+        body.options = body.options.model_copy(update={
+            "ai_notes": ai_notes_store.for_meeting(meeting.get("topic"), meeting_uuid)})
     options_hash = _options_hash(body.options)
     with _zoom_submit_lock:
         existing = _find_zoom_job(meeting_uuid, options_hash) or _autopilot_job(meeting_uuid)
@@ -725,7 +755,12 @@ def get_autopilot() -> dict:
              "never_post": never_post.match(m.topic, m.meeting_id, listed) is not None,
              # the team it belongs to (what the Teams buttons act on)
              "series_key": m.series_key, "series_label": series_labels.get(m.uuid, ""),
-             "series_hold": bool(m.series_hold)}
+             "series_hold": bool(m.series_hold),
+             # "Edit again" is offered while nothing of it is on YouTube
+             "can_edit_again": m.state in ("ready", "needs_attention", "posting", "posted") and bool(m.job_id)
+             and not already_on_youtube(f"zoom:{m.uuid}"),
+             "waiting_for_notes": bool(m.state == "ready" and m.notes_hold_until
+                                       and parse_stamp(m.notes_hold_until) > datetime.now(UTC))}
             for m in open_rows + done_rows
         ],
     }
@@ -1045,6 +1080,109 @@ def skip_autopilot_meeting(body: MeetingActionRequest) -> dict:
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return get_autopilot()
+
+
+# ------------------------------------------------------------------ notes for the AI
+
+
+class GeneralNoteRequest(BaseModel):
+    text: str = Field(max_length=ai_notes_store.ai_notes.MAX_CHARS * 2)
+    days: int | None = None
+
+
+class TeamNoteRequest(BaseModel):
+    key: str = Field(max_length=200)
+    text: str = Field(max_length=ai_notes_store.ai_notes.MAX_CHARS * 2)
+
+
+class MeetingNoteRequest(BaseModel):
+    uuid: str = Field(max_length=200)
+    text: str = Field(max_length=ai_notes_store.ai_notes.MAX_CHARS * 2)
+
+
+@app.get("/ai-notes")
+def get_ai_notes() -> dict:
+    """The general note (text, until when, active or expired) and the hold."""
+    from publish import settings as publishing
+
+    return {"general": ai_notes_store.general(), "max_chars": ai_notes_store.ai_notes.MAX_CHARS,
+            "hold_hours": publishing.current().notes_hold_hours}
+
+
+@app.post("/ai-notes/general")
+def save_general_note(body: GeneralNoteRequest) -> dict:
+    """Save the general note for `days` days (1 to 100); an empty text clears it.
+    Never starts anything."""
+    try:
+        return {"general": ai_notes_store.set_general(body.text, body.days)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/ai-notes/team")
+def save_team_note(body: TeamNoteRequest) -> dict:
+    try:
+        return {"key": body.key, "text": ai_notes_store.set_team(body.key, body.text)}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="There is no such team in the list.") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/ai-notes/meeting")
+def save_meeting_note(body: MeetingNoteRequest) -> dict:
+    try:
+        return {"uuid": body.uuid, "text": ai_notes_store.set_meeting(body.uuid, body.text)}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="The autopilot doesn't follow that meeting.") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/autopilot/meetings/edit-again")
+def edit_autopilot_meeting_again(body: MeetingActionRequest) -> dict:
+    """Edit the meeting once more with the notes as they are now (one new job);
+    refused once any of its videos is on YouTube."""
+    try:
+        autopilot_engine.edit_again(body.uuid)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="The autopilot doesn't follow that meeting.") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    autopilot_loop.wake()
+    return get_autopilot()
+
+
+@app.post("/jobs/{job_id}/edit-again")
+def edit_job_again(job_id: str) -> dict:
+    """The same for a job: a Zoom meeting's job that is not on YouTube is replaced
+    by one made with the current notes. A meeting the autopilot follows goes
+    through it (so its state follows)."""
+    job = _get_job_or_404(job_id)
+    meeting_uuid = job.zoom_meeting_uuid
+    if not meeting_uuid:
+        raise HTTPException(status_code=409, detail="Only a Zoom meeting can be edited again.")
+    finished = (JobStatus.DONE, JobStatus.FAILED, JobStatus.CANCELLED, JobStatus.DECIDED, JobStatus.SKIPPED_DESYNC,
+                JobStatus.SKIPPED_EMPTY)
+    if job_queue.contains(job_id) or job.youtube_busy or job.status not in finished:
+        raise HTTPException(status_code=409, detail="This job is still running.")
+    if meeting_uuid in autopilot_store.read().meetings:
+        try:
+            autopilot_engine.edit_again(meeting_uuid)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        autopilot_loop.wake()
+        return {"ok": True, "autopilot": True}
+    if already_on_youtube(f"zoom:{meeting_uuid}"):
+        raise HTTPException(status_code=409, detail="Its videos are already on YouTube, so it can't be edited again here.")
+    _retire_job(job_id)
+    try:
+        new_id = _autopilot_submit(meeting_uuid, job.options.allow_asr)
+    except PipelineError as exc:
+        return _zoom_error(exc)
+    if new_id is None:
+        return _busy_response()
+    return {"ok": True, "job_id": new_id}
 
 
 # ------------------------------------------------------------------ the teams panel

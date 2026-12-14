@@ -168,7 +168,7 @@ def _patch_common(monkeypatch, transcribe_calls, decisions_segment_lists, render
     # no audio to measure in these fakes: nobody is ever silent
     monkeypatch.setattr(pipeline_module, "find_silences", lambda *a, **k: SilenceMap(audio_s=10.0))
 
-    def fake_judge_segments(segments, caller=None, highlights_criteria=None, on_progress=None, persist_path=None):
+    def fake_judge_segments(segments, caller=None, highlights_criteria=None, on_progress=None, persist_path=None, notes=""):
         decisions_segment_lists.append(segments)
         if on_progress:
             on_progress(len(segments), len(segments))
@@ -177,7 +177,7 @@ def _patch_common(monkeypatch, transcribe_calls, decisions_segment_lists, render
     monkeypatch.setattr(pipeline_module, "judge_segments", fake_judge_segments)
     monkeypatch.setattr(pipeline_module, "rerank_moments", lambda cands, judgments, **k: RerankResult(cands, True))
     monkeypatch.setattr(pipeline_module, "generate_chapters",
-                        lambda words, duration, caller=None: ChapterResult([], False, ["video too short"]))
+                        lambda words, duration, caller=None, notes="": ChapterResult([], False, ["video too short"]))
     _fake_renderers(monkeypatch, render_calls if render_calls is not None else [], **render_kw)
 
 
@@ -266,7 +266,7 @@ def test_progress_resets_between_stages_and_reports_real_values(monkeypatch):
     segment_lists = []
     _patch_common(monkeypatch, transcribe_calls, segment_lists, cleaned_progress=((1, 3), (2, 3), (3, 3)))
 
-    def fake_judge_segments(segments, caller=None, highlights_criteria=None, on_progress=None, persist_path=None):
+    def fake_judge_segments(segments, caller=None, highlights_criteria=None, on_progress=None, persist_path=None, notes=""):
         if on_progress:
             on_progress(1, 2)
             on_progress(2, 2)
@@ -406,7 +406,7 @@ def test_chapters_are_written_when_valid(monkeypatch):
     chapters = [Chapter(start=0.0, title="Intro"), Chapter(start=120.0, title="Plans"),
                 Chapter(start=300.0, title="Wrap-up")]
     monkeypatch.setattr(pipeline_module, "generate_chapters",
-                        lambda words, duration, caller=None: ChapterResult(chapters, True))
+                        lambda words, duration, caller=None, notes="": ChapterResult(chapters, True))
     job = _make_job("job-chapters", native_transcript_path="t.vtt")
     pipeline_module.run_pipeline(job, lambda j: None)
     assert job.status == JobStatus.DONE
@@ -475,7 +475,7 @@ def _scored_meeting(monkeypatch, render_calls, **render_kw):
     chapters = [Chapter(start=0.0, title="Intro"), Chapter(start=120.0, title="Plans"),
                 Chapter(start=300.0, title="Wrap-up")]
     monkeypatch.setattr(pipeline_module, "generate_chapters",
-                        lambda words, duration, caller=None: ChapterResult(chapters, True))
+                        lambda words, duration, caller=None, notes="": ChapterResult(chapters, True))
 
 
 def test_done_job_delivers_the_zip_with_manifest_and_all_outputs(monkeypatch):

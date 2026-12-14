@@ -175,7 +175,8 @@ def server(monkeypatch):
     get_settings.cache_clear()
     # titles must start with the meeting name and videos go up public at once here; pinned without touching the saved prefs
     monkeypatch.setattr(settings, "current", lambda: dataclasses.replace(_current(), title_style="meeting_date", scheduled=False,
-                                                                    series_mode="allow_all"))
+                                                                    series_mode="allow_all",
+                                                                    notes_hold_hours=0))  # no wait for notes here
     zoom = ZoomServers()
     client = zoom_module.ZoomClient(transport=httpx.MockTransport(zoom), sleep=lambda seconds: None)
     monkeypatch.setattr(zoom_module, "get_client", lambda: client)

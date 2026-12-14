@@ -782,6 +782,9 @@ def _reel_storyboard(clip: ShortClip, words: list[Word], word_times: dict, reel_
     cache = out_path.parent / f"reel_{clip.index:02d}.json"
     key = {"version": PROMPT_VERSION, "start": round(clip.start, 3), "end": round(clip.end, 3),
            "max_s": round(max_s, 1)}
+    notes_hash = getattr(reel_plan, "notes_hash", "")
+    if notes_hash:  # only with notes, so plans saved before them stay valid
+        key["notes"] = notes_hash
     try:
         saved = json.loads(cache.read_text(encoding="utf-8"))
         if saved.get("key") == key:

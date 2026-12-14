@@ -83,6 +83,12 @@ class Meeting(BaseModel):
     series_hold: bool = False
     # a person let this one meeting through although its name has no team in it
     series_cleared: bool = False
+    # the owner's note for the AI about this meeting (core/ai_notes.py)
+    notes: str = ""
+    # the autopilot waits for notes until this time before it starts the meeting
+    # (publish setting notes_hold_hours); notes_hold_done = the wait was set once
+    notes_hold_until: str | None = None
+    notes_hold_done: bool = False
 
 
 class ScheduledMeeting(BaseModel):

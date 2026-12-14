@@ -95,6 +95,9 @@ class Hooks:
     find_job: Callable[[str], JobRecord | None]
     get_job: Callable[[str], JobRecord | None]
     update_job: Callable[[JobRecord], None]
+    # take a job out of the way (cancelled, files deleted) so a new one can be made
+    # for its meeting: "Edit again with these notes"
+    retire_job: Callable[[str], None] | None = None
 
 
 def iso(stamp: datetime) -> str:
@@ -771,8 +774,10 @@ class Engine:
         m.deadline_at = iso(deadline)
         if choice.has_transcript:
             m.state, m.transcript, m.next_try_at = "ready", "zoom", None
+            _wait_for_notes(m, now)
         elif now >= deadline:
             m.state, m.transcript, m.next_try_at = "ready", "whisperx", None
+            _wait_for_notes(m, now)
         else:
             m.state = "waiting_transcript"
 
@@ -873,7 +878,9 @@ class Engine:
     def _start_next(self, now: datetime) -> None:
         held = self._group_sessions(now)
         ready = sorted((m for m in self.store.read().meetings.values()
-                        if m.state == "ready" and m.uuid not in held and _due(m.next_try_at, now)),
+                        if m.state == "ready" and m.uuid not in held and _due(m.next_try_at, now)
+                        # a person's own job (Process) ends the wait for notes
+                        and (not _notes_hold(m, now) or self.hooks.find_job(m.uuid) is not None)),
                        key=lambda m: m.start_time or "")
         if not ready:
             return
@@ -951,6 +958,7 @@ class Engine:
             job = self.hooks.get_job(m.job_id) if m.job_id else None
             was_held = (m.error or "").startswith("Held for a person") and not was_series_hold
             m.hold_cleared = False  # a fresh render has not been seen by a person yet
+            m.notes_hold_until, m.notes_hold_done = None, True  # a person starting it ends the wait for notes
             if job is not None and job.status == JobStatus.DONE and not job.files_deleted:
                 m.state, m.post_attempts = "posting", 0
                 # a person said go on a held video: its hold rules are skipped until it is posted
@@ -963,6 +971,33 @@ class Engine:
                 m.state, m.attempts, m.job_id = "ready", 0, None
                 m.transcript = m.transcript or "zoom"
             m.next_try_at, m.error, m.not_found_since = None, None, None
+            return m.model_copy()
+
+    def edit_again(self, uuid: str) -> Meeting:
+        """"Edit again with these notes": the meeting's job is thrown away and the
+        meeting is processed once more, with the notes as they are now. Only while
+        nothing of it is on YouTube (a second run could not post over it, and would
+        only cost an edit nobody uses): refused otherwise."""
+        with self.store.editing() as state:
+            m = state.meetings.get(uuid)
+            if m is None:
+                raise KeyError(uuid)
+            if m.state not in ("ready", "needs_attention", "posting", "posted") or uuid in self._posting:
+                raise ValueError(f"This meeting is {m.state.replace('_', ' ')}; it can be edited again once it has been edited "
+                                 "and before it is posted.")
+            if already_on_youtube(f"zoom:{uuid}"):
+                raise ValueError("Its videos are already on YouTube, so it can't be edited again here (a second edit "
+                                 "would not replace them). Change them in YouTube Studio.")
+            if m.job_id and self.hooks.retire_job is not None:
+                self.hooks.retire_job(m.job_id)
+            m.state, m.job_id, m.by_hand, m.attempts, m.post_attempts = "ready", None, False, 0, 0
+            m.next_try_at, m.not_found_since, m.hold_cleared = None, None, False
+            m.notes_hold_until, m.notes_hold_done = None, True
+            m.transcript = m.transcript or "zoom"
+            m.error = explain(m, "Editing again with the current notes",
+                              done="the earlier edit was thrown away; none of its videos had gone up",
+                              todo="nothing: it starts again as soon as the server is free")
+            m.updated_at = iso(self.clock())
             return m.model_copy()
 
     def skip(self, uuid: str) -> Meeting:
@@ -1084,6 +1119,35 @@ def _empty_session(m: Meeting, cluster: list[Meeting]) -> bool:
                                       for o in others):
         return False
     return any(o.transcript == "zoom" or (o.recorded_s or 0) > m.recorded_s for o in others)
+
+
+def _wait_for_notes(m: Meeting, now: datetime) -> None:
+    """A meeting that just became ready waits `notes_hold_hours` for the owner's
+    notes (once: a retry or a later failure is not held again)."""
+    from publish import settings as publishing
+
+    if m.notes_hold_done:
+        return
+    m.notes_hold_done = True
+    hours = publishing.current().notes_hold_hours
+    if hours <= 0:
+        return
+    until = now + timedelta(hours=hours)
+    m.notes_hold_until = iso(until)
+    m.error = explain(m, f"Waiting for notes until {until.astimezone(UTC).strftime('%H:%M')} UTC",
+                      why="the owner can add notes for the AI before it is edited",
+                      done="nothing is edited yet",
+                      todo='add notes, or press "Start now" to edit it at once')
+
+
+def _notes_hold(m: Meeting, now: datetime) -> bool:
+    until = parse(m.notes_hold_until)
+    return until is not None and until > now
+
+
+def already_on_youtube(source: str) -> bool:
+    """Any video of this meeting is on the channel, or on its way (or possibly there)."""
+    return any(u.state in ("published", "unsure", "interrupted", "uploading") for u in get_ledger().for_source(source))
 
 
 def _stopped_by_all(error: str | None) -> bool:

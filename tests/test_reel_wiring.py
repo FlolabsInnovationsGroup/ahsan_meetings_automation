@@ -224,7 +224,7 @@ def fake_plan(monkeypatch):
 
     seen = []
 
-    def plan_reel(clip, words, word_times, *, caller, min_s=15.0, max_s):
+    def plan_reel(clip, words, word_times, *, caller, min_s=15.0, max_s, notes=""):
         seen.append((caller, max_s))
         caller.usage.calls += 1
         caller.usage.prompt_tokens += 1000

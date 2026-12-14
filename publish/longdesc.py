@@ -24,6 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from pathlib import Path
 
+from core import ai_notes
 from core.config import get_settings
 from core.logging import get_logger
 
@@ -85,7 +86,7 @@ def _strip_marks(line: str) -> str:
     return re.sub(r"[ \t]+", " ", line).strip()
 
 
-def clean_body(raw: str, *, kind: str, title: str = "", names: set[str] | None = None) -> str:
+def clean_body(raw: str, *, kind: str, title: str = "", names: set[str] | None = None, notes: str = "") -> str:
     """The AI's text, proofread and made safe; "" when nothing usable is left."""
     from publish import describe
 
@@ -101,7 +102,7 @@ def clean_body(raw: str, *, kind: str, title: str = "", names: set[str] | None =
             continue
         if not lines and _PREFACE.match(text) and len(text) < 90:
             continue
-        if describe._leaks(text) or describe._names_someone(text, names):
+        if describe._leaks(text) or describe._names_someone(text, names) or ai_notes.leaks(text, notes):
             continue
         lines.append(f"- {text}" if bullet else text)
     # a heading ("What we cover:") whose bullets were all dropped goes too
@@ -210,8 +211,11 @@ def cache_key(kind: str, index: int | None) -> str:
     return "full" if kind == "full" else f"{kind}_{int(index or 0):02d}"
 
 
-def _hash(kind: str, title: str, team: str, text: str, chapters: list[str]) -> str:
-    blob = json.dumps([PROMPT_VERSION, kind, title, team, text, chapters], ensure_ascii=False)
+def _hash(kind: str, title: str, team: str, text: str, chapters: list[str], notes: str = "") -> str:
+    parts = [PROMPT_VERSION, kind, title, team, text, chapters]
+    if notes:  # only with notes, so descriptions made before them stay cached
+        parts.append(ai_notes.digest(notes))
+    blob = json.dumps(parts, ensure_ascii=False)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:20]
 
 
@@ -230,7 +234,7 @@ def system_prompt(kind: str) -> str:
 
 
 def ask(job, *, kind: str, title: str, team: str, text: str, chapters: list[str], meeting: str = "",
-        caller=None, timeout_s: float = TIMEOUT_S) -> str:
+        caller=None, timeout_s: float = TIMEOUT_S, notes: str = "") -> str:
     """The raw answer of the one AI call ("" on any failure). Cost is recorded
     under "ai:description:<job>:<video>"."""
     try:
@@ -241,6 +245,7 @@ def ask(job, *, kind: str, title: str, team: str, text: str, chapters: list[str]
                                        "short": "short clip of a meeting"}[kind],
                               "title": title, "team": team, "chapters": chapters[:40], "said": text},
                              ensure_ascii=False)
+        payload = ai_notes.with_notes(payload, notes)
         job_id = _job_id(job)
 
         def work():
@@ -285,15 +290,17 @@ def body_for(job, *, kind: str, index: int | None = None, title: str, team: str,
         return ""
     title = " ".join((title or "").split())
     chapters = [c for c in chapters if c and not describe._leaks(c)]
-    key, digest = cache_key(kind, index), _hash(kind, title, team, text, chapters)
+    notes = ai_notes.clean_combined(getattr(getattr(job, "options", None), "ai_notes", ""))
+    key, digest = cache_key(kind, index), _hash(kind, title, team, text, chapters, notes)
     names = describe._speaker_names(job)
     cached = _cache_read(job).get(key)
     if isinstance(cached, dict) and cached.get("hash") == digest and isinstance(cached.get("body"), str):
-        body = clean_body(cached["body"], kind=kind, title=title, names=names)  # re-checked: the lists may have grown
+        body = clean_body(cached["body"], kind=kind, title=title, names=names, notes=notes)  # re-checked: the lists may have grown
         if body:
             return body
-    raw = ask(job, kind=kind, title=title, team=team, text=text, chapters=chapters, meeting=meeting, caller=caller)
-    body = clean_body(raw, kind=kind, title=title, names=names) if raw else ""
+    raw = ask(job, kind=kind, title=title, team=team, text=text, chapters=chapters, meeting=meeting, caller=caller,
+              notes=notes)
+    body = clean_body(raw, kind=kind, title=title, names=names, notes=notes) if raw else ""
     if not body:
         logger.warning("long description: no usable AI body for %s of job %s; using the template summary",
                        key, _job_id(job))

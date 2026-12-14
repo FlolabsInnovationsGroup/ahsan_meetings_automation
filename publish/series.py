@@ -24,6 +24,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from autopilot import never_post
+from core import ai_notes
 from core.logging import get_logger
 from ledger import files
 from publish import describe
@@ -40,7 +41,7 @@ COLOURS = 6
 
 _PLAYLIST_ID = re.compile(r"^PL[A-Za-z0-9_-]{10,64}$")
 _HASHTAG = re.compile(r"^#[A-Za-z0-9]+$")
-_FIELDS = {"label", "tier", "hashtags", "playlists", "aliases"}
+_FIELDS = {"label", "tier", "hashtags", "playlists", "aliases", "notes"}
 
 # one lock for the file; re-entrant because seeding runs inside a first read
 _lock = threading.RLock()
@@ -58,6 +59,8 @@ class Row:
     seen: int = 0
     last_seen: str = ""
     examples: list[str] = field(default_factory=list)
+    # the owner's standing note for the AI about this team (core/ai_notes.py)
+    notes: str = ""
 
 
 # ------------------------------------------------------------------ names
@@ -108,6 +111,7 @@ def _row_from(raw: Any) -> Row:
         seen=int(raw.get("seen") or 0),
         last_seen=str(raw.get("last_seen") or ""),
         examples=[e for e in raw.get("examples", []) if isinstance(e, str)][-MAX_EXAMPLES:],
+        notes=ai_notes.clean(raw.get("notes")),
     )
 
 
@@ -331,6 +335,8 @@ def set_row(key: str, **fields: Any) -> Row:
             if len(aliases) > MAX_ALIASES:
                 raise ValueError(f"At most {MAX_ALIASES} aliases.")
             draft.aliases = aliases
+        if "notes" in fields:
+            draft.notes = ai_notes.check(fields["notes"])
         if "tier" in fields:
             tier = fields["tier"]
             if tier in (None, "", "unknown"):

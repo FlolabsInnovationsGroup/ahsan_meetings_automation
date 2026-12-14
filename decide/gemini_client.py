@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, TypeAlias
 
 from pydantic import ValidationError
 
+from core import ai_notes
 from core.config import Settings, get_settings
 from core.errors import PipelineError
 from core.logging import get_logger
@@ -379,14 +380,14 @@ def make_caller() -> GeminiCaller | OpenAICaller | AnthropicCaller:
 
 
 def _judge_contents(chunk: list[tuple[int, Segment]], before: list[tuple[int, Segment]],
-                    after: list[tuple[int, Segment]], note: str = "") -> str:
+                    after: list[tuple[int, Segment]], note: str = "", notes: str = "") -> str:
     parts = [note] if note else []
     if before:
         parts += ["CONTEXT (do not judge):", *transcript_lines(before, prefix="~")]
     parts += ["JUDGE:", *transcript_lines(chunk)]
     if after:
         parts += ["CONTEXT (do not judge):", *transcript_lines(after, prefix="~")]
-    return "\n".join(parts)
+    return ai_notes.with_notes("\n".join(parts), notes)
 
 
 _JUDGE_LINE = re.compile(r"^~?\[?(\d+)\]?[.:]?\s+([kr])\s+(\d{1,2})((?:\s+\S+){0,3})$", re.IGNORECASE)
@@ -480,7 +481,7 @@ def _context(chunk, indexed, context):
 
 
 def _judge_chunk(caller, system_prompt: str, chunk: list[tuple[int, Segment]], indexed: list[tuple[int, Segment]],
-                 context: int) -> list[SegmentJudgment]:
+                 context: int, notes: str = "") -> list[SegmentJudgment]:
     """Validate, retry once, split on truncation or on a second failure; a
     single segment that still fails raises DecisionError."""
     before, after = _context(chunk, indexed, context)
@@ -488,7 +489,7 @@ def _judge_chunk(caller, system_prompt: str, chunk: list[tuple[int, Segment]], i
     for attempt, note in enumerate(["", RETRY_NOTE]):
         response = None
         try:
-            response = caller.generate(system_prompt, _judge_contents(chunk, before, after, note))
+            response = caller.generate(system_prompt, _judge_contents(chunk, before, after, note, notes))
             return _parse_judgments(response.text, chunk)
         except (json.JSONDecodeError, ValidationError, KeyError, TypeError, ValueError) as exc:
             reason = _finish_reason(response) if response is not None else "no response"
@@ -498,22 +499,22 @@ def _judge_chunk(caller, system_prompt: str, chunk: list[tuple[int, Segment]], i
                     "— lower gemini_max_segments_per_call if this recurs: %s", len(chunk), attempt + 1, exc,
                 )
                 if len(chunk) > 1:
-                    return _split(caller, system_prompt, chunk, indexed, context)
+                    return _split(caller, system_prompt, chunk, indexed, context, notes)
             else:
                 logger.warning("LLM judgment parse failed on attempt %d (finish_reason=%s): %s",
                                attempt + 1, reason, exc)
             last_error = exc
     if len(chunk) > 1:
         logger.warning("LLM failed twice on a %d-segment chunk (%s) — splitting", len(chunk), last_error)
-        return _split(caller, system_prompt, chunk, indexed, context)
+        return _split(caller, system_prompt, chunk, indexed, context, notes)
     raise DecisionError(f"LLM returned invalid judgments after retry: {last_error}") from last_error
 
 
-def _split(caller, system_prompt, chunk, indexed, context):
+def _split(caller, system_prompt, chunk, indexed, context, notes=""):
     mid = len(chunk) // 2
     logger.warning("splitting a %d-segment chunk into %d + %d and retrying", len(chunk), mid, len(chunk) - mid)
-    return (_judge_chunk(caller, system_prompt, chunk[:mid], indexed, context)
-            + _judge_chunk(caller, system_prompt, chunk[mid:], indexed, context))
+    return (_judge_chunk(caller, system_prompt, chunk[:mid], indexed, context, notes)
+            + _judge_chunk(caller, system_prompt, chunk[mid:], indexed, context, notes))
 
 
 def scores_collapsed(judgments: list[SegmentJudgment], min_kept: int = 12) -> bool:
@@ -523,12 +524,12 @@ def scores_collapsed(judgments: list[SegmentJudgment], min_kept: int = 12) -> bo
     return len(kept) >= min_kept and all(j.highlight_score == 0 for j in kept)
 
 
-def _rescore(caller, system_prompt, chunk, indexed, context, first_try):
+def _rescore(caller, system_prompt, chunk, indexed, context, first_try, notes=""):
     """One more attempt with a note about the anchors; keep the original
     answer if the retry is no better or fails."""
     before, after = _context(chunk, indexed, context)
     try:
-        response = caller.generate(system_prompt, _judge_contents(chunk, before, after, RESCORE_NOTE))
+        response = caller.generate(system_prompt, _judge_contents(chunk, before, after, RESCORE_NOTE, notes))
         second = _parse_judgments(response.text, chunk)
     except (json.JSONDecodeError, ValidationError, KeyError, TypeError, ValueError, DecisionError) as exc:
         logger.warning("re-score of a collapsed chunk failed, keeping the first answer: %s", exc)
@@ -536,10 +537,13 @@ def _rescore(caller, system_prompt, chunk, indexed, context, first_try):
     return first_try if scores_collapsed(second) else second
 
 
-def _fingerprint(model: str, system_prompt: str, segments: list[Segment], chunk_size: int, context: int) -> str:
+def _fingerprint(model: str, system_prompt: str, segments: list[Segment], chunk_size: int, context: int,
+                 notes: str = "") -> str:
     h = hashlib.sha256()
     h.update(f"v{DECISIONS_VERSION}|{model}|{chunk_size}|{context}|".encode())
     h.update(system_prompt.encode())
+    if notes:  # saved judgments made with other notes are not reused
+        h.update(f"|notes:{ai_notes.digest(notes)}".encode())
     for s in segments:
         h.update(f"|{s.start:.3f}|{s.end:.3f}|{s.speaker}|{s.text}".encode())
     return h.hexdigest()
@@ -583,6 +587,7 @@ def judge_segments(
     highlights_criteria: str | None = None,
     on_progress: callable[[int, int], None] | None = None,
     persist_path: Path | None = None,
+    notes: str = "",
 ) -> list[SegmentJudgment]:
     """One judgment per segment (keep/remove + highlight score), in chunks of
     `gemini_max_segments_per_call`, saved after every chunk."""
@@ -593,7 +598,8 @@ def judge_segments(
     system_prompt = judge_prompt(highlights_criteria or settings.highlights_criteria)
     size = max(1, settings.gemini_max_segments_per_call)
     context = max(0, settings.gemini_context_segments)
-    fingerprint = _fingerprint(caller.model, system_prompt, segments, size, context)
+    notes = ai_notes.clean_combined(notes)
+    fingerprint = _fingerprint(caller.model, system_prompt, segments, size, context, notes)
     judged = _load_saved(persist_path, fingerprint)
     if judged:
         logger.info("reusing %d saved judgments from %s", len(judged), persist_path)
@@ -605,11 +611,11 @@ def judge_segments(
         chunk = indexed[start : start + size]
         todo = [(i, s) for i, s in chunk if i not in judged]
         if todo:
-            results = _judge_chunk(caller, system_prompt, todo, indexed, context)
+            results = _judge_chunk(caller, system_prompt, todo, indexed, context, notes)
             if rescores_left > 0 and scores_collapsed(results):
                 rescores_left -= 1
                 logger.info("chunk at segment %d scored every kept line 0 — re-scoring once", todo[0][0])
-                results = _rescore(caller, system_prompt, todo, indexed, context, results)
+                results = _rescore(caller, system_prompt, todo, indexed, context, results, notes)
             for j in results:
                 judged[j.index] = j
             _save(persist_path, fingerprint, caller.model, judged, total)
@@ -793,6 +799,7 @@ def rerank_moments(
     highlights_criteria: str | None = None,
     shorts_criteria: str | None = None,
     context_segments: int | None = None,
+    notes: str = "",
 ) -> RerankResult:
     """One global call over the best candidates: calibrated scores, titles,
     hooks, short-worthiness and a complete window; one follow-up call only
@@ -815,8 +822,13 @@ def rerank_moments(
             "Answer for these candidates too — exactly one line per id, in the same format.")
         contents = _rerank_contents(pending, judgments, ctx)
         try:
-            response = caller.generate(system_prompt, f"{note}\n\n{contents}" if note else contents)
+            response = caller.generate(system_prompt, ai_notes.with_notes(
+                f"{note}\n\n{contents}" if note else contents, notes))
             items = parse_rerank_lines(response.text)
+            for item in items:  # a title or hook that repeats the notes is never used
+                for field_ in ("t", "k", "hk"):
+                    if item.get(field_) and ai_notes.leaks(item[field_], notes):
+                        item[field_] = None if field_ == "hk" else ""
         except (ValueError, TypeError, AttributeError, DecisionError) as exc:
             last_error = str(exc)
             logger.warning("re-rank failed on attempt %d: %s", attempt + 1, exc)

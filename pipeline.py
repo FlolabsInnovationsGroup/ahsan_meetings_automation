@@ -5,7 +5,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from core import disk
+from core import ai_notes, disk
 from core.config import get_settings
 from core.errors import (
     InsufficientDisk,
@@ -176,6 +176,7 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
                 highlights_criteria=opts.highlights_criteria,
                 on_progress=_progress_updater(job, update),
                 persist_path=job_dir / "decisions.json",
+                notes=opts.ai_notes,
             )
             judgments, repaired = repair_fragments(judgments)
             if repaired:
@@ -229,7 +230,7 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
             # after rendering
             caller.start_stage("chapters", settings.chapters_max_wall_s)
             try:
-                return generate_chapters(clean_words, cleaned_s, caller=caller)
+                return generate_chapters(clean_words, cleaned_s, caller=caller, notes=opts.ai_notes)
             finally:
                 job.llm_usage = _add_usage(prior_usage, caller.usage.as_dict())
 
@@ -295,7 +296,7 @@ def _reel_planner(job: JobRecord, caller, settings, prior_usage: dict):
         rc.start_stage("reels", settings.reels_max_wall_s)
         before = rc.usage.as_dict()
         try:
-            return plan_reel(clip, words, word_times, caller=rc, max_s=max_s)
+            return plan_reel(clip, words, word_times, caller=rc, max_s=max_s, notes=job.options.ai_notes)
         finally:
             used = {k: v - before.get(k, 0) for k, v in rc.usage.as_dict().items()}
             if not made["own"]:
@@ -312,6 +313,8 @@ def _reel_planner(job: JobRecord, caller, settings, prior_usage: dict):
                     record_call(f"ai:reel:{job.job_id}:{clip.index}", used, job_id=job.job_id, meeting=job.title,
                                 provider="anthropic", model=rc.model)
 
+    # slice/pipeline.py puts this in the saved plan's key, so a changed note plans again
+    reel_plan.notes_hash = ai_notes.digest(job.options.ai_notes)
     return reel_plan
 
 
@@ -417,6 +420,7 @@ def _rerank(job_dir: Path, judgments, caller, opts, settings) -> tuple[list[Mome
             "prompt": rerank_prompt(highlights_criteria, shorts_criteria),
             "candidates": [m.model_dump() for m in candidates],
             "context": settings.rerank_context_segments,
+            **({"notes": ai_notes.digest(opts.ai_notes)} if opts.ai_notes else {}),
         }, sort_keys=True).encode()
     ).hexdigest()
     saved = job_dir / "rerank.json"
@@ -429,7 +433,7 @@ def _rerank(job_dir: Path, judgments, caller, opts, settings) -> tuple[list[Mome
         except (OSError, ValueError, KeyError):
             pass
     result = rerank_moments(candidates, judgments, caller=caller, highlights_criteria=highlights_criteria,
-                            shorts_criteria=shorts_criteria)
+                            shorts_criteria=shorts_criteria, notes=opts.ai_notes)
     _write_json(saved, {"fingerprint": fingerprint, "ok": result.ok, "note": result.note,
                         "moments": [m.model_dump() for m in result.moments]})
     return result.moments, result.note

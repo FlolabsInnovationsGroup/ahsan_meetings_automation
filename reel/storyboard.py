@@ -20,6 +20,7 @@ from bisect import bisect_left
 from dataclasses import dataclass
 from functools import lru_cache
 
+from core import ai_notes
 from core.logging import get_logger
 from core.models import ShortClip, Word
 from slice.captions import timed_words
@@ -113,11 +114,11 @@ def _parse(text: str) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def _ask(caller, contents: str) -> dict | None:
+def _ask(caller, contents: str, notes: str = "") -> dict | None:
     """The one call, plus one retry only when the answer is not JSON."""
     note = ""
     for attempt in (1, 2):
-        response = caller.generate(system_prompt(), contents + note, SCHEMA)
+        response = caller.generate(system_prompt(), ai_notes.with_notes(contents + note, notes), SCHEMA)
         data = _parse(getattr(response, "text", ""))
         if data is not None:
             return data
@@ -414,7 +415,7 @@ def _board(kind: str, raw: dict, start: float, at, toks: list[_Tok], names: froz
 
 
 def plan_reel(clip: ShortClip, words: list[Word], word_times: dict | None, *, caller, min_s: float = 15.0,
-              max_s: float) -> Storyboard | None:
+              max_s: float, notes: str = "") -> Storyboard | None:
     """The storyboard for `clip`: which stretches to keep and what to draw when
     (all times are source seconds), or None when the clip makes no reel (the
     model said so, the answer was not JSON twice, or the window is too long).
@@ -424,7 +425,10 @@ def plan_reel(clip: ShortClip, words: list[Word], word_times: dict | None, *, ca
     if not MIN_WORDS <= len(toks) <= MAX_WORDS:
         logger.info("reel plan: %d words in the clip, no reel", len(toks))
         return None
-    data = _ask(caller, _payload(toks, min_s, max_s))
+    data = _ask(caller, _payload(toks, min_s, max_s), notes)
     if data is None:
         return None
+    if notes and ai_notes.leaks(json.dumps(data, ensure_ascii=False), notes):
+        logger.warning("reel plan: the answer repeats the owner's notes; no drawings for this reel")
+        return None  # what is drawn is shown on screen: the notes never are
     return build(data, toks, clip, min_s=min_s, max_s=max_s)

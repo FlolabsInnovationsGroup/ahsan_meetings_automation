@@ -24,6 +24,7 @@ import re
 import statistics
 from dataclasses import dataclass, field
 
+from core import ai_notes
 from core.logging import get_logger
 from core.models import Chapter, Word
 
@@ -81,7 +82,7 @@ def chapter_lines(clean_words: list[Word]) -> str:
 
 
 def generate_chapters(
-    clean_words: list[Word], duration_s: float, *, caller: Caller | None = None
+    clean_words: list[Word], duration_s: float, *, caller: Caller | None = None, notes: str = ""
 ) -> ChapterResult:
     """Topic chapters on the cleaned timeline. One retry with the problems
     spelled out; never raises for bad output (chapters are optional)."""
@@ -96,8 +97,10 @@ def generate_chapters(
     problems: list[str] = []
     for attempt in range(2):
         try:
-            response = caller.generate(system, f"{note}\n\n{payload}" if note else payload)
+            response = caller.generate(system, ai_notes.with_notes(f"{note}\n\n{payload}" if note else payload, notes))
             chapters = _to_chapters(parse_chapter_lines(response.text), clean_words)
+            if any(ai_notes.leaks(c.title, notes) for c in chapters):
+                raise ValueError("a chapter title repeats the owner's notes")
         except (ValueError, TypeError, AttributeError, KeyError, DecisionError) as exc:
             problems = [f"unusable answer: {exc}"]
             note = 'Your previous answer was not in the form "<line number>|<title>", one per line. Try again.'

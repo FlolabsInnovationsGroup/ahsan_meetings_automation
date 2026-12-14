@@ -81,6 +81,10 @@ class Publishing:
     # its final video is longer / shorter than this (minutes; 0 = no limit).
     hold_over_minutes: float = 120.0
     hold_under_minutes: float = 3.0
+    # A Zoom meeting that is ready to edit waits this long before the autopilot
+    # starts it, so the owner can add notes for the AI (0 = no wait). A person
+    # starting it by hand skips the wait.
+    notes_hold_hours: float = 2.0
 
     # --- the words (publish/describe.py) ----------------------------------
     # "topic_first": the best moment's title, then the team ("Moving the
@@ -217,6 +221,7 @@ _RANGES: dict[str, tuple[float, float]] = {
     "shorts_per_meeting": (0, 10),
     "hold_over_minutes": (0, 24 * 60),
     "hold_under_minutes": (0, 24 * 60),
+    "notes_hold_hours": (0, 48),
     "shorts_hook_seconds": (0, 5),
     "shorts_caption_px": (56, 110),
     "shorts_caption_max_chars": (16, 40),

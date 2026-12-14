@@ -520,6 +520,10 @@
   }
   .never-post textarea:focus { outline: 2px solid var(--blue); outline-offset: 2px; }
   .never-post .small-btn { padding: 4px 10px; font-size: 11.5px; }
+  .ai-notes { margin: 0 0 16px; }
+  .ai-notes summary { cursor: pointer; font-weight: 600; font-size: 13.5px; }
+  .ai-note-box textarea { display: block; width: 100%; box-sizing: border-box; margin: 4px 0; font-size: 12.5px; }
+  .ai-note-box { margin-top: 6px; }
   /* Publishing */
   .pub-set h4 { margin: 14px 0 6px; font-size: 12.5px; font-weight: 600; }
   .pub-field { margin-bottom: 10px; }
@@ -580,6 +584,22 @@
           <div class="slug" id="slug"></div>
         </div>
         <div class="rule"></div>
+
+        <details class="ai-notes never-post" id="aiNotes">
+          <summary id="aiNotesSummary">Instructions for the AI</summary>
+          <div class="retention">
+            <label for="aiNotesText">What the AI should focus on when it edits a meeting:</label>
+            <textarea id="aiNotesText" rows="5" maxlength="1500" spellcheck="true"></textarea>
+            <div class="retention-row">
+              <label for="aiNotesDays">for</label>
+              <input type="number" id="aiNotesDays" min="1" max="100" value="7" />
+              <span>days</span>
+              <button type="button" class="small-btn" id="aiNotesSave">Save</button>
+              <button type="button" class="small-btn" id="aiNotesClear">Clear</button>
+            </div>
+            <p class="side-empty" id="aiNotesNote">At most 1500 characters. Applies to every meeting edited until it runs out; saving never starts anything. These notes steer the AI; they never override what is never posted.</p>
+          </div>
+        </details>
 
         <p class="prompt">Paste a link, pick a Zoom recording, or drop a file.</p>
 
@@ -2861,6 +2881,7 @@ const PUB_GROUPS = [
     ["shorts_per_meeting", "number", "Shorts per meeting", "The most to make; every Short must meet the quality bar. With the reel style a meeting gets one, or two when the second is just as strong."],
     ["hold_over_minutes", "number", "Hold for a person when the video is longer than (minutes)", "0 = never hold."],
     ["hold_under_minutes", "number", "Hold for a person when the video is shorter than (minutes)", "0 = never hold."],
+    ["notes_hold_hours", "number", "Hours to wait for notes before the autopilot edits a meeting", "So you can add notes for the AI first. 0 = no wait; Start now skips it."],
   ]],
   ["Words", [
     ["title_style", "select", "Title style", "How each video is named.",
@@ -3213,6 +3234,8 @@ function renderAutopilot(ap) {
   }
   apStatus.appendChild(buttons);
 
+  // not while a note is being typed: the list would wipe it
+  if (apQueue.querySelector("textarea.note-dirty") || apQueue.contains(document.activeElement) && document.activeElement.tagName === "TEXTAREA") return;
   apQueue.textContent = "";
   const rows = (ap.meetings || []).filter((m) => m.state !== "posted");
   renderApCount(rows);
@@ -3251,10 +3274,50 @@ function renderAutopilot(ap) {
         if (window.confirm(`Never post "${m.topic || "this meeting"}"?`)) sideAction("/autopilot/meetings/skip", { uuid: m.uuid });
       });
     }
+    if (m.waiting_for_notes) sideButton(acts, "Start now", () => sideAction("/autopilot/meetings/retry", { uuid: m.uuid }));
+    if (m.can_edit_again) {
+      sideButton(acts, "Edit again with these notes", () => {
+        if (window.confirm("Edit this meeting again with the notes as they are now? The earlier edit is thrown away (nothing of it is on YouTube).")) {
+          sideAction("/autopilot/meetings/edit-again", { uuid: m.uuid });
+        }
+      });
+    } else if (m.state === "posted" || m.state === "posting") {
+      acts.appendChild(sideEl("span", "when", "It can't be edited again once its videos are posted."));
+    }
     if (m.job_id && m.job_exists) addLink(acts, `/app?job=${encodeURIComponent(m.job_id)}`, "Open its job");
     if (acts.childNodes.length) row.appendChild(acts);
+    if (!["skipped", "posted"].includes(m.state)) row.appendChild(noteBox("Notes for the AI", m.notes || "", "/ai-notes/meeting", { uuid: m.uuid }));
     apQueue.appendChild(row);
   });
+}
+
+// A small "Notes for the AI" box with its own Save (a meeting's or a team's note).
+function noteBox(title, text, path, ids, onSaved) {
+  const box = sideEl("details", "ai-note-box");
+  box.appendChild(sideEl("summary", "when", title + (text ? " (set)" : "")));
+  const area = sideEl("textarea");
+  area.rows = 3;
+  area.maxLength = 1500;
+  area.value = text;
+  area.setAttribute("aria-label", title);
+  area.addEventListener("input", () => area.classList.add("note-dirty"));
+  const status = sideEl("span", "when");
+  const save = sideEl("button", "small-btn", "Save");
+  save.type = "button";
+  save.addEventListener("click", async () => {
+    status.textContent = "";
+    try {
+      const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...ids, text: area.value }) });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) { status.textContent = detailText(body) || "That didn't save."; return; }
+      area.classList.remove("note-dirty");
+      status.textContent = "Saved.";
+      if (onSaved) onSaved();
+    } catch (e) { status.textContent = "Can't reach the server."; }
+  });
+  box.append(area, save, " ", status);
+  return box;
 }
 
 // The folded Autopilot line still tells what is in it: "· 9 meetings ·
@@ -4112,6 +4175,7 @@ loadSide();
       card.appendChild(sideEl("div", "state attention", `${row.meetings_waiting} meeting${row.meetings_waiting === 1 ? "" : "s"} waiting`));
     }
 
+    card.appendChild(noteBox("Notes for the AI", row.notes || "", "/ai-notes/team", { key: row.key }, () => { editing = false; }));
     const lists = sideEl("div", "team-playlists");
     KINDS.forEach(([kind, text]) => {
       const id = (row.playlists || {})[kind] || "";
@@ -4360,6 +4424,33 @@ loadSide();
     teamChecks(teamsBox, []);
     load();
   });
+})();
+</script>
+<script>
+// "Instructions for the AI": the general note, kept for a number of days.
+(function () {
+  const text = document.getElementById("aiNotesText");
+  const days = document.getElementById("aiNotesDays");
+  const summary = document.getElementById("aiNotesSummary");
+  const note = document.getElementById("aiNotesNote");
+  const base = note.textContent;
+  function show(g) {
+    const until = g.until ? new Date(g.until).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+    summary.textContent = "Instructions for the AI: " + (g.active ? `on until ${until}` : g.expired ? `expired ${until}` : "off");
+    if (document.activeElement !== text) text.value = g.text || "";
+    note.textContent = g.expired ? "These notes ran out and are ignored. Press Save to switch them on again for the days chosen. " + base : base;
+  }
+  async function send(payload) {
+    try {
+      const res = await fetch("/ai-notes/general", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) { note.textContent = (typeof body.detail === "string" ? body.detail : "That didn't save."); return; }
+      show(body.general);
+    } catch (e) { note.textContent = "Can't reach the server."; }
+  }
+  document.getElementById("aiNotesSave").addEventListener("click", () => send({ text: text.value, days: parseInt(days.value, 10) || 0 }));
+  document.getElementById("aiNotesClear").addEventListener("click", () => { text.value = ""; send({ text: "", days: null }); });
+  fetch("/ai-notes").then((r) => (r.ok ? r.json() : null)).then((b) => { if (b) show(b.general); }).catch(() => {});
 })();
 </script>
 </body>

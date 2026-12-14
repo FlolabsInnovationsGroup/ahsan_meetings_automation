@@ -74,3 +74,16 @@ def set_publishing(values: dict) -> None:
         data = _read()
         data["publishing"] = values
         files.write_json(_path(), data)
+
+
+def ai_notes() -> dict:
+    """The general note for the AI: {"text", "until"} (until = an ISO time), or {}."""
+    value = _read().get("ai_notes")
+    return value if isinstance(value, dict) else {}
+
+
+def set_ai_notes(value: dict) -> None:
+    with _write_lock:
+        data = _read()
+        data["ai_notes"] = value
+        files.write_json(_path(), data)

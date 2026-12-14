@@ -135,6 +135,10 @@ class JobOptions(BaseModel):
     # server with REQUIRE_NATIVE_TRANSCRIPT (the autopilot, once it has waited
     # its hours for Zoom's). Never part of the Zoom dedupe key.
     allow_asr: bool = False
+    # The owner's notes for the AI (general + team + this meeting, combined when the
+    # job is made, see autopilot/notes.py): kept so retries and re-renders use the
+    # same ones. Never part of the Zoom dedupe key.
+    ai_notes: str = Field(default="", max_length=4700)
 
 
 class EDLRange(BaseModel):

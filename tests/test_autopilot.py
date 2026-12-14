@@ -92,7 +92,7 @@ class World:
         self.submit_not_found = set()
         # most tests are not about the new-team hold (a name with no team in it is held under
         # allow_list too): tests of the hold switch allow_list back on
-        publishing.save({"series_mode": "allow_all"})
+        publishing.save({"series_mode": "allow_all", "notes_hold_hours": 0})
         self.engine = self.restart()
         self.engine.set_enabled(True)  # the side panel's Turn on
 
