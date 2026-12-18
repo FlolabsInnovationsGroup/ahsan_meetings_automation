@@ -36,6 +36,9 @@ services:
       - "443:443"
       - "443:443/udp"
     env_file: deploy/caddy.env
+    # flobrain: the buddies' shared network (buddy-hub, buddy-social, buddy-growth), so the
+    # front door can reach them by name. Made by buddy-hub's server bootstrap.
+    networks: [default, flobrain]
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
@@ -45,6 +48,10 @@ services:
       options:
         max-size: "20m"
         max-file: "5"
+
+networks:
+  flobrain:
+    external: true
 
 volumes:
   model-cache:

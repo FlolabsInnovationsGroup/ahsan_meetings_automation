@@ -29,7 +29,21 @@
 		max_size 4GB
 	}
 
-	reverse_proxy app:8000
+	# The buddy system: other compose projects on this server, reached over the
+	# flobrain network. Same login as everything else (@protected covers them).
+	# The prefix stays on: each buddy handles its own.
+	handle /hub/* {
+		reverse_proxy hub:8000
+	}
+	handle /social/* {
+		reverse_proxy social:8000
+	}
+	handle /growth/* {
+		reverse_proxy growth:8000
+	}
+	handle {
+		reverse_proxy app:8000
+	}
 
 	header {
 		Strict-Transport-Security "max-age=31536000"

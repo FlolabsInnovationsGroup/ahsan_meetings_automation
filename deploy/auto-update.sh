@@ -90,6 +90,8 @@ main() {
   fi
 
   echo "==> Rebuilding"
+  # The buddies' shared network (buddy-hub makes it too); Caddy joins it to reach them.
+  docker network inspect flobrain >/dev/null 2>&1 || docker network create flobrain >/dev/null
   docker compose up -d --build --remove-orphans
   # Caddy reads its config from a mounted file and compose doesn't notice a
   # changed file: recreate Caddy whenever the Caddyfile isn't the one it was
