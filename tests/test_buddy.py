@@ -88,6 +88,7 @@ def rt(hub, tmp_path):
     runtime = buddy_runtime.build_runtime(settings, hub_transport=httpx.MockTransport(hub.handler),
                                           jwks_fetch=lambda: {"keys": [hub.jwk]})
     buddy_runtime.set_runtime(runtime)
+    pub_settings.save({"series_mode": "allow_all"})  # the fixture jobs are in no team yet
     yield runtime
     buddy_runtime.set_runtime(None)
 
@@ -401,3 +402,15 @@ def test_the_proxy_config_hides_buddy_and_the_editor_key_is_not_asked_for_it(mon
     c = TestClient(api_main.app)
     assert c.get(f"{PREFIX}/healthz").status_code == 200  # its own door; the other routes still need the key
     assert c.get("/jobs").status_code == 401
+
+
+def test_an_undecided_team_is_held_under_the_allow_list_but_served_under_allow_all(client, hub):
+    from publish import series
+    _job("pub-new", title="Zyxqwv Planning Sync")
+    series.set_row("zyxqwv planning", tier="unknown")
+    def ids():
+        return {r["reel_id"].split(":")[0] for r in _call(client, hub, "list_reels").json()["result"]["reels"]}
+    pub_settings.save({"series_mode": "allow_list"})
+    assert "pub-new" not in ids()
+    pub_settings.save({"series_mode": "allow_all"})
+    assert "pub-new" in ids()

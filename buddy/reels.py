@@ -42,9 +42,15 @@ def parse_reel_id(reel_id: str) -> tuple[str, int]:
 
 
 def never_posted(job: JobRecord) -> bool:
-    """True when the job's meeting must not go out: never-post list, or a team set to never."""
+    """True when the job's meeting must not go out: never-post list, a team set to never, or (when the
+    Publishing setting is the allow list, as in the Editor's own autopilot) a team not decided yet."""
     try:
-        return never_post.match_job(job) is not None or series.tier_for_job(job) == "never"
+        if never_post.match_job(job) is not None:
+            return True
+        tier = series.tier_for_job(job)
+        if tier == "never":
+            return True
+        return tier == "unknown" and publishing.current().series_mode == "allow_list"
     except Exception:
         log.exception("never-post check failed for job %s: treating it as never-post", job.job_id)
         return True
