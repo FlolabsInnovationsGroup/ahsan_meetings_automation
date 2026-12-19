@@ -2982,6 +2982,13 @@ const PUB_GROUPS = [
     ["quota_reserve_units", "number", "Quota kept in reserve (units)", "0-9000 and below the daily quota. Kept free each day for read-backs, the channel check and recovering cut-off uploads; thumbnails, captions and playlists stop when only this much is left."],
     ["extras_retry_days", "number", "Days a waiting extra keeps retrying", "1-30. How long a waiting thumbnail, caption track or playlist add retries (or waits for the reconnect) before it is shown as given up."],
   ]],
+  ["Buddy hub", [
+    ["buddy_link_minutes", "number", "Reel download link lasts (minutes)", "1-60. How long the link the Social buddy gets for a reel keeps working."],
+    ["buddy_excerpt_chars", "number", "Words sent with a reel (characters)", "100-1500. The most of what is said in the reel that goes along with it."],
+    ["buddy_list_limit", "number", "Reels in a list", "1-100. How many reels a list answers with when the buddy names no number."],
+    ["buddy_register_minutes", "number", "Retry joining the hub every (minutes)", "1-120. While the hub is unreachable the Editor keeps working and tries again this often."],
+    ["buddy_events_seconds", "number", "Send hub events every (seconds)", "1-300. How often the news that a reel went up is sent to the hub."],
+  ]],
 ];
 const pubSection = document.getElementById("pubSection");
 const pubForm = document.getElementById("pubForm");

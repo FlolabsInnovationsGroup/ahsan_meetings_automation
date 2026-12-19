@@ -30,6 +30,7 @@ from fastapi.responses import (
 )
 from pydantic import BaseModel, Field
 
+import buddy.routes as buddy_routes
 import costs
 import publish
 from autopilot import emails as zoom_emails
@@ -40,6 +41,7 @@ from autopilot import webhook as zoom_webhook
 from autopilot.engine import Engine, Hooks, already_on_youtube
 from autopilot.engine import parse as parse_stamp
 from autopilot.store import store as autopilot_store
+from buddy import runtime as buddy_runtime
 from core import disk
 from core.ai_notes import clean as ai_notes_text
 from core.config import get_settings
@@ -93,11 +95,13 @@ async def lifespan(_app: FastAPI):
     if imported:
         logger.info("posted list: added %d video(s) published before it existed", imported)
     threading.Thread(target=_backfill_costs, name="cost-backfill", daemon=True).start()
+    buddy_runtime.start_background()  # the buddy hub: best-effort, logged, never blocks startup
     autopilot_loop.start(autopilot_engine)  # it does nothing until switched on in the side panel
     _sweep_stop.clear()
     threading.Thread(target=_sweep_loop, name="retention", daemon=True).start()
     yield
     autopilot_loop.stop()
+    buddy_runtime.stop_background()
     _sweep_stop.set()
 
 
@@ -111,6 +115,8 @@ app = FastAPI(
     openapi_url=None,
 )
 app.add_middleware(ApiKeyMiddleware)
+app.add_middleware(buddy_routes.InternalOnly)  # added last = runs first: /buddy/* never answers via Caddy
+app.include_router(buddy_routes.router)  # /buddy/*: call-token auth of its own, internal network only
 app.include_router(external.docs_router)  # the guide needs no key
 app.include_router(external.router)
 app.include_router(external.admin_router)

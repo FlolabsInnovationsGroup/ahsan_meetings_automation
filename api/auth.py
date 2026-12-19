@@ -43,7 +43,10 @@ def _authorized(scope: Scope) -> bool:
     conn = HTTPConnection(scope)  # headers and cookies only; never touches the body
     # /api/v1/* is for other servers: it takes only a named key (api/external.py),
     # never HC_API_TOKEN, so this check lets it through to that one
-    if not token or conn.url.path in PUBLIC_PATHS or conn.url.path.startswith("/api/v1/"):
+    # /buddy/* is the buddy hub's door: a hub-signed call token (buddy/tokens.py) or a signed link, checked
+    # there; it is only reachable on the internal network (buddy/routes.py InternalOnly, Caddy's 404)
+    path = conn.url.path
+    if not token or path in PUBLIC_PATHS or path.startswith(("/api/v1/", "/buddy/")):
         return True
     supplied = conn.headers.get(API_KEY_HEADER) or unquote(conn.cookies.get(API_KEY_COOKIE) or "")
     return hmac.compare_digest(supplied.encode(), token.encode())

@@ -203,6 +203,18 @@ class Publishing:
     quota_reserve_units: int = 2000
     extras_retry_days: int = 14
 
+    # --- the buddy hub (buddy/): reels handed to the Social buddy ---------------
+    # How long a reel's download link works.
+    buddy_link_minutes: int = 15
+    # The most characters of what is said in the reel, sent along with it.
+    buddy_excerpt_chars: int = 1500
+    # How many reels a list answers with when the caller names no limit.
+    buddy_list_limit: int = 50
+    # How often the Editor retries joining the hub while it is not joined.
+    buddy_register_minutes: int = 10
+    # How often queued events (a reel went up) are sent to the hub.
+    buddy_events_seconds: int = 5
+
 
 DEFAULTS = Publishing()
 
@@ -237,6 +249,11 @@ _RANGES: dict[str, tuple[float, float]] = {
     "quota_reserve_units": (0, 9000),
     "extras_retry_days": (1, 30),
     "hashtags_max": (0, 15),
+    "buddy_link_minutes": (1, 60),
+    "buddy_excerpt_chars": (100, 1500),
+    "buddy_list_limit": (1, 100),
+    "buddy_register_minutes": (1, 120),
+    "buddy_events_seconds": (1, 300),
 }
 END_LINE_LIMIT = 40  # characters
 PLAYLIST_LIMIT = 150  # characters, with a 50-character series filled in

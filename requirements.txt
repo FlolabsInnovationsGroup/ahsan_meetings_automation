@@ -22,5 +22,7 @@ pyclipper>=1.3
 shapely>=2.0
 six>=1.16
 PyYAML>=6.0
+# the buddy hub: ES256 call tokens (buddy/tokens.py, buddy/keys.py)
+PyJWT[crypto]>=2.8
 yt-dlp[default,curl-cffi] @ git+https://github.com/yt-dlp/yt-dlp.git
 whisperx @ git+https://github.com/m-bain/whisperX.git

@@ -29,6 +29,12 @@
 		max_size 4GB
 	}
 
+	# /buddy/* is the buddy system's internal door into the Editor (hub calls and reel downloads over
+	# the flobrain network, signed by the hub). Never public: the app also refuses it when a proxy
+	# header shows it came through here (buddy/routes.py).
+	handle /buddy/* {
+		respond 404
+	}
 	# The buddy system: other compose projects on this server, reached over the
 	# flobrain network. Same login as everything else (@protected covers them).
 	# The prefix stays on: each buddy handles its own.

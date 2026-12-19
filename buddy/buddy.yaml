@@ -1,0 +1,38 @@
+schema: flobrain.buddy/v1
+id: video-editing
+name: Editor Buddy
+icon: clapperboard
+version: 0.1.0
+class: B
+data_class: D1
+owner:
+  team: FloLabs
+  lead: Ahsan-Yasin
+  escalation: Ahsan-Yasin
+summary: Turns meeting recordings into edited videos and vertical reels, publishes them to YouTube and hands the reels to other buddies.
+visibility: org
+sources: none
+tools:
+  - name: list_reels
+    mode: sync
+    kind: lookup
+    scopes: []
+    effects: read
+  - name: get_reel
+    mode: sync
+    kind: lookup
+    scopes: []
+    effects: read
+provides:
+  - media.reels.v1
+requires: []
+events:
+  publishes:
+    - media.reel.published.v1
+  subscribes: []
+models:
+  needs: []
+  quality: normal
+  on_failure: abstain
+modules:
+  - reels
