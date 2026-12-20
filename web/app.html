@@ -4469,7 +4469,15 @@ loadSide();
     (list || []).forEach((n) => {
       const li = document.createElement("li");
       const until = new Date(n.expires_at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-      li.textContent = `From ${n.source || "a buddy"}${n.team ? " (" + n.team + ")" : ""}, until ${until}: ${n.text}`;
+      li.textContent = `From ${n.source || "a buddy"}${n.team ? " (" + n.team + ")" : ""}, until ${until}: ${n.text} `;
+      const del = document.createElement("button");
+      del.type = "button";
+      del.textContent = "Remove";
+      del.addEventListener("click", async () => {
+        const res = await fetch("/ai-notes/buddy/" + encodeURIComponent(n.note_id), { method: "DELETE" }).catch(() => null);
+        if (res && res.ok) showBuddy((await res.json()).buddy_notes);
+      });
+      li.appendChild(del);
       buddyList.appendChild(li);
     });
     buddyList.hidden = !(list && list.length);

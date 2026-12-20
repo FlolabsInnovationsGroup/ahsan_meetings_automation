@@ -1146,6 +1146,14 @@ def save_meeting_note(body: MeetingNoteRequest) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.delete("/ai-notes/buddy/{note_id}")
+def delete_buddy_note(note_id: str) -> dict:
+    """Remove a note another buddy left."""
+    if not ai_notes_store.delete_buddy(note_id):
+        raise HTTPException(status_code=404, detail="There is no such note.")
+    return {"buddy_notes": ai_notes_store.buddy_list()}
+
+
 @app.post("/autopilot/meetings/edit-again")
 def edit_autopilot_meeting_again(body: MeetingActionRequest) -> dict:
     """Edit the meeting once more with the notes as they are now (one new job);

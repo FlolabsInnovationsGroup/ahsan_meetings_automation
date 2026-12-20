@@ -142,9 +142,24 @@ def add_buddy(scope: str, team: str | None, text: object, days: object, source: 
     return _public(note)
 
 
+def delete_buddy(note_id: str) -> bool:
+    """Remove one stored buddy note; False when there is no such note."""
+    found = []
+
+    def change(saved: list[dict]) -> list[dict]:
+        found.extend(n for n in saved if n.get("note_id") == note_id)
+        return [n for n in saved if n.get("note_id") != note_id]
+
+    prefs.update_buddy_notes(change)
+    return bool(found)
+
+
 def _buddy_lines(topic: str | None, now: datetime) -> str:
     from publish import series
+    from publish import settings as publishing
 
+    if not publishing.current().buddy_accept_notes:  # switched off: stored notes stop steering edits too
+        return ""
     row = series.lookup(topic)
     lines = []
     for n in prefs.buddy_notes():

@@ -189,3 +189,21 @@ def test_the_notes_panel_endpoint_lists_them(client, hub):
 def test_the_new_tools_need_their_scope(client, hub):
     r = client.post("/buddy/tools/add_ai_note", json={"input": {}}, headers=hub.auth(tool="list_reels"))
     assert r.status_code == 403
+
+
+def test_the_accept_switch_off_stops_stored_notes_steering_edits(client, hub):
+    _note(client, hub, text="Keep it short.")
+    assert "Keep it short." in notes_store.for_meeting("Anything")
+    pub_settings.save({"buddy_accept_notes": False})
+    assert "Keep it short." not in notes_store.for_meeting("Anything")
+    pub_settings.save({"buddy_accept_notes": True})
+    assert "Keep it short." in notes_store.for_meeting("Anything")
+
+
+def test_the_owner_can_delete_a_buddy_note(client, hub):
+    _note(client, hub, text="Keep it short.")
+    note_id = notes_store.buddy_list()[0]["note_id"]
+    r = client.delete(f"/ai-notes/buddy/{note_id}")
+    assert r.status_code == 200 and r.json()["buddy_notes"] == []
+    assert "Keep it short." not in notes_store.for_meeting("Anything")
+    assert client.delete(f"/ai-notes/buddy/{note_id}").status_code == 404
