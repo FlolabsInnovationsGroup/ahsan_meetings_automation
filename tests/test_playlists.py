@@ -428,3 +428,35 @@ def files_read_queued():
     from ledger import files
 
     return files.read_json(playlists._backfill_path(), {}).get("queued", {})
+
+
+def test_a_renamed_meeting_merged_into_its_team_reuses_everything(api):
+    """MoodChanger's meeting was renamed "Human performance intelligence": once
+    the new name is merged into the team, it posts as MoodChanger, into the
+    same playlist, and its thumbnail turn counts with MoodChanger's videos."""
+    from publish import thumbnail
+
+    series.set_row("moodchanger", label="MoodChanger", tier="public", playlists={"full": "PLmood0000000001"})
+    series.note_seen("Human performance intelligence Meeting (2026-12-18)")  # seen first as a new team
+    assert series.tier_of("Human performance intelligence Meeting (2026-12-18)") == "unknown"
+    series.merge("human performance intelligence", "moodchanger")
+
+    assert [r.key for r in series.rows() if "human" in r.key] == []
+    row = series.lookup("Human performance intelligence Meeting (2026-12-20)")
+    assert row.key == "moodchanger" and row.label == "MoodChanger"
+    assert series.tier_of("Human performance intelligence Meeting (2026-12-20)") == "public"
+
+    _public(api, "vid00000001")
+    _public(api, "vid00000002")
+    old, posted1 = _upload("MoodChanger Meeting (2026-12-11)", n=1)
+    new, posted2 = _upload("Human performance intelligence Meeting (2026-12-20)", n=2)
+    _enqueue(old, posted1)
+    tasks = [t for t in _enqueue(new, posted2) if t.kind == "playlist"]
+    assert [t.series_key for t in tasks] == ["moodchanger", "moodchanger"]
+    for task in tasks:
+        assert playlists._runner(task).status == optional.DONE
+    assert "create" not in api.names() and "find" not in api.names()
+    assert {p for p, _v in api.items} == {"PLmood0000000001"}
+
+    assert thumbnail._series_key(new, None) == "moodchanger"
+    assert thumbnail._earlier_videos("moodchanger", "full", "vid00000002") == 1

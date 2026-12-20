@@ -293,9 +293,16 @@ def _experiments_path() -> Path:
     return files.state_dir() / "experiments.jsonl"
 
 
+def _team_key(topic: str | None) -> str:
+    """The team a meeting name belongs to in the registry (so a renamed meeting
+    that is an alias counts with its team), else its own key."""
+    row = series.lookup(topic)
+    return row.key if row else series.series_key(topic)
+
+
 def _series_key(item, job) -> str:
     topic = getattr(item, "topic", None) or getattr(item, "meeting", None) or getattr(job, "title", None) or ""
-    return series.series_key(topic)
+    return _team_key(topic)
 
 
 def _earlier_videos(key: str, video_kind: str, video_id: str) -> int:
@@ -303,7 +310,7 @@ def _earlier_videos(key: str, video_kind: str, video_id: str) -> int:
 
     count = 0
     for upload in get_ledger().posted():
-        if upload.kind == video_kind and upload.video_id != video_id and series.series_key(upload.meeting) == key:
+        if upload.kind == video_kind and upload.video_id != video_id and _team_key(upload.meeting) == key:
             count += 1
     return count
 
@@ -718,7 +725,7 @@ def _note_custom(upload) -> None:
 
     files.append_jsonl(_experiments_path(), {
         "at": files.now_iso(), "video_id": upload.video_id, "key": upload.key,
-        "series": series.series_key(upload.meeting), "feature": "thumbnail", "arm": "custom"})
+        "series": _team_key(upload.meeting), "feature": "thumbnail", "arm": "custom"})
     record.set_arm(upload.video_id, "thumbnail", "custom")
 
 
