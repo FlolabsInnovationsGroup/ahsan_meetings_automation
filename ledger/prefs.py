@@ -87,3 +87,21 @@ def set_ai_notes(value: dict) -> None:
         data = _read()
         data["ai_notes"] = value
         files.write_json(_path(), data)
+
+
+def buddy_notes() -> list[dict]:
+    """The notes other buddies left for the AI (see autopilot/notes.py), as saved."""
+    value = _read().get("buddy_notes")
+    return [n for n in value if isinstance(n, dict)] if isinstance(value, list) else []
+
+
+def update_buddy_notes(change) -> list[dict]:
+    """Run change(list) -> list under the write lock and save what it returns (a read-modify-write that
+    two buddies calling at once cannot lose)."""
+    with _write_lock:
+        data = _read()
+        value = data.get("buddy_notes")
+        saved = change([n for n in value if isinstance(n, dict)] if isinstance(value, list) else [])
+        data["buddy_notes"] = saved
+        files.write_json(_path(), data)
+        return saved

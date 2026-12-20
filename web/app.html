@@ -597,6 +597,7 @@
               <button type="button" class="small-btn" id="aiNotesSave">Save</button>
               <button type="button" class="small-btn" id="aiNotesClear">Clear</button>
             </div>
+            <ul class="side-empty" id="aiNotesBuddy" hidden></ul>
             <p class="side-empty" id="aiNotesNote">At most 1500 characters. Applies to every meeting edited until it runs out; saving never starts anything. These notes steer the AI; they never override what is never posted.</p>
           </div>
         </details>
@@ -2988,6 +2989,11 @@ const PUB_GROUPS = [
     ["buddy_list_limit", "number", "Reels in a list", "1-100. How many reels a list answers with when the buddy names no number."],
     ["buddy_register_minutes", "number", "Retry joining the hub every (minutes)", "1-120. While the hub is unreachable the Editor keeps working and tries again this often."],
     ["buddy_events_seconds", "number", "Send hub events every (seconds)", "1-300. How often the news that a reel went up is sent to the hub."],
+    ["buddy_accept_notes", "check", "Let other buddies leave notes for the AI", "When on, the Growth buddy can add a note that steers the edits (shown under Instructions for the AI, with its name). Off: such notes are refused."],
+    ["buddy_notes_max", "number", "Most notes from other buddies kept", "1-100. When there are more, the oldest go first."],
+    ["buddy_stats_days", "number", "Days of daily numbers shared", "1-365. How many days of daily views the Growth buddy can read."],
+    ["buddy_stats_limit", "number", "Videos in a stats list", "1-500. How many videos a stats list answers with when the buddy names no number."],
+    ["buddy_meeting_topics", "number", "Topics listed per meeting", "1-30. The most topics shared for one meeting."],
   ]],
 ];
 const pubSection = document.getElementById("pubSection");
@@ -4457,7 +4463,18 @@ loadSide();
   }
   document.getElementById("aiNotesSave").addEventListener("click", () => send({ text: text.value, days: parseInt(days.value, 10) || 0 }));
   document.getElementById("aiNotesClear").addEventListener("click", () => { text.value = ""; send({ text: "", days: null }); });
-  fetch("/ai-notes").then((r) => (r.ok ? r.json() : null)).then((b) => { if (b) show(b.general); }).catch(() => {});
+  const buddyList = document.getElementById("aiNotesBuddy");
+  function showBuddy(list) {
+    buddyList.textContent = "";
+    (list || []).forEach((n) => {
+      const li = document.createElement("li");
+      const until = new Date(n.expires_at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+      li.textContent = `From ${n.source || "a buddy"}${n.team ? " (" + n.team + ")" : ""}, until ${until}: ${n.text}`;
+      buddyList.appendChild(li);
+    });
+    buddyList.hidden = !(list && list.length);
+  }
+  fetch("/ai-notes").then((r) => (r.ok ? r.json() : null)).then((b) => { if (b) { show(b.general); showBuddy(b.buddy_notes); } }).catch(() => {});
 })();
 </script>
 </body>

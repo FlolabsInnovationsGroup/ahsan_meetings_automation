@@ -13,9 +13,10 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 
+from autopilot import notes as ai_notes_store
 from publish import settings as publishing
 
-from . import reels, signing
+from . import reels, signing, stats
 from .errors import BuddyError, error_body
 from .registration import load_manifest
 from .runtime import Runtime, get_runtime
@@ -100,20 +101,64 @@ def _envelope(result: dict, request: Request) -> dict:
             "job": None, "request_id": request.state.request_id}
 
 
+TOOLS = ("list_reels", "get_reel", "list_video_stats", "get_channel_stats", "list_meetings",
+         "add_ai_note", "list_ai_notes")
+
+
+def _since_limit(args: dict, top: int) -> tuple[str | None, int | None]:
+    since, limit = args.get("since"), args.get("limit")
+    if since is not None and not isinstance(since, str):
+        raise BuddyError("INVALID_INPUT", "since must be a string.")
+    if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= top):
+        raise BuddyError("INVALID_INPUT", f"limit must be a whole number from 1 to {top}.")
+    return since, limit
+
+
+def _add_note(args: dict, claims: dict) -> dict:
+    if not publishing.current().buddy_accept_notes:
+        raise BuddyError("ACCESS_DENIED", "The Editor is not taking notes from other buddies right now.")
+    scope, team, text, days, source = (args.get(k) for k in ("scope", "team", "text", "days", "source"))
+    if scope not in ("general", "team"):
+        raise BuddyError("INVALID_INPUT", "scope must be general or team.")
+    if not isinstance(text, str) or not text.strip():
+        raise BuddyError("INVALID_INPUT", "text is required.")
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 100:
+        raise BuddyError("INVALID_INPUT", "days must be a whole number from 1 to 100.")
+    for name, value in (("team", team), ("source", source)):
+        if value is not None and not isinstance(value, str):
+            raise BuddyError("INVALID_INPUT", f"{name} must be a string.")
+    if source is None:  # the caller's own name, from its token ("buddy:growth" -> "growth")
+        source = str(claims.get("sub") or "").removeprefix("buddy:") or None
+    try:
+        note = ai_notes_store.add_buddy(scope, team, text, days, source,
+                                        keep=publishing.current().buddy_notes_max)
+    except ValueError as exc:
+        raise BuddyError("INVALID_INPUT", str(exc)) from exc
+    return {"note_id": note["note_id"], "expires_at": note["expires_at"]}
+
+
 @router.post("/tools/{name}")
 def call_tool(name: str, body: ToolRequest, request: Request, claims: Claims) -> dict:
-    if name not in ("list_reels", "get_reel"):
+    if name not in TOOLS:
         raise BuddyError("NOT_FOUND", f"There is no tool called {name}.")
     if f"tool:{name}" not in (claims.get("scopes") or []):
         raise BuddyError("ACCESS_DENIED", "This caller is not allowed to do that.")
     args = body.input
     if name == "list_reels":
-        since, limit = args.get("since"), args.get("limit")
-        if since is not None and not isinstance(since, str):
-            raise BuddyError("INVALID_INPUT", "since must be a string.")
-        if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100):
-            raise BuddyError("INVALID_INPUT", "limit must be a whole number from 1 to 100.")
+        since, limit = _since_limit(args, 100)
         return _envelope({"reels": [r.summary() for r in reels.list_reels(since, limit)]}, request)
+    if name == "list_video_stats":
+        since, limit = _since_limit(args, 500)
+        return _envelope({"videos": stats.list_video_stats(since, limit)}, request)
+    if name == "list_meetings":
+        since, limit = _since_limit(args, 200)
+        return _envelope({"meetings": stats.list_meetings(since, limit)}, request)
+    if name == "get_channel_stats":
+        return _envelope(stats.get_channel_stats(), request)
+    if name == "add_ai_note":
+        return _envelope(_add_note(args, claims), request)
+    if name == "list_ai_notes":
+        return _envelope({"notes": ai_notes_store.buddy_list()}, request)
     reel_id = args.get("reel_id")
     if not isinstance(reel_id, str) or not reel_id:
         raise BuddyError("INVALID_INPUT", "reel_id is required.")

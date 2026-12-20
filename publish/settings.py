@@ -214,6 +214,16 @@ class Publishing:
     buddy_register_minutes: int = 10
     # How often queued events (a reel went up) are sent to the hub.
     buddy_events_seconds: int = 5
+    # Whether other buddies (Growth) may leave notes for the AI. Off: add_ai_note is refused.
+    buddy_accept_notes: bool = True
+    # The most notes from other buddies kept at once (the oldest go first).
+    buddy_notes_max: int = 20
+    # How many days of daily numbers get_channel_stats answers with.
+    buddy_stats_days: int = 30
+    # How many videos a stats list answers with when the buddy names no number.
+    buddy_stats_limit: int = 100
+    # The most topics listed for one meeting.
+    buddy_meeting_topics: int = 8
 
 
 DEFAULTS = Publishing()
@@ -254,6 +264,10 @@ _RANGES: dict[str, tuple[float, float]] = {
     "buddy_list_limit": (1, 100),
     "buddy_register_minutes": (1, 120),
     "buddy_events_seconds": (1, 300),
+    "buddy_notes_max": (1, 100),
+    "buddy_stats_days": (1, 365),
+    "buddy_stats_limit": (1, 500),
+    "buddy_meeting_topics": (1, 30),
 }
 END_LINE_LIMIT = 40  # characters
 PLAYLIST_LIMIT = 150  # characters, with a 50-character series filled in

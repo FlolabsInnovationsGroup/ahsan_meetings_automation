@@ -4,11 +4,14 @@ and the combined text a job is made with (core/ai_notes.py formats it).
 - general: prefs.json, with the time it expires (the days are only how it is
   entered); an expired one is kept so it can be switched on again;
 - team: publish/series.py, on the team's row;
-- meeting: autopilot/store.py, on the meeting.
+- meeting: autopilot/store.py, on the meeting;
+- buddy notes: other buddies (Growth) leave notes with a source and an expiry, in prefs.json
+  (add_buddy / buddy_list); they are added to the combined text, labelled with their source.
 """
 
 from __future__ import annotations
 
+import uuid as _uuid
 from datetime import UTC, datetime, timedelta
 
 from core import ai_notes
@@ -80,8 +83,86 @@ def set_meeting(uuid: str, text: object, store=default_store) -> str:
     return text
 
 
+def _iso(stamp: datetime) -> str:
+    return stamp.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _public(n: dict) -> dict:
+    team = None
+    if n.get("scope") == "team":
+        from publish import series
+
+        row = series.lookup_key(str(n.get("team") or ""))
+        team = row.label if row and row.label else n.get("team")
+    return {"note_id": n["note_id"], "scope": n["scope"], "team": team, "text": n["text"],
+            "expires_at": n["expires_at"], "source": n.get("source") or None}
+
+
+def _live(n: dict, now: datetime) -> bool:
+    until = _parse(n.get("expires_at"))
+    return bool(n.get("note_id") and n.get("text") and n.get("scope") in ("general", "team")
+                and until is not None and until > now)
+
+
+def buddy_list(now: datetime | None = None) -> list[dict]:
+    """The notes other buddies left that are still in force, oldest first."""
+    now = now or _now()
+    return [_public(n) for n in prefs.buddy_notes() if _live(n, now)]
+
+
+def add_buddy(scope: str, team: str | None, text: object, days: object, source: str | None,
+              keep: int = 20, now: datetime | None = None) -> dict:
+    """Keep a note from another buddy for `days` days (1 to 100). Raises ValueError with a plain message
+    (unknown team, bad days, too long). At most `keep` notes stay; the oldest go first."""
+    now = now or _now()
+    if scope not in ("general", "team"):
+        raise ValueError("scope must be general or team.")
+    text = ai_notes.check(text)
+    if not text:
+        raise ValueError("The note is empty.")
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= ai_notes.MAX_DAYS:
+        raise ValueError(f"Choose a number of days from 1 to {ai_notes.MAX_DAYS}.")
+    key = None
+    if scope == "team":
+        from publish import series
+
+        row = series.lookup_key(str(team or "")) if team else None
+        if row is None:
+            raise ValueError("There is no such team in the list.")
+        key = row.key
+    source = " ".join(str(source or "").replace("<", "").replace(">", "").split())[:40] or "buddy"
+    note = {"note_id": _uuid.uuid4().hex[:12], "scope": scope, "team": key, "text": text,
+            "expires_at": _iso(now + timedelta(days=days)), "source": source, "added_at": _iso(now)}
+
+    def change(saved: list[dict]) -> list[dict]:
+        kept = [n for n in saved if _live(n, now)] + [note]
+        return kept[-max(1, keep):]
+
+    prefs.update_buddy_notes(change)
+    return _public(note)
+
+
+def _buddy_lines(topic: str | None, now: datetime) -> str:
+    from publish import series
+
+    row = series.lookup(topic)
+    lines = []
+    for n in prefs.buddy_notes():
+        if not _live(n, now):
+            continue
+        if n["scope"] == "team" and not (row and row.key == n.get("team")):
+            continue
+        label = "General" if n["scope"] == "general" else "This team"
+        lines.append(f"{label} (from {n.get('source') or 'a buddy'}): {ai_notes.clean(n['text'])}")
+    return "\n".join(lines)
+
+
 def for_meeting(topic: str | None, uuid: str | None = None, store=default_store) -> str:
     """The notes a job for this meeting is made with, as of now."""
     m = store.read().meetings.get(uuid or "")
-    return ai_notes.combine(general()["text"] if general()["active"] else "", team_note(topic or (m.topic if m else "")),
-                            m.notes if m else "")
+    topic = topic or (m.topic if m else "")
+    base = ai_notes.combine(general()["text"] if general()["active"] else "", team_note(topic), m.notes if m else "")
+    extra = _buddy_lines(topic, _now())
+    return ai_notes.clean_combined(f"{base}\n{extra}" if base and extra else base or extra)
+
+

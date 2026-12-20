@@ -1112,7 +1112,8 @@ def get_ai_notes() -> dict:
     from publish import settings as publishing
 
     return {"general": ai_notes_store.general(), "max_chars": ai_notes_store.ai_notes.MAX_CHARS,
-            "hold_hours": publishing.current().notes_hold_hours}
+            "hold_hours": publishing.current().notes_hold_hours,
+            "buddy_notes": ai_notes_store.buddy_list()}
 
 
 @app.post("/ai-notes/general")

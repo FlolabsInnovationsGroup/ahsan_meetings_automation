@@ -117,7 +117,7 @@ def test_registers_with_the_secret_and_the_manifest(rt, hub):
     assert hub.registered["secret"] == "reg-secret"
     body = hub.registered["body"]
     assert body["manifest"]["id"] == "video-editing" and body["base_url"] == "http://app:8000/buddy"
-    assert body["manifest"]["provides"] == ["media.reels.v1"]
+    assert body["manifest"]["provides"] == ["media.reels.v1", "media.stats.v1", "media.editing.v1"]
     assert body["public_jwk"]["kid"] == rt.keys.kid and "d" not in body["public_jwk"]
 
 

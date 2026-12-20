@@ -23,8 +23,35 @@ tools:
     kind: lookup
     scopes: []
     effects: read
+  - name: list_video_stats
+    mode: sync
+    kind: lookup
+    scopes: []
+    effects: read
+  - name: get_channel_stats
+    mode: sync
+    kind: lookup
+    scopes: []
+    effects: read
+  - name: list_meetings
+    mode: sync
+    kind: lookup
+    scopes: []
+    effects: read
+  - name: add_ai_note
+    mode: sync
+    kind: action
+    scopes: []
+    effects: write
+  - name: list_ai_notes
+    mode: sync
+    kind: lookup
+    scopes: []
+    effects: read
 provides:
   - media.reels.v1
+  - media.stats.v1
+  - media.editing.v1
 requires: []
 events:
   publishes:
@@ -36,3 +63,4 @@ models:
   on_failure: abstain
 modules:
   - reels
+  - stats
