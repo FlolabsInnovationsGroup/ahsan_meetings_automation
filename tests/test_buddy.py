@@ -349,6 +349,99 @@ def test_the_outbox_keeps_an_event_while_the_hub_is_down_and_retries(rt, hub):
     assert rt.outbox.pump(rt.platform.publish_event, now=time.time() + 3600) == 1
 
 
+def test_events_that_keep_failing_do_not_hold_up_a_new_one(rt):
+    """25 the hub can't take right now, and a 26th that it can."""
+    stuck = {rt.outbox.add("media.reel.published.v1", {"n": n}) for n in range(25)}
+    sent = []
+
+    def send(event):
+        if event["id"] in stuck:
+            raise BuddyError("UNAVAILABLE", "not now")
+        sent.append(event["id"])
+
+    now = time.time()
+    assert rt.outbox.pump(send, now=now) == 0
+    new = rt.outbox.add("media.reel.published.v1", {"n": 26})
+    assert rt.outbox.pump(send, now=now + 1) == 1 and sent == [new]
+    assert len(rt.outbox.pending()) == 25  # none was dropped
+
+
+def test_what_is_due_goes_out_oldest_first(rt):
+    ids = [rt.outbox.add("media.reel.published.v1", {"n": n}) for n in range(8)]
+    sent = []
+    rt.outbox.pump(lambda event: sent.append(event["id"]), limit=5)
+    assert sent == ids[:5]
+
+
+def test_an_event_the_hub_refuses_is_parked_and_offered_again_after_joining_anew(rt, hub, monkeypatch):
+    refused = {"error_code": "ACCESS_DENIED", "message": "not in the manifest"}
+    real, knows = hub.handler, []
+
+    def handler(request):
+        if request.url.path.endswith("/platform/events") and not knows:
+            return httpx.Response(403, json=refused)
+        return real(request)
+
+    rt.platform._http = httpx.Client(base_url="http://hub", transport=httpx.MockTransport(handler))
+    rt.outbox.add("media.reel.published.v1", {"n": 1})
+    assert rt.pump_once() == 0
+    assert rt.outbox.pending() == [] and len(rt.outbox.parked()) == 1
+    assert rt.pump_once() == 0
+    [problem] = api_main._open_problems()
+    assert problem["kind"] == "refused_events" and "ACCESS_DENIED" in problem["text"]
+    knows.append(True)
+    assert rt.try_register(again=True) is True
+    assert rt.pump_once() == 1 and rt.outbox.parked() == [] and api_main._open_problems() == []
+
+
+def test_a_hub_that_does_not_know_us_refuses_us_not_the_event(rt, hub):
+    real = hub.handler
+
+    def handler(request):
+        if request.url.path.endswith("/platform/token"):
+            return httpx.Response(403, json={"error_code": "ACCESS_DENIED"})
+        return real(request)
+
+    rt.platform._http = httpx.Client(base_url="http://hub", transport=httpx.MockTransport(handler))
+    rt.outbox.add("media.reel.published.v1", {"n": 1})
+    assert rt.pump_once() == 0
+    assert len(rt.outbox.pending()) == 1 and rt.outbox.parked() == []
+
+
+def test_a_file_that_is_no_event_is_moved_aside(rt):
+    rt.outbox.add("media.reel.published.v1", {"n": 1})
+    (rt.outbox.dir / "0.json").write_text("{ cut", encoding="utf-8")
+    assert rt.outbox.pump(lambda event: None) == 1
+    assert list(rt.outbox.dir.glob("*.json")) == [] and (rt.outbox.parked_dir / "0.json.unreadable").is_file()
+
+
+def test_the_editor_joins_the_hub_again_every_hour(rt, hub, monkeypatch):
+    """The hub may lose its list; the Editor must not stay unknown until a restart."""
+    clock = {"t": 0.0}
+    joined = []
+    monkeypatch.setattr(buddy_runtime.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(buddy_runtime, "register", lambda *a: joined.append(clock["t"]))
+
+    class Stop:
+        def is_set(self):
+            return clock["t"] > 3 * 3600
+
+        def wait(self, seconds):
+            clock["t"] += 60
+
+    rt.stop = Stop()
+    rt._loop()
+    assert joined == [0.0, 3600.0, 7200.0, 10800.0]
+
+
+def test_when_joining_again_fails_it_is_tried_every_few_minutes(rt, hub):
+    assert rt.try_register() is True
+    hub.up = False
+    assert rt.try_register(again=True) is False and rt.registered is False
+    hub.up = True
+    assert rt.try_register() is True
+
+
 def test_no_event_for_never_post_or_an_unpublished_short_and_no_raise(rt, hub):
     job = _job("pub-1")
     buddy_runtime.publish_reel_event(job, 1)  # not on YouTube

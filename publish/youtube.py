@@ -12,9 +12,11 @@ Google libraries are imported lazily so the rest of the service and the test
 suite run without them.
 """
 
+import errno
 import json
 import os
 import secrets
+import socket
 import threading
 import time
 from datetime import UTC, datetime
@@ -397,8 +399,8 @@ def upload_video(
                 raise
             retries += 1
             time.sleep(min(2**retries, 60))
-        except (ConnectionError, TimeoutError, OSError):
-            if retries >= MAX_RETRIES:
+        except Exception as exc:
+            if not (isinstance(exc, OSError) or is_network_error(exc)) or retries >= MAX_RETRIES:
                 raise
             retries += 1
             time.sleep(min(2**retries, 60))
@@ -473,8 +475,8 @@ def _start_session(request) -> str:
             resp, content = request.http.request(
                 request.uri, method=request.method, body=request.body, headers=headers
             )
-        except (ConnectionError, TimeoutError, OSError):
-            if retries >= MAX_RETRIES:
+        except Exception as exc:
+            if not (isinstance(exc, OSError) or is_network_error(exc)) or retries >= MAX_RETRIES:
                 raise
             retries += 1
             time.sleep(min(2**retries, 60))
@@ -556,16 +558,42 @@ def friendly_error(exc: Exception) -> str:
         return "The YouTube connection expired or was revoked. Reconnect the channel and publish again."
     if isinstance(exc, YoutubeNotConnectedError):
         return str(exc)
+    if is_network_error(exc):
+        return f"YouTube could not be reached (network trouble): {text[:200] or type(exc).__name__}"
     return f"Upload failed: {text[:300]}"
+
+
+# Library errors for "the other side could not be reached", matched by name down
+# the class list: httplib2 raises its own for DNS failures, google-auth for a
+# token it could not renew, requests (under google-auth) its own again.
+_NETWORK_CLASS_NAMES = {"HttpLib2Error", "TransportError", "ConnectionError", "Timeout", "IncompleteRead",
+                        "BadStatusLine", "SSLError"}
+# what an OSError says when it is about the network and not about a file or the disk
+_NETWORK_ERRNOS = {getattr(errno, name) for name in
+                   ("ENETDOWN", "ENETUNREACH", "ENETRESET", "ECONNABORTED", "ECONNRESET", "ETIMEDOUT", "ECONNREFUSED",
+                    "EHOSTDOWN", "EHOSTUNREACH") if hasattr(errno, name)}
+
+
+def is_network_error(exc: BaseException) -> bool:
+    """YouTube could not be reached (no DNS, no route, a dropped connection, a
+    timeout). An answer from YouTube, a missing file or a full disk is not."""
+    if getattr(exc, "resp", None) is not None:
+        return False
+    if isinstance(exc, ConnectionError | TimeoutError | socket.gaierror):
+        return True
+    if isinstance(exc, OSError) and exc.errno in _NETWORK_ERRNOS:
+        return True
+    return any(cls.__name__ in _NETWORK_CLASS_NAMES for cls in type(exc).__mro__)
 
 
 def is_account_wide_error(exc: Exception) -> bool:
     """The channel or project itself refused (not connected, token revoked,
-    quota or upload limit, no permission): every further upload in the same
-    run would fail the same way, so the run stops instead of trying them."""
-    if isinstance(exc, YoutubeNotConnectedError) or type(exc).__name__ == "RefreshError":
+    quota or upload limit, no permission), or YouTube is down or can't be
+    reached: every further upload in the same run would fail the same way, so
+    the run stops instead of trying them."""
+    if isinstance(exc, YoutubeNotConnectedError) or type(exc).__name__ == "RefreshError" or is_network_error(exc):
         return True
-    if getattr(getattr(exc, "resp", None), "status", None) in (401, 403):
+    if getattr(getattr(exc, "resp", None), "status", None) in (401, 403, 502, 503, 504):
         return True
     text = str(exc)
     return any(marker in text for marker in ("quotaExceeded", "uploadLimitExceeded", "invalid_grant"))

@@ -3,12 +3,13 @@ import shutil
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache, partial
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import (
@@ -21,6 +22,7 @@ from fastapi import (
     Request,
     UploadFile,
 )
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import (
     FileResponse,
     HTMLResponse,
@@ -88,7 +90,7 @@ BUSY_RETRY_AFTER_S = 60
 async def lifespan(_app: FastAPI):
     if not auth_enabled():
         logger.warning("HC_API_TOKEN is empty: the API is open (fine locally, never on a public host)")
-    reconcile_on_startup(job_store, prefs.retention_hours())
+    reconcile_on_startup(job_store, prefs.retention_hours(), keep=_kept_jobs())
     # videos published before the posted list existed go on it, so nothing
     # posted then can be posted again
     imported = publish_run.import_published_jobs(_safe_get_job(job_id) for job_id in job_store.list_ids())
@@ -332,6 +334,27 @@ def _retire_job(job_id: str) -> None:
     delete_job_files(job_store, job_id)
 
 
+def _can_continue(job: JobRecord) -> bool:
+    """A failed job whose download is still here can carry on: the transcript,
+    the AI's picks and the re-rank are read back from its folder, so what was
+    paid for is not paid for again. A source that turned out unusable has to be
+    downloaded afresh."""
+    if job.files_deleted or job.error_code == "source_unsupported":
+        return False
+    return bool(job.source_path) and Path(job.source_path).is_file()
+
+
+def _continue_job(job_id: str) -> str:
+    """Start a failed job again from what it saved: "started", "busy" or "gone"."""
+    with _zoom_submit_lock:
+        job = _safe_get_job(job_id)
+        if job is None or not _can_continue(job):
+            return "gone"
+        transcribe = job.options.allow_asr and not job.transcript_path
+        wall = get_settings().asr_job_max_wall_s if transcribe else None
+        return "started" if _run_again(job, max_wall_s=wall) else "busy"
+
+
 autopilot_engine = Engine(Hooks(
     worker_busy=job_queue.is_busy,
     submit=_autopilot_submit,
@@ -339,28 +362,32 @@ autopilot_engine = Engine(Hooks(
     get_job=_safe_get_job,
     update_job=job_store.update,
     retire_job=_retire_job,
+    continue_job=_continue_job,
+    can_continue=_can_continue,
 ))
 autopilot_loop.set_engine(autopilot_engine)
 
 
 @app.get("/health")
 async def health() -> dict:
-    """Liveness/readiness probe for n8n (no auth, no job details beyond ids)."""
+    """Liveness/readiness probe for n8n (no auth, no job details beyond ids).
+    Takes no lock, so it answers whatever the rest of the app is doing."""
     settings = get_settings()
     try:
         disk_free = shutil.disk_usage(settings.storage_dir).free
     except OSError:
         disk_free = None
+    running, depth = job_queue.glance()
     return {
         "status": "ok",
         "version": PIPELINE_VERSION,
         "ffmpeg_version": _ffmpeg_version(),
         "disk_free_bytes": disk_free,
-        "busy": job_queue.is_busy(),
-        "running_job_id": job_queue.running_job_id,
-        "queue_depth": job_queue.depth(),
+        "busy": depth > 0,
+        "running_job_id": running,
+        "queue_depth": depth,
         "auth_enabled": auth_enabled(),
-        "autopilot_enabled": autopilot_engine.enabled(),
+        "autopilot_enabled": autopilot_engine.enabled_now(),
         "uptime_s": round(time.monotonic() - _STARTED_AT, 1),
     }
 
@@ -688,7 +715,8 @@ async def zoom_webhook_event(request: Request):
         return zoom_webhook.url_validation(event)
     meeting_uuid = zoom_webhook.recording_uuid(event)
     if meeting_uuid is not None:
-        autopilot_engine.nudge(meeting_uuid)
+        # it waits for the autopilot's store: never on the event loop
+        await run_in_threadpool(autopilot_engine.nudge, meeting_uuid)
         autopilot_loop.wake()
     return {"ok": True}
 
@@ -721,6 +749,43 @@ class ResolveRequest(BaseModel):
 
 class NeverPostRequest(BaseModel):
     entries: list[str] = Field(max_length=never_post.MAX_ENTRIES)
+    # the owner's own entries (never_post.CORE_GROUPS) a person takes off, typed out by them
+    typed: list[str] = Field(default_factory=list, max_length=100)
+
+
+def _open_problems() -> list[dict]:
+    """What went wrong and has not been put right: {kind, text, since, url}, in
+    plain words for the page. Never raises: one source that can't be read must
+    not hide the others."""
+    from publish import pullback
+
+    def taken_back():
+        for p in pullback.open_problems():
+            yield {"kind": "must_be_private", "since": p.get("since"), "url": p.get("url"),
+                   "text": f'"{p.get("meeting")}" must not be on the channel ({p.get("why")}), and its video could not be '
+                           f'made private yet: {p.get("reason")}'}
+
+    def unreadable():
+        count = len(autopilot_store.set_aside())
+        if count:
+            yield {"kind": "unreadable_meetings", "since": None, "url": None,
+                   "text": f"{count} meeting(s) of the autopilot's list could not be read. They were set aside "
+                           "(state/autopilot.damaged.json) and are left alone; everything else carries on."}
+
+    def refused_events():
+        parked = buddy_runtime.parked_events()
+        if parked:
+            yield {"kind": "refused_events", "since": parked[0]["since"], "url": None,
+                   "text": f"The hub refused {len(parked)} message(s) of the Editor; they are kept and offered again "
+                           f"when the Editor joins the hub anew. The first reason: {parked[0]['reason']}"}
+
+    found = []
+    for source in (taken_back, unreadable, refused_events):
+        try:
+            found.extend(source())
+        except Exception:
+            logger.exception("open problems: %s could not be read", source.__name__)
+    return found
 
 
 @app.get("/autopilot")
@@ -754,6 +819,9 @@ def get_autopilot() -> dict:
         "schedule": [s.model_dump() for s in state.schedule if not s.checked][:5],
         "schedule_error": state.schedule_error,
         "never_post": listed,
+        # entries of it that only a person can take off, by typing them (never_post.CORE_GROUPS)
+        "never_post_core": list(never_post.CORE_ENTRIES),
+        "problems": _open_problems(),
         "meetings": [
             {**m.model_dump(), "label": _STATE_LABELS.get(m.state, m.state),
              "job_exists": bool(m.job_id and _safe_get_job(m.job_id)),
@@ -772,12 +840,27 @@ def get_autopilot() -> dict:
     }
 
 
+def _from_our_page(request: Request) -> bool:
+    """The call comes from this app's own page in a browser: a browser names the
+    page's address in Origin with every POST, and a script or another program
+    has no reason to."""
+    origin = urlsplit(request.headers.get("origin") or "").netloc
+    return bool(origin) and origin == request.headers.get("host", "")
+
+
 @app.post("/autopilot/never-post")
-def set_never_post(body: NeverPostRequest) -> dict:
+def set_never_post(body: NeverPostRequest, request: Request) -> dict:
     """The side panel's never-post list: words from a meeting's title, or Zoom
-    meeting IDs. Applied at the autopilot's next step, also while it is paused."""
+    meeting IDs. Applied at the autopilot's next step, also while it is paused.
+
+    The owner's own groups (operations, project management, legal, HR, 1-to-1)
+    stay on it: only a person on the page can take one of their entries off, by
+    typing it out. Any other program is refused, whatever it sends."""
     try:
-        never_post.set_entries(body.entries)
+        never_post.set_entries(body.entries, typed=body.typed if _from_our_page(request) else ())
+    except never_post.CoreEntry as exc:
+        return JSONResponse(status_code=409, content={
+            "error_code": "core_entries", "detail": str(exc), "entries": exc.entries})
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     autopilot_loop.wake()
@@ -1308,9 +1391,7 @@ def _settle_held(key: str) -> None:
     if row.tier == "never":
         autopilot_engine.never_series(row.key)
     elif row.tier in ("public", "archive"):
-        autopilot_engine.allow_series(row.key)  # sets Public, so put the tier back
-        if row.tier == "archive":
-            team_series.set_row(row.key, tier="archive")
+        autopilot_engine.allow_series(row.key, tier=row.tier)
 
 
 @app.post("/series")
@@ -1485,6 +1566,12 @@ async def render_decided_job(job_id: str):
         )
     if not _has_capacity():
         return _busy_response()
+    return job if _run_again(job) else _busy_response()
+
+
+def _run_again(job: JobRecord, max_wall_s: float | None = None) -> bool:
+    """Queue a finished or stopped job once more; it reuses what it saved.
+    False when the queue is full (the job is left as it was)."""
     previous = job.model_copy(deep=True)
     job.options = job.options.model_copy(update={"decide_only": False})
     job.status = JobStatus.QUEUED
@@ -1501,11 +1588,12 @@ async def render_decided_job(job_id: str):
         runner, args = run_pipeline, ()
     job_store.update(job)
     try:
-        job_queue.submit(job.job_id, partial(runner, job, job_queue.make_updater(job.job_id), *args))
+        job_queue.submit(job.job_id, partial(runner, job, job_queue.make_updater(job.job_id), *args),
+                         max_wall_s=max_wall_s)
     except QueueFull:
         job_store.update(previous)
-        return _busy_response()
-    return job
+        return False
+    return True
 
 
 # ------------------------------------------------------------------ server storage
@@ -1516,20 +1604,56 @@ _CLEARABLE = frozenset({JobStatus.DONE, JobStatus.FAILED, JobStatus.SKIPPED_DESY
                         JobStatus.CANCELLED})
 
 
-def _clearable_jobs() -> list[JobRecord]:
+def _clearable_jobs(now: datetime | None = None) -> list[JobRecord]:
     """Finished jobs the side panel's "Clear old jobs" deletes: never one that
-    runs or waits in the queue, uploads, has a .keep marker, or that the
-    autopilot is still processing or posting."""
-    in_use = {m.job_id for m in autopilot_store.read().meetings.values()
-              if m.state in ("processing", "posting") and m.job_id}
+    runs or waits in the queue, uploads, has a .keep marker, that the autopilot
+    is still working on, or that is kept for a person (_kept_jobs)."""
+    keep = _kept_jobs(now)
+    return [job for job in _finished_jobs() if not keep(job)]
+
+
+def _finished_jobs() -> list[JobRecord]:
     found = []
     for job_id in job_store.list_ids():
         job = _safe_get_job(job_id)
-        if (job is None or job.status not in _CLEARABLE or job.youtube_busy or job_queue.contains(job_id)
-                or is_protected(job_id) or job_id in in_use):
+        if (job is None or job.status not in (*_CLEARABLE, JobStatus.DECIDED) or job.youtube_busy
+                or job_queue.contains(job_id) or is_protected(job_id)):
             continue
         found.append(job)
     return found
+
+
+def _jobs_in_use() -> set[str]:
+    """The jobs the autopilot is working on (a failed one it will carry on too)."""
+    return {m.job_id for m in autopilot_store.read().meetings.values()
+            if m.state in ("processing", "posting", "ready") and m.job_id}
+
+
+def _kept_jobs(now: datetime | None = None) -> Callable[[JobRecord], bool]:
+    """Which jobs no clean-up may delete: those the autopilot is working on, and
+    for `held_keep_days` those that wait for a person (a meeting that needs
+    attention, a Short or topic cut kept back for a person, or a job stopped at
+    the AI's picks)."""
+    from publish import settings as publishing
+
+    now = now or datetime.now(UTC)
+    since = now - timedelta(days=publishing.current().held_keep_days)
+    in_use = _jobs_in_use()
+    waiting = {m.job_id: parse_stamp(m.updated_at) for m in autopilot_store.read().meetings.values()
+               if m.state == "needs_attention" and m.job_id}
+
+    def keep(job: JobRecord) -> bool:
+        if job.job_id in in_use:
+            return True
+        for_a_person = (job.job_id in waiting or job.status == JobStatus.DECIDED
+                        or (not job.files_deleted and any(
+                            s.status == "skipped" for s in (*job.youtube_shorts.values(), *job.youtube_topics.values()))))
+        if not for_a_person:
+            return False
+        times = [t for t in (waiting.get(job.job_id), _aware(job.updated_at or job.created_at)) if t is not None]
+        return not times or max(times) > since
+
+    return keep
 
 
 def _folder_bytes(folder: Path) -> int:
@@ -1647,6 +1771,31 @@ RETENTION_SWEEP_EVERY_S = 300.0
 _sweep_stop = threading.Event()
 
 
+# a job folder whose record can't be read is kept at least this long
+BROKEN_FOLDER_KEEP = timedelta(days=3)
+
+
+def _delete_broken_folders(cutoff: datetime) -> None:
+    """Folders under jobs/ that are no job any more (no job.json, or one that
+    can't be read) and were not touched since `cutoff`: nothing else would ever
+    delete them, since every other rule reads the job's record."""
+    jobs_dir = get_settings().jobs_dir
+    followed = {m.job_id for m in autopilot_store.read().meetings.values() if m.state not in ("posted", "skipped")}
+    for folder in jobs_dir.iterdir() if jobs_dir.is_dir() else ():
+        job_id = folder.name
+        if (not folder.is_dir() or not is_valid_job_id(job_id) or _safe_get_job(job_id) is not None
+                or is_protected(job_id) or job_queue.contains(job_id) or job_id in followed):
+            continue
+        record = folder / "job.json"
+        try:
+            touched = max(p.stat().st_mtime for p in (folder, record) if p.exists())
+        except (OSError, ValueError):
+            continue
+        if datetime.fromtimestamp(touched, UTC) < cutoff:
+            logger.warning("retention: deleting the folder %s, which has no readable job record", job_id)
+            delete_job_files(job_store, job_id)
+
+
 def sweep_old_jobs(now: datetime | None = None) -> int:
     """Delete the finished jobs nobody touched for the chosen hours (the side
     panel's, else JOB_RETENTION_HOURS; 0 = never), with the same care as
@@ -1656,8 +1805,9 @@ def sweep_old_jobs(now: datetime | None = None) -> int:
     if hours <= 0:
         return 0
     cutoff = (now or datetime.now(UTC)) - timedelta(hours=hours)
-    old = [job for job in _clearable_jobs() if (_aware(job.updated_at or job.created_at) or cutoff) < cutoff]
+    old = [job for job in _clearable_jobs(now) if (_aware(job.updated_at or job.created_at) or cutoff) < cutoff]
     deleted, freed = _delete_jobs(old)
+    _delete_broken_folders(min(cutoff, (now or datetime.now(UTC)) - BROKEN_FOLDER_KEEP))
     if deleted:
         logger.info("retention: deleted %d job(s) untouched for %g h, %.2f GB", deleted, hours, freed / 1024**3)
     return deleted
@@ -1666,8 +1816,9 @@ def sweep_old_jobs(now: datetime | None = None) -> int:
 def free_space_if_low(want: int | None = None) -> int:
     """Below LOW_DISK_CLEANUP_BYTES free (4 GB), or below `want` bytes when a
     job needs that much room to start, delete the oldest finished jobs one by
-    one, with the same care, until there is that much again. Returns how many
-    were deleted."""
+    one, with the same care, until there is that much again. Jobs that wait for
+    a person go only when nothing else is left: a full disk would stop every
+    meeting, not just the one that waits. Returns how many were deleted."""
     settings = get_settings()
     want = settings.low_disk_cleanup_bytes if want is None else want
     try:
@@ -1677,9 +1828,13 @@ def free_space_if_low(want: int | None = None) -> int:
     if free >= want:
         return 0
     epoch = datetime.min.replace(tzinfo=UTC)
-    oldest_first = sorted(_clearable_jobs(), key=lambda job: _aware(job.updated_at or job.created_at) or epoch)
+    keep, in_use = _kept_jobs(), _jobs_in_use()
+    oldest_first = sorted((job for job in _finished_jobs() if job.job_id not in in_use),
+                          key=lambda job: (keep(job), _aware(job.updated_at or job.created_at) or epoch))
     deleted = 0
     for job in oldest_first:
+        if keep(job):
+            logger.warning("low disk: deleting job %s although it waits for a person; nothing else is left", job.job_id)
         count, _ = _delete_jobs([job])
         deleted += count
         try:
@@ -1718,9 +1873,21 @@ def _pull_forward() -> None:
         logger.exception("pulling scheduled videos forward could not start")
 
 
+def _pull_back() -> None:
+    """Runs publish.pullback in its own thread: what must not be on the channel is
+    made private, whatever the publishing settings say. Never raises."""
+    try:
+        from publish import pullback
+
+        threading.Thread(target=pullback.run, name="pull-back", daemon=True).start()
+    except Exception:
+        logger.exception("taking back never-post videos could not start")
+
+
 def _sweep_loop() -> None:
     """Every few minutes while the app runs (startup itself is reconcile_on_startup's)."""
     while not _sweep_stop.wait(RETENTION_SWEEP_EVERY_S):
+        _pull_back()  # first, and on its own: nothing below may hold it up (publish/pullback.py)
         try:
             free_space_if_low()
             sweep_old_jobs()

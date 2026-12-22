@@ -5,9 +5,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 import api.main as api_main
-from autopilot import never_post
 from publish import run as publish_run
 from tests.fake_channel import FakeChannel
+from tests.never_post_list import list_only
 from tests.test_publish import _connect_fake_channel, _reread
 from tests.test_topic_release import _cut_job
 
@@ -64,7 +64,7 @@ def test_an_unknown_cut_is_404_and_nothing_to_publish_is_400(client, channel):
 
 def test_the_never_post_403_comes_through(client, channel):
     job = _cut_job()
-    never_post.set_entries(["iot"])
+    list_only(["iot"])
     res = client.post(f"/jobs/{job.job_id}/publish", json={"topics": [{"index": 1}]})
     assert res.status_code == 403 and "never-post" in res.json()["detail"]
     assert channel.videos == {}

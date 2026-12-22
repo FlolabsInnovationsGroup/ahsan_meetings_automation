@@ -13,8 +13,12 @@ A step, in order:
 4. start the oldest meeting that is ready, unless a job is running.
 
 Everything it decides is saved (autopilot.json) before it acts, so a restart
-carries on where it stopped. Zoom and the job queue are only ever asked
-outside the store's lock.
+carries on where it stopped. Zoom, the job queue, the AI and anything else
+that takes time are only ever asked outside the store's lock.
+
+One bad meeting never stops the others: an error while a meeting is looked at,
+started or posted is written on that meeting, which is tried again later, and
+the step carries on with the next one.
 """
 
 from __future__ import annotations
@@ -34,6 +38,7 @@ from ledger import files
 from ledger import uploads as ledger_uploads
 from ledger.uploads import get_ledger
 from publish import run as publish_run
+from publish import youtube
 
 from . import emails, never_post
 from .store import Meeting, ScheduledMeeting, Store
@@ -45,7 +50,11 @@ logger = get_logger(__name__)
 RETRY_WAITS = (timedelta(minutes=30), timedelta(hours=2), timedelta(hours=6))
 # Zoom down or busy while starting a job: not the meeting's fault, no attempt used
 SUBMIT_TRY_AGAIN = timedelta(minutes=10)
-# posting stopped for the whole channel (quota, sign-in): try again hourly, a day long
+# a job a restart cut off starts again at once, and the first few times it uses up
+# no attempt (more often than that, the job itself may be what stops the server)
+FREE_INTERRUPTIONS = 3
+# posting stopped for the whole channel (quota, sign-in) or because the network
+# is down: try again hourly, a day long
 ACCOUNT_RETRY = timedelta(hours=1)
 ACCOUNT_ROUNDS = 24
 # posting failed for this meeting only: 3 more rounds, 30 min apart
@@ -98,6 +107,11 @@ class Hooks:
     # take a job out of the way (cancelled, files deleted) so a new one can be made
     # for its meeting: "Edit again with these notes"
     retire_job: Callable[[str], None] | None = None
+    # start a failed job again from what it saved (its download, transcript and
+    # AI picks): "started", "busy", or "gone" when there is nothing to carry on from
+    continue_job: Callable[[str], str] | None = None
+    # whether continue_job could carry this one on
+    can_continue: Callable[[JobRecord], bool] | None = None
 
 
 def iso(stamp: datetime) -> str:
@@ -291,6 +305,7 @@ class Engine:
             return
         with self._step_lock:
             now = self.clock()
+            self._archive_finished(now)
             with self.store.editing() as state:
                 # AUTOPILOT_START_AFTER always wins; without it the start is the
                 # day it was switched on, again after every time it was off
@@ -302,20 +317,51 @@ class Engine:
                 self._drop_never_post(state, now)
             if self.store.read().paused:
                 return
-            self._follow_jobs(now)
+            self._part(self._follow_jobs, now)
             if deploying():
                 return  # an update is about to restart the app: start nothing
-            self._drop_unwatched(now)
-            self._start_posting(now)
+            self._part(self._drop_unwatched, now)
+            self._part(self._start_posting, now)
             if self.hooks.worker_busy():
                 return  # no Zoom checks and no new job while one runs
-            if self._check_due(now):
-                self._check_zoom(now)
-            self._refresh_schedule(now)
+            self._part(self._check_zoom_if_due, now)
+            self._part(self._refresh_schedule, now)
             self._start_next(now)
+
+    @staticmethod
+    def _part(part: Callable[[datetime], None], now: datetime) -> None:
+        """One part of the step; when it goes wrong the parts after it still run."""
+        try:
+            part(now)
+        except Exception:
+            logger.exception("autopilot: %s failed; the rest of the step carries on", part.__name__.strip("_"))
+
+    def _archive_finished(self, now: datetime) -> None:
+        from publish import settings as publishing
+
+        try:
+            self.store.archive_finished(now, publishing.current().autopilot_history_days)
+        except Exception:  # housekeeping: the next step tries again
+            logger.exception("autopilot: finished meetings could not be moved to the history")
+
+    def _check_zoom_if_due(self, now: datetime) -> None:
+        if not self._check_due(now):
+            return
+        try:
+            self._check_zoom(now)
+        except Exception as exc:
+            logger.exception("autopilot: the look at Zoom failed")
+            with self.store.editing() as state:  # in the next regular check, not every minute
+                state.nudges_later = list(dict.fromkeys([*state.nudges_later, *state.nudges]))[-MAX_NUDGES_LATER:]
+                state.nudges, state.last_check_at = [], iso(now)
+                state.last_check_error = f"The look at Zoom failed: {exc}"[:500]
 
     def enabled(self) -> bool:
         return self.store.read().enabled
+
+    def enabled_now(self) -> bool:
+        """The same without waiting for the store (GET /health)."""
+        return self.store.enabled_now()
 
     def set_enabled(self, on: bool) -> None:
         """The side panel's switch. Switched on again later, it starts from
@@ -367,41 +413,76 @@ class Engine:
     # ------------------------------------------------------------- 1. jobs
     def _follow_jobs(self, now: datetime) -> None:
         processing = [m for m in self.store.read().meetings.values() if m.state == "processing"]
-        jobs = {m.uuid: self.hooks.get_job(m.job_id) if m.job_id else None for m in processing}
-        with self.store.editing() as state:
-            for uuid, job in jobs.items():
-                m = state.meetings.get(uuid)
-                if m is None or m.state != "processing":
-                    continue
-                if job is None:
-                    self._failed(m, now, "Its job was removed before it finished.")
-                elif job.status == JobStatus.DONE:
-                    m.state, m.post_attempts, m.next_try_at, m.error = "posting", 0, None, None
-                elif job.status == JobStatus.SKIPPED_DESYNC:
-                    m.state, m.error = "needs_attention", job.error or "The recording's sound and picture are out of sync."
-                elif job.status == JobStatus.SKIPPED_EMPTY:
-                    # no one speaks in it: never posted, never retried (kept on the server)
-                    m.state, m.error = "skipped", job.error or "No meeting in it: nothing to post."
-                elif job.status == JobStatus.CANCELLED and _stopped_by_all(job.error):
-                    # a person pressed Stop everything (e.g. before an update): not a
-                    # failure; it starts again from the start once the autopilot resumes
-                    _ready_again(m, now)
-                elif job.status in (JobStatus.FAILED, JobStatus.CANCELLED):
-                    self._failed(m, now, job.error or f"The job ended: {job.status.value}.")
-                elif job.status == JobStatus.DECIDED:
-                    # stopped at the AI's picks for someone to review: no result to post
-                    self._failed(m, now, "Its job stopped at the AI's picks (Render now was never pressed).")
-                m.updated_at = iso(now)
+        for seen in processing:
+            try:
+                job = self.hooks.get_job(seen.job_id) if seen.job_id else None
+                carry_on = job is not None and self._can_continue(job)
+                with self.store.editing() as state:
+                    m = state.meetings.get(seen.uuid)
+                    if m is not None and m.state == "processing" and m.job_id == seen.job_id:
+                        self._follow_job(m, job, carry_on, now)
+                        if m.state != "processing":
+                            m.updated_at = iso(now)
+            except Exception:
+                logger.exception("autopilot: the job of meeting %s could not be followed", seen.uuid)
 
-    def _failed(self, m: Meeting, now: datetime, error: str) -> None:
-        """Process it again after a wait, or (out of retries) wait for a person."""
-        m.job_id, m.by_hand = None, False
+    def _follow_job(self, m: Meeting, job: JobRecord | None, carry_on: bool, now: datetime) -> None:
+        """What the end of its job means for a meeting (nothing while it runs).
+        `carry_on`: a failed job can be started again from what it saved."""
+        if job is None:
+            self._failed(m, now, "Its job was removed before it finished.")
+        elif job.status == JobStatus.DONE:
+            m.state, m.post_attempts, m.next_try_at, m.error = "posting", 0, None, None
+            m.post_wide, m.interruptions = False, 0
+        elif job.status == JobStatus.SKIPPED_DESYNC:
+            m.state, m.error = "needs_attention", job.error or "The recording's sound and picture are out of sync."
+        elif job.status == JobStatus.SKIPPED_EMPTY:
+            # no one speaks in it: never posted, never retried (kept on the server)
+            m.state, m.error = "skipped", job.error or "No meeting in it: nothing to post."
+        elif job.status == JobStatus.CANCELLED and _stopped_by_all(job.error):
+            # a person pressed Stop everything (e.g. before an update): not a
+            # failure; it starts again from the start once the autopilot resumes
+            _ready_again(m, now)
+        elif job.status in (JobStatus.FAILED, JobStatus.CANCELLED):
+            keep = job.job_id if carry_on else None
+            if job.error_code == "interrupted" and m.interruptions < FREE_INTERRUPTIONS:
+                self._interrupted(m, now, keep)
+            else:
+                self._failed(m, now, job.error or f"The job ended: {job.status.value}.", keep)
+        elif job.status == JobStatus.DECIDED:
+            # stopped at the AI's picks for someone to review: no result to post
+            self._failed(m, now, "Its job stopped at the AI's picks (Render now was never pressed).")
+
+    def _can_continue(self, job: JobRecord) -> bool:
+        if self.hooks.can_continue is None or job.status not in (JobStatus.FAILED, JobStatus.CANCELLED):
+            return False
+        try:
+            return self.hooks.can_continue(job)
+        except Exception:
+            logger.exception("autopilot: could not tell what job %s saved; its meeting starts afresh", job.job_id)
+            return False
+
+    def _interrupted(self, m: Meeting, now: datetime, keep_job: str | None) -> None:
+        """A restart (an update) cut its job off: not the meeting's fault. It
+        carries on at once and uses up no attempt."""
+        m.interruptions += 1
+        m.attempts = max(0, m.attempts - 1)
+        m.state, m.job_id, m.by_hand, m.next_try_at = "ready", keep_job, False, None
+        m.error = explain(m, "A restart of the server cut its job off",
+                          done="it carries on from what was already done" if keep_job else "it starts again",
+                          todo="nothing")
+
+    def _failed(self, m: Meeting, now: datetime, error: str, keep_job: str | None = None) -> None:
+        """Process it again after a wait, or (out of retries) wait for a person.
+        `keep_job`: the next try carries that job on instead of starting afresh."""
+        m.job_id, m.by_hand = keep_job, False
         retries = get_settings().autopilot_max_retries
         if m.attempts <= retries:
             wait = RETRY_WAITS[min(max(m.attempts - 1, 0), len(RETRY_WAITS) - 1)]
             m.state, m.next_try_at = "ready", iso(now + wait)
+            how = "carries on from what was already done" if keep_job else "tries again"
             m.error = explain(m, error, why=error,
-                              done=f"attempt {m.attempts} of {retries + 1} failed; the autopilot tries again at "
+                              done=f"attempt {m.attempts} of {retries + 1} failed; the autopilot {how} at "
                                    f"{iso(now + wait)[:16].replace('T', ' ')} UTC",
                               todo="nothing yet; if it keeps failing, open its job's log for the full error")
         else:
@@ -424,6 +505,7 @@ class Engine:
                 return
             self._posting.add(uuid)
         handed_over = False
+        job = None
         try:
             job = self.hooks.get_job(job_id) if job_id else None
             if self._never_post_this(uuid, job):
@@ -453,13 +535,54 @@ class Engine:
                 self.hooks.update_job(job)
             handed_over = True
             self._background(lambda: self._post_and_finish(uuid, job, plan))
-        except Exception:  # one meeting must never stop the autopilot
+        except Exception as exc:  # one meeting must never stop the autopilot
             logger.exception("autopilot: posting meeting %s could not start", uuid)
+            if not handed_over:
+                self._post_crashed(uuid, job, exc)
         finally:
             if not handed_over:
                 with self._posting_lock:
                     self._posting.discard(uuid)
                     self._claims.pop(uuid, None)
+
+    def _post_crashed(self, uuid: str, job: JobRecord | None, exc: Exception) -> None:
+        """A posting round that broke off before or after the uploads counts as a
+        round like any other: the page says why, and after the last one a person
+        looks. Uploads it left marked as waiting are let go, so a later round or
+        the Publish button can start them. Never raises."""
+        reason = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
+        try:
+            if job is not None and publish_run.release_waiting(job, f"Not uploaded: {reason[:300]}"):
+                self.hooks.update_job(job)
+        except Exception:
+            logger.exception("autopilot: the waiting uploads of meeting %s could not be let go", uuid)
+        try:
+            with self.store.editing() as state:
+                m = state.meetings.get(uuid)
+                if m is None or m.state != "posting":
+                    return
+                now = self.clock()
+                self._another_round(m, now, f"Posting could not be done: {reason}", wide=youtube.is_network_error(exc))
+                m.updated_at = iso(now)
+        except Exception:
+            logger.exception("autopilot: the failed round of meeting %s could not be written down", uuid)
+
+    @staticmethod
+    def _another_round(m: Meeting, now: datetime, error: str, *, wide: bool) -> None:
+        """Post what is left in a later round, or (after the last one) wait for a
+        person. `wide`: the whole channel or the network was in the way, which
+        gets a day of hourly rounds; those rounds never count against the few a
+        meeting gets for its own trouble."""
+        if m.post_wide and not wide:
+            m.post_attempts = 0
+        m.post_wide = wide
+        m.post_attempts += 1
+        rounds, wait = (ACCOUNT_ROUNDS, ACCOUNT_RETRY) if wide else (POST_ROUNDS, POST_RETRY)
+        m.error = error[:ERROR_LIMIT]
+        if m.post_attempts >= rounds:
+            m.state, m.hold_cleared, m.next_try_at = "needs_attention", False, None
+        else:
+            m.next_try_at = iso(now + wait)
 
     def _never_post_this(self, uuid: str, job: JobRecord | None) -> bool:
         """The last look before anything goes up, also at what the job knows
@@ -507,17 +630,19 @@ class Engine:
         from publish import describe
         from publish import settings as publishing
 
+        seen = self.store.read().meetings.get(uuid)
+        if seen is None or seen.hold_cleared:
+            # hold_cleared stays set until _finish: a round that goes only partly (quota, one failed
+            # upload) comes back here and must not hold what a person already let through
+            return False
+        # reads the job's files: never while the store is locked
+        why = self._hold_reason(uuid, job, publishing.current(), describe)
+        if why is None:
+            return False
         with self.store.editing() as state:
             m = state.meetings.get(uuid)
-            if m is None:
-                return False
-            if m.hold_cleared:
-                # stays set until _finish: a round that goes only partly (quota, one failed
-                # upload) comes back here and must not hold what a person already let through
-                return False
-            why = self._hold_reason(uuid, job, publishing.current(), describe)
-            if why is None:
-                return False
+            if m is None or m.state != "posting":
+                return True  # changed meanwhile: whatever it is now, nothing is posted in this round
             logger.warning("autopilot: holding %r (%s): %s", m.topic, uuid, why)
             m.state, m.next_try_at = "needs_attention", None
             m.error = explain(m, f"Held for a person: {why}",
@@ -554,14 +679,15 @@ class Engine:
             same_meeting = bool(name) and up.meeting.strip().casefold() == name and up.meeting_date == job.meeting_date
             if up.title.lower() in titles or same_meeting:
                 return "a full video with the same title is already on the channel"
-        return publish_run.suggested_words_listed(job)
+        return None
 
     def _post_and_finish(self, uuid: str, job: JobRecord, plan) -> None:
         try:
             stopped = publish_run.publish_job(job, self.hooks.update_job, plan)
             self._finish(uuid, job, stopped)
-        except Exception:
+        except Exception as exc:
             logger.exception("autopilot: posting meeting %s failed", uuid)
+            self._post_crashed(uuid, job, exc)
         finally:
             with self._posting_lock:
                 self._posting.discard(uuid)
@@ -595,13 +721,8 @@ class Engine:
                 m.state, m.hold_cleared = "needs_attention", False
                 m.error = "Some videos can't be posted: their files are no longer on the server."
             else:
-                m.post_attempts += 1
-                rounds, wait = (ACCOUNT_ROUNDS, ACCOUNT_RETRY) if stopped else (POST_ROUNDS, POST_RETRY)
-                m.error = stopped or (_job_upload_error(job) if job else None) or "Some videos did not go up."
-                if m.post_attempts >= rounds:
-                    m.state, m.hold_cleared = "needs_attention", False
-                else:
-                    m.next_try_at = iso(now + wait)
+                self._another_round(m, now, stopped or (_job_upload_error(job) if job else None)
+                                    or "Some videos did not go up.", wide=bool(stopped))
 
     # ------------------------------------------------------------- 3. checks
     def _check_due(self, now: datetime) -> bool:
@@ -625,6 +746,7 @@ class Engine:
         client = self.zoom()
         errors: list[str] = []
 
+        aside = self.store.set_aside()  # followed already, though their row can't be read now
         found: dict[str, tuple[str, dict]] = {}
         # from a day before the last check that listed every account (so a
         # pause or a Zoom outage of any length misses nothing), never before
@@ -648,7 +770,7 @@ class Engine:
                     known.meeting_id = known.meeting_id or _zoom_id(row.get("meeting_id"))
                     continue
                 start = parse(row.get("start_time"))
-                if start is None or start < start_after:
+                if start is None or start < start_after or uuid in aside or self.store.is_archived(uuid):
                     continue
                 state.meetings[uuid] = Meeting(
                     uuid=uuid, host_email=email, topic=(row.get("topic") or "").strip(),
@@ -680,8 +802,15 @@ class Engine:
                 errors.append(f"{uuid}: {exc}")
                 continue
             looked_at.add(uuid)
-            with self.store.editing() as state:
-                self._evaluate(state, uuid, meeting, now, watched, start_after)
+            if uuid in aside or self.store.is_archived(uuid):
+                continue
+            try:
+                with self.store.editing() as state:
+                    self._evaluate(state, uuid, meeting, now, watched, start_after)
+            except Exception as exc:  # an answer from Zoom we can't make sense of: only this meeting waits
+                logger.exception("autopilot: could not look at meeting %s", uuid)
+                errors.append(f"{uuid}: {exc}")
+                self._look_failed(uuid, now, exc)
 
         with self.store.editing() as state:
             # a webhook's meeting Zoom couldn't be asked about is looked at again
@@ -696,6 +825,19 @@ class Engine:
             for scheduled in state.schedule:
                 if parse(scheduled.end_at) + AFTER_SCHEDULED_END <= now:
                     scheduled.checked = True
+
+    def _look_failed(self, uuid: str, now: datetime, exc: Exception) -> None:
+        with self.store.editing() as state:
+            m = state.meetings.get(uuid)
+            if m is None or m.state not in ("waiting_recording", "waiting_transcript"):
+                return
+            start = parse(m.start_time)
+            if start is not None and now - start > RECORDING_GIVE_UP:
+                m.state = "needs_attention"
+                m.error = f"Zoom's answer about this meeting can't be used ({exc}). Look at it in Zoom, then press Retry or Skip."[:500]
+            else:
+                m.error = f"Zoom's answer about this meeting could not be used ({exc}); the autopilot looks again soon."[:500]
+            m.updated_at = iso(now)
 
     def _not_found(self, uuid: str, now: datetime, exc: PipelineError, listed: set[str] | None,
                    listed_from: date | None) -> None:
@@ -855,6 +997,7 @@ class Engine:
                         continue
                     joined = [m.uuid, *m.extra_uuids]
                     lead.extra_uuids = [*lead.extra_uuids, *[u for u in joined if u not in lead.extra_uuids]]
+                    lead.job_id = None  # a failed job kept to carry on has not got this session
                     m.extra_uuids = []
                     m.state, m.updated_at = "skipped", iso(now)
                     m.error = explain(
@@ -876,20 +1019,44 @@ class Engine:
             done="nothing downloaded", todo="nothing")
 
     def _start_next(self, now: datetime) -> None:
-        held = self._group_sessions(now)
+        try:
+            held = self._group_sessions(now)
+        except Exception:  # only meetings that may belong together wait; the others start
+            logger.exception("autopilot: the sessions of a meeting could not be grouped")
+            held = _maybe_sessions(self.store.read().meetings.values())
         ready = sorted((m for m in self.store.read().meetings.values()
-                        if m.state == "ready" and m.uuid not in held and _due(m.next_try_at, now)
-                        # a person's own job (Process) ends the wait for notes
-                        and (not _notes_hold(m, now) or self.hooks.find_job(m.uuid) is not None)),
+                        if m.state == "ready" and m.uuid not in held and _due(m.next_try_at, now)),
                        key=lambda m: m.start_time or "")
-        if not ready:
-            return
-        m = ready[0]
+        for m in ready:
+            try:
+                # a person's own job (Process) ends the wait for notes
+                if _notes_hold(m, now) and self.hooks.find_job(m.uuid) is None:
+                    continue
+                self._start(m, now)
+                return
+            except Exception as exc:  # whatever is wrong with it, the next meeting gets its turn
+                logger.exception("autopilot: meeting %s could not be started", m.uuid)
+                self._start_failed(m.uuid, now, exc)
+
+    def _start_failed(self, uuid: str, now: datetime, exc: Exception) -> None:
+        """An error that is not Zoom's, before a job was made: it counts as an attempt."""
+        reason = str(exc).strip().splitlines()[0][:500] if str(exc).strip() else type(exc).__name__
+        with self.store.editing() as state:
+            m = state.meetings.get(uuid)
+            if m is None or m.state != "ready":
+                return
+            m.attempts += 1
+            self._failed(m, now, f"Its job could not be started: {reason}", m.job_id)
+            m.updated_at = iso(now)
+
+    def _start(self, m: Meeting, now: datetime) -> None:
+        """Start (or carry on, or adopt) the job of one ready meeting."""
         if _nothing_left_to_post(m.uuid):
             with self.store.editing() as state:
                 current = state.meetings[m.uuid]
                 if current.state == "ready":
                     current.state, current.posted_at, current.error = "posted", iso(now), None
+                    current.updated_at = iso(now)
             return
         job = self.hooks.find_job(m.uuid)
         if job is not None:  # someone already processes it: post that job's result
@@ -902,20 +1069,26 @@ class Engine:
             return
         if self.hooks.worker_busy() or deploying():
             return
-        try:
-            asr = m.transcript == "whisperx"
-            job_id = (self.hooks.submit(m.uuid, asr, list(m.extra_uuids)) if m.extra_uuids
-                      else self.hooks.submit(m.uuid, asr))
-        except PipelineError as exc:
-            if exc.code == "zoom_not_found":
-                self._not_found(m.uuid, now, exc, None, None)  # no list here: never a deletion
-                return
-            with self.store.editing() as state:
-                current = state.meetings[m.uuid]
-                current.error, current.next_try_at = str(exc)[:500], iso(now + SUBMIT_TRY_AGAIN)
+        carried_on = self._carry_on(m)
+        if carried_on == "busy":
             return
-        if job_id is None:
-            return  # busy after all: next step
+        if carried_on == "started":
+            job_id = m.job_id
+        else:
+            try:
+                asr = m.transcript == "whisperx"
+                job_id = (self.hooks.submit(m.uuid, asr, list(m.extra_uuids)) if m.extra_uuids
+                          else self.hooks.submit(m.uuid, asr))
+            except PipelineError as exc:
+                if exc.code == "zoom_not_found":
+                    self._not_found(m.uuid, now, exc, None, None)  # no list here: never a deletion
+                    return
+                with self.store.editing() as state:
+                    current = state.meetings[m.uuid]
+                    current.error, current.next_try_at = str(exc)[:500], iso(now + SUBMIT_TRY_AGAIN)
+                return
+            if job_id is None:
+                return  # busy after all: next step
         with self.store.editing() as state:
             current = state.meetings[m.uuid]
             if current.state != "ready":
@@ -928,7 +1101,18 @@ class Engine:
             current.attempts += 1
             current.error, current.next_try_at, current.updated_at = None, None, iso(now)
             current.not_found_since = None
-        logger.info("autopilot: started job %s for %r (%s transcript)", job_id, m.topic, m.transcript)
+        logger.info("autopilot: %s job %s for %r (%s transcript)", "carried on" if carried_on == "started" else "started",
+                    job_id, m.topic, m.transcript)
+
+    def _carry_on(self, m: Meeting) -> str:
+        """Start the meeting's own failed job again from what it saved:
+        "started", "busy", or "gone" (then a new job is made)."""
+        if not m.job_id or self.hooks.continue_job is None:
+            return "gone"
+        job = self.hooks.get_job(m.job_id)
+        if job is None or not self._can_continue(job):
+            return "gone"
+        return self.hooks.continue_job(m.job_id)
 
     # ------------------------------------------------------------- a person's say
     def retry(self, uuid: str) -> Meeting:
@@ -968,7 +1152,9 @@ class Engine:
                 if uuid not in state.nudges:
                     state.nudges.append(uuid)
             else:
-                m.state, m.attempts, m.job_id = "ready", 0, None
+                m.state, m.attempts, m.interruptions = "ready", 0, 0
+                if job is None or not self._can_continue(job):
+                    m.job_id = None  # nothing saved to carry on from: a new job
                 m.transcript = m.transcript or "zoom"
             m.next_try_at, m.error, m.not_found_since = None, None, None
             return m.model_copy()
@@ -978,27 +1164,45 @@ class Engine:
         meeting is processed once more, with the notes as they are now. Only while
         nothing of it is on YouTube (a second run could not post over it, and would
         only cost an edit nobody uses): refused otherwise."""
-        with self.store.editing() as state:
-            m = state.meetings.get(uuid)
-            if m is None:
-                raise KeyError(uuid)
-            if m.state not in ("ready", "needs_attention", "posting", "posted") or uuid in self._posting:
-                raise ValueError(f"This meeting is {m.state.replace('_', ' ')}; it can be edited again once it has been edited "
-                                 "and before it is posted.")
+        with self._posting_lock:  # nobody may start posting it while its job goes
+            if uuid in self._posting:
+                raise ValueError("This meeting is posting; it can be edited again once it has been edited and before "
+                                 "it is posted.")
+            self._posting.add(uuid)
+        try:
+            with self.store.editing() as state:
+                m = state.meetings.get(uuid)
+                if m is None:
+                    raise KeyError(uuid)
+                self._may_edit_again(m)
+                old_job = m.job_id
             if already_on_youtube(f"zoom:{uuid}"):
                 raise ValueError("Its videos are already on YouTube, so it can't be edited again here (a second edit "
                                  "would not replace them). Change them in YouTube Studio.")
-            if m.job_id and self.hooks.retire_job is not None:
-                self.hooks.retire_job(m.job_id)
-            m.state, m.job_id, m.by_hand, m.attempts, m.post_attempts = "ready", None, False, 0, 0
-            m.next_try_at, m.not_found_since, m.hold_cleared = None, None, False
-            m.notes_hold_until, m.notes_hold_done = None, True
-            m.transcript = m.transcript or "zoom"
-            m.error = explain(m, "Editing again with the current notes",
-                              done="the earlier edit was thrown away; none of its videos had gone up",
-                              todo="nothing: it starts again as soon as the server is free")
-            m.updated_at = iso(self.clock())
-            return m.model_copy()
+            if old_job and self.hooks.retire_job is not None:
+                self.hooks.retire_job(old_job)  # deletes gigabytes: never while the store is locked
+            with self.store.editing() as state:
+                m = state.meetings[uuid]
+                self._may_edit_again(m)
+                m.state, m.job_id, m.by_hand, m.attempts, m.post_attempts = "ready", None, False, 0, 0
+                m.interruptions, m.post_wide = 0, False
+                m.next_try_at, m.not_found_since, m.hold_cleared = None, None, False
+                m.notes_hold_until, m.notes_hold_done = None, True
+                m.transcript = m.transcript or "zoom"
+                m.error = explain(m, "Editing again with the current notes",
+                                  done="the earlier edit was thrown away; none of its videos had gone up",
+                                  todo="nothing: it starts again as soon as the server is free")
+                m.updated_at = iso(self.clock())
+                return m.model_copy()
+        finally:
+            with self._posting_lock:
+                self._posting.discard(uuid)
+
+    @staticmethod
+    def _may_edit_again(m: Meeting) -> None:
+        if m.state not in ("ready", "needs_attention", "posting", "posted"):
+            raise ValueError(f"This meeting is {m.state.replace('_', ' ')}; it can be edited again once it has been edited "
+                             "and before it is posted.")
 
     def skip(self, uuid: str) -> Meeting:
         with self.store.editing() as state:
@@ -1010,12 +1214,16 @@ class Engine:
             m.state, m.error, m.series_hold, m.series_cleared = "skipped", "Skipped by a person.", False, False
             return m.model_copy()
 
-    def allow_series(self, key: str) -> list[Meeting]:
-        """Post this team from now on: its held meetings carry on (the same
-        way as Retry). A skipped meeting is never brought back."""
+    def allow_series(self, key: str, tier: str = "public") -> list[Meeting]:
+        """Post this team from now on, public or (tier "archive") unlisted: its
+        held meetings carry on (the same way as Retry). The tier is saved before
+        any meeting is released, so none can go up under another one. A skipped
+        meeting is never brought back."""
         from publish import series
 
-        row = series.set_row(key, tier="public")
+        if tier not in ("public", "archive"):
+            raise ValueError("A team's meetings go up as public or archive.")
+        row = series.set_row(key, tier=tier)
         released: list[Meeting] = []
         with self.store.editing() as state:
             for m in state.meetings.values():
@@ -1080,6 +1288,16 @@ _STOPPED_BY_ALL = ("Cancelled by Stop everything", "Stopped by Stop everything")
 def _clock(raw: str | None) -> str:
     stamp = parse(raw)
     return stamp.astimezone(UTC).strftime("%H:%M") if stamp else "?"
+
+
+def _maybe_sessions(meetings) -> set[str]:
+    """Open meetings that share a Zoom meeting ID with another one: they may be
+    sessions of one meeting (or just a repeating one)."""
+    by_id: dict[str, list[str]] = {}
+    for m in meetings:
+        if m.meeting_id and m.state in ("waiting_recording", "waiting_transcript", "ready"):
+            by_id.setdefault(m.meeting_id, []).append(m.uuid)
+    return {uuid for group in by_id.values() if len(group) > 1 for uuid in group}
 
 
 def _session_clusters(meetings) -> list[list[Meeting]]:
@@ -1158,7 +1376,7 @@ def _ready_again(m: Meeting, now: datetime) -> None:
     """A meeting whose job Stop everything cancelled: back to ready, from the
     start, without counting it as a failed attempt."""
     m.state, m.job_id, m.next_try_at, m.by_hand = "ready", None, None, False
-    m.attempts = max(0, m.attempts - 1)
+    m.attempts, m.interruptions = max(0, m.attempts - 1), 0
     m.error = explain(m, "Stopped by Stop everything",
                       done="its job was cancelled before anything of it was posted",
                       todo="nothing: it starts again from the beginning when the autopilot is resumed")

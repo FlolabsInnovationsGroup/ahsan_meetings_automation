@@ -17,6 +17,7 @@ from ingest import zoom
 from ledger import files, prefs
 from ledger.uploads import get_ledger
 from publish import settings
+from tests.never_post_list import FROM_THE_PAGE, list_only, page_body
 from tests.test_autopilot import PM, T0, World, _meeting
 
 START = T0 - timedelta(hours=2)
@@ -76,18 +77,60 @@ def test_a_renamed_repeating_meeting_is_known_by_its_zoom_id():
 
 
 def test_the_saved_list_replaces_the_built_in_one_and_an_empty_one_counts():
-    assert never_post.set_entries(["  Board   meeting ", "", "board meeting", "BOARD-MEETING", "841 1699 6599"]) == [
+    assert list_only(["  Board   meeting ", "", "board meeting", "BOARD-MEETING", "841 1699 6599"]) == [
         "Board meeting", "841 1699 6599"]
     assert never_post.entries() == ["Board meeting", "841 1699 6599"]
     assert never_post.match("Operations team meeting") is None
     assert never_post.match("The board meeting") is not None
-    assert never_post.set_entries([]) == [] and never_post.entries() == []
+    assert list_only([]) == [] and never_post.entries() == []
+
+
+def test_no_program_can_take_the_owners_groups_off_the_list():
+    """Through the API, with an empty list, one word short, or the words typed
+    but not from the page: refused, and nothing is saved."""
+    client = TestClient(api_main.app)
+    without_legal = [e for e in never_post.DEFAULT_ENTRIES if e != "legal"]
+    for body, headers in (({"entries": []}, {}), ({"entries": []}, FROM_THE_PAGE), ({"entries": without_legal}, {}),
+                          (page_body([]), {}), (page_body([]), {"Origin": "https://elsewhere.example"})):
+        refused = client.post("/autopilot/never-post", json=body, headers=headers)
+        assert refused.status_code == 409 and refused.json()["error_code"] == "core_entries", body
+        assert never_post.entries() == list(never_post.DEFAULT_ENTRIES)
+    with pytest.raises(never_post.CoreEntry) as err:
+        never_post.set_entries(without_legal)
+    assert err.value.entries == ["legal"]
+    for title in ("Operations weekly", "Project Management sync", "Legal review", "HR", "Someone 1:1"):
+        assert never_post.match(title) is not None
+
+
+def test_a_person_takes_one_word_off_by_typing_it_and_only_that_one():
+    client = TestClient(api_main.app)
+    left = [e for e in never_post.DEFAULT_ENTRIES if e not in ("pm", "partner")]
+    wrong = client.post("/autopilot/never-post", json={"entries": left, "typed": ["hr"]}, headers=FROM_THE_PAGE)
+    assert wrong.status_code == 409 and wrong.json()["entries"] == ["pm"]  # "partner" is no group of the owner's
+    done = client.post("/autopilot/never-post", json={"entries": left, "typed": [" PM "]}, headers=FROM_THE_PAGE)
+    assert done.status_code == 200 and "pm" not in never_post.entries()
+    # taken off once, it stays off without being asked about again; the rest is as fixed as before
+    assert never_post.set_entries([*left, "board"]) and "pm" not in never_post.entries()
+    with pytest.raises(never_post.CoreEntry):
+        never_post.set_entries([])
+    # put back on, it is fixed again
+    never_post.set_entries([*left, "pm"])
+    with pytest.raises(never_post.CoreEntry):
+        never_post.set_entries(left)
+
+
+def test_a_list_saved_without_the_owners_groups_still_has_them():
+    """An older or damaged file, or one written by something else."""
+    prefs.set_never_post(["board"])
+    assert never_post.match("Operations team meeting") is not None and never_post.match("The board") is not None
+    files.write_json(files.state_dir() / prefs.FILE, {"never_post": [], "never_post_taken_off": "legal"})
+    assert never_post.match("Legal review") is not None
 
 
 @pytest.mark.parametrize("entry", ["&&", "x" * 101])
 def test_an_entry_that_could_never_match_is_refused(entry):
     with pytest.raises(ValueError):
-        never_post.set_entries(["operations", entry])
+        list_only(["operations", entry])
     assert never_post.entries() == list(never_post.DEFAULT_ENTRIES)  # nothing saved
 
 
@@ -98,7 +141,7 @@ def test_a_damaged_saved_list_falls_back_to_the_built_in_one(damaged):
 
 
 def test_saving_the_retention_setting_keeps_the_list():
-    never_post.set_entries(["board"])
+    list_only(["board"])
     prefs.set_retention_hours(12)
     assert never_post.entries() == ["board"]
 
@@ -137,7 +180,7 @@ def test_the_list_holds_while_the_autopilot_is_paused(world):
     world.zoom.meetings["m1"] = _meeting("m1", START, transcript=False)
     world.step()
     world.engine.set_paused(True)
-    never_post.set_entries(["weekly sync"])
+    list_only(["weekly sync"])
     world.step(minutes=1)
     assert world.meeting("m1").state == "skipped"
 
@@ -146,7 +189,7 @@ def test_a_job_already_running_may_finish_but_nothing_of_it_is_posted(world):
     world.zoom.meetings["m1"] = _meeting("m1", START)
     world.step()
     job_id = world.meeting("m1").job_id
-    never_post.set_entries(["weekly sync"])
+    list_only(["weekly sync"])
     world.step(minutes=1)
     assert world.meeting("m1").state == "skipped"
     world.finish(job_id, "m1")
@@ -162,7 +205,7 @@ def test_a_meeting_waiting_for_its_next_posting_round_is_stopped(world):
     world.finish(job_id, "m1")
     with world.engine.store.editing() as state:
         state.meetings["m1"].state, state.meetings["m1"].next_try_at = "posting", iso(T0 + timedelta(hours=1))
-    never_post.set_entries(["weekly sync"])
+    list_only(["weekly sync"])
     world.step(minutes=1)  # its next round is an hour away: it leaves the queue now, not when that comes
     assert world.meeting("m1").state == "skipped"
     world.step(minutes=60)
@@ -197,7 +240,7 @@ def test_only_taking_it_off_the_list_lets_it_be_posted(world):
     with pytest.raises(ValueError, match="Take it off the list first"):
         world.engine.retry("ops")
     assert world.meeting("ops").state == "skipped"
-    never_post.set_entries(["legal"])
+    list_only(["legal"])
     world.step(minutes=1)
     assert world.meeting("ops").state == "skipped" and world.submitted == []  # never comes back by itself
     world.engine.retry("ops")  # "Post it after all"
@@ -252,7 +295,7 @@ def test_only_the_team_meetings_reach_the_channel(world):
 
 def test_without_the_list_those_meetings_would_have_gone_up(world):
     """The check above means something: the same run with an empty list posts them."""
-    never_post.set_entries([])
+    list_only([])
     _add_meetings(world, {**PRIVATE_MEETINGS, **TEAM_MEETINGS})
     _run_until_quiet(world)
     for topic in {**PRIVATE_MEETINGS, **TEAM_MEETINGS}:
@@ -286,7 +329,7 @@ def test_the_page_gets_the_list_and_which_meetings_are_on_it(world):
 
 def test_the_page_can_change_the_list(world):
     client = TestClient(api_main.app)
-    saved = client.post("/autopilot/never-post", json={"entries": ["board", "", "83243308622"]})
+    saved = client.post("/autopilot/never-post", json=page_body(["board", "", "83243308622"]), headers=FROM_THE_PAGE)
     assert saved.status_code == 200 and saved.json()["never_post"] == ["board", "83243308622"]
     assert client.get("/autopilot").json()["never_post"] == ["board", "83243308622"]
     refused = client.post("/autopilot/never-post", json={"entries": ["&&"]})
@@ -310,7 +353,7 @@ def test_a_cancelled_job_of_a_listed_meeting_is_not_tried_again(world):
     world.zoom.meetings["m1"] = _meeting("m1", START)
     world.step()
     job = job_store.get(world.meeting("m1").job_id)
-    never_post.set_entries(["weekly sync"])
+    list_only(["weekly sync"])
     job.status = JobStatus.CANCELLED
     job_store.update(job)
     for minutes in (1, 60, 600):

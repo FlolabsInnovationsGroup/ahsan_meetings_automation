@@ -9,7 +9,6 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 import api.main as api_main
-from autopilot import never_post
 from core.config import get_settings
 from ledger import uploads
 from ledger.uploads import get_ledger
@@ -18,8 +17,9 @@ from publish import run as publish_run
 from publish import settings as pub_settings
 from publish import youtube as yt
 from tests.fake_channel import FakeChannel
+from tests.never_post_list import list_only
 from tests.test_publish import _connect_fake_channel, _reread
-from tests.test_topic_packaging import job_with_topics, topic_row
+from tests.test_topic_packaging import job_with_topics
 
 TEAM = "IoT Team Meeting"
 
@@ -203,7 +203,7 @@ def test_a_never_post_word_added_mid_run_stops_the_cut(monkeypatch, channel):
 
     def then_listed(*args, **kwargs):
         done = real(*args, **kwargs)
-        never_post.set_entries(["iot"])
+        list_only(["iot"])
         return done
 
     monkeypatch.setattr(yt, "upload_video", then_listed)
@@ -220,7 +220,7 @@ def test_the_never_post_list_stops_everything_before_the_first_upload(channel):
     job = _cut_job()
     plan = publish_run.build_plan(job, title="Full video", topics=[(1, None, None)], privacy="public")
     publish_run.prepare(job, plan)
-    never_post.set_entries(["iot"])
+    list_only(["iot"])
     stopped = publish_run.publish_job(job, api_main.job_store.update, plan)
     after = _reread(job.job_id)
     assert stopped and channel.videos == {} and channel.calls == []
@@ -230,7 +230,7 @@ def test_the_never_post_list_stops_everything_before_the_first_upload(channel):
 
 def test_build_plan_refuses_a_never_post_meeting_for_topics_with_403():
     job = _cut_job()
-    never_post.set_entries(["iot"])
+    list_only(["iot"])
     with pytest.raises(publish_run.PublishRefused) as refused:
         publish_run.build_plan(job, topics=[(1, None, None)])
     assert refused.value.status_code == 403
@@ -249,7 +249,7 @@ def test_build_plan_refuses_a_never_team_and_checks_the_cut(channel):
         publish_run.build_plan(job, topics=[(1, "A title with <angle>", None)])
     assert refused.value.status_code == 400
     # only the meeting's title decides never-post (owner, 2026-12-08): a listed word in a cut's words is fine
-    never_post.set_entries(["investor"])
+    list_only(["investor"])
     assert publish_run.build_plan(job, topics=[(1, "A fine title", "words about the investor")]) is not None
 
 
@@ -355,20 +355,6 @@ def test_plan_everything_leaves_out_a_cut_that_is_posted_skipped_blocked_or_has_
     assert publish_run.plan_everything(other, "public", "autopilot") is not None
 
 
-def test_a_never_post_word_in_the_cut_no_longer_holds_it(monkeypatch):
-    # only the meeting's title decides never-post (owner, 2026-12-08)
-    monkeypatch.setattr(never_post, "entries", lambda: ["investor"])
-    job = _cut_job([topic_row(hook="The investor wanted a cheaper store.")])
-    assert publish_run.suggested_words_listed(job) is None
-    assert publish_run.suggested_words_listed(_cut_job(job_id="pub-2")) is None
-
-
-def test_suggested_words_ignore_cuts_for_an_archive_team(monkeypatch):
-    monkeypatch.setattr(never_post, "entries", lambda: ["investor"])
-    job = _cut_job([topic_row(hook="The investor wanted a cheaper store.")], tier="archive")
-    assert publish_run.suggested_words_listed(job) is None  # an archive team's cut is never posted
-
-
 # ------------------------------------------------------------------ verdicts and the panel
 
 
@@ -413,7 +399,7 @@ def test_publish_options_list_the_cuts_for_the_page():
     assert row["at"] == "01:40" and row["duration_s"] == 100
     assert options["topic_cuts"] == {"on": True, "front_door": True}
     # a cut with a never-post word in its words still starts ticked (only the meeting's title decides never-post (owner, 2026-12-08))
-    never_post.set_entries(["redis"])
+    list_only(["redis"])
     assert publish_run.publish_options(job)["topics"][0]["ok"] is True
 
 

@@ -187,3 +187,105 @@ def test_a_job_short_of_disk_space_deletes_old_finished_jobs_before_giving_up(mo
 
     with pytest.raises(InsufficientDisk):  # nothing left to delete that would be enough
         zoom._ensure_disk(folder, int(4 * gb))
+
+
+# ------------------------------------------------------------------ what waits for a person
+
+
+def _follow(state: str, job_id: str, touched) -> None:
+    with api_main.autopilot_store.editing() as s:
+        s.meetings[job_id] = Meeting(uuid=job_id, state=state, job_id=job_id, updated_at=touched.isoformat())
+
+
+def test_what_waits_for_a_person_is_kept_for_the_chosen_days():
+    """A held meeting, a Short with no free slot and a job stopped at the AI's picks
+    outlive the 30 hours of any other finished job, for held_keep_days."""
+    from datetime import UTC, datetime, timedelta
+
+    from core.models import YoutubeUpload
+    from ledger import prefs
+    from publish import settings as publishing
+
+    prefs.set_retention_hours(30)
+    now = datetime.now(UTC)
+    held, short, plain = _finished_job("held1"), _finished_job("short1"), _finished_job("plain1")
+    picks = _job("picks2", JobStatus.DECIDED)
+    short.youtube_shorts = {1: YoutubeUpload(status="skipped", error="no free release slot")}
+    for job in (held, short, plain, picks):
+        _aged(job, 13 * 24, now)
+    _follow("needs_attention", "held1", now - timedelta(days=13))
+    jobs_dir = get_settings().jobs_dir
+    assert api_main.sweep_old_jobs(now) == 1 and not (jobs_dir / "plain1").exists()
+    assert TestClient(api_main.app).post("/storage/clear-jobs").json()["deleted"] == 0
+    for kept in ("held1", "short1", "picks2"):
+        assert (jobs_dir / kept / "job.json").exists(), kept
+    assert api_main.sweep_old_jobs(now + timedelta(days=2)) == 3  # past the 14 days
+    # the days are a setting; 0 = like any other finished job
+    _finished_job("held2")
+    _aged(api_main.job_store.get("held2"), 31, now)
+    _follow("needs_attention", "held2", now - timedelta(hours=31))
+    assert api_main.sweep_old_jobs(now) == 0
+    publishing.save({"held_keep_days": 0})
+    assert api_main.sweep_old_jobs(now) == 1
+
+
+def test_a_restart_keeps_what_waits_for_a_person_too():
+    import json
+    from datetime import UTC, datetime, timedelta
+
+    from api.jobs import JobStore
+    from api.queue import reconcile_on_startup
+
+    long_ago = datetime.now(UTC) - timedelta(days=3)
+    for name in ("held3", "posting3", "plain3"):
+        _finished_job(name)
+        path = get_settings().jobs_dir / name / "job.json"
+        record = json.loads(path.read_text(encoding="utf-8"))
+        record["updated_at"] = long_ago.isoformat()
+        path.write_text(json.dumps(record), encoding="utf-8")
+    _follow("needs_attention", "held3", long_ago)
+    _follow("posting", "posting3", long_ago)
+    assert reconcile_on_startup(JobStore(), 30, keep=api_main._kept_jobs())["deleted"] == 1
+    assert not (get_settings().jobs_dir / "plain3").exists()
+
+
+def test_a_full_disk_takes_what_waits_for_a_person_last(monkeypatch):
+    """A full disk would stop every meeting, so they do go, but only when nothing else is left."""
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    now, gone = datetime.now(UTC), []
+    monkeypatch.setattr(api_main.shutil, "disk_usage", lambda path: SimpleNamespace(free=1))
+    real = api_main.delete_job_files
+    monkeypatch.setattr(api_main, "delete_job_files", lambda store, job_id: (gone.append(job_id), real(store, job_id)))
+    for name, hours in (("held4", 99), ("plain4", 1), ("posting4", 99)):
+        _aged(_finished_job(name), hours, now)
+    _follow("needs_attention", "held4", now)
+    _follow("posting", "posting4", now)
+    assert api_main.free_space_if_low() == 2 and gone == ["plain4", "held4"]
+
+
+def test_a_folder_that_is_no_job_any_more_is_swept_by_the_same_rule():
+    """The daily cron used to do this; now the app has the one rule."""
+    import os
+    from datetime import UTC, datetime, timedelta
+
+    from ledger import prefs
+
+    now = datetime.now(UTC)
+    jobs_dir = get_settings().jobs_dir
+    for name, days in (("broken-old", 10), ("broken-new", 1), ("broken-kept", 10)):
+        (jobs_dir / name).mkdir(parents=True)
+        (jobs_dir / name / "job.json").write_text("{ cut", encoding="utf-8")
+        stamp = (now - timedelta(days=days)).timestamp()
+        if name == "broken-kept":
+            (jobs_dir / name / ".keep").write_text("")
+        os.utime(jobs_dir / name / "job.json", (stamp, stamp))
+        os.utime(jobs_dir / name, (stamp, stamp))
+    prefs.set_retention_hours(0)  # never
+    api_main.sweep_old_jobs(now)
+    assert (jobs_dir / "broken-old").exists()
+    prefs.set_retention_hours(2)
+    api_main.sweep_old_jobs(now)
+    assert not (jobs_dir / "broken-old").exists()
+    assert (jobs_dir / "broken-new").exists() and (jobs_dir / "broken-kept").exists()

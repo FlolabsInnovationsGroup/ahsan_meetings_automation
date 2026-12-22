@@ -10,9 +10,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 import api.main as api_main
-from autopilot import never_post
 from autopilot.store import Meeting, store
 from publish import series
+from tests.never_post_list import list_only
 
 PAGE = Path(__file__).resolve().parent.parent / "web" / "app.html"
 HELD_ERROR = 'Held for a person: "Gadget Review" is a new team. Post this series from now on, or Skip.'
@@ -71,7 +71,7 @@ def test_get_series_shape(client):
 def test_a_team_on_the_never_post_list_says_so(client):
     key = _team("Widget Council", tier="never")
     assert _row(client.get("/series").json(), key)["never_post"] is False
-    never_post.set_entries(["widget council"])
+    list_only(["widget council"])
     assert _row(client.get("/series").json(), key)["never_post"] is True
 
 
@@ -94,7 +94,7 @@ def test_bad_values_are_refused_in_plain_words(client, change):
 
 def test_a_team_on_the_never_post_list_can_not_be_set_to_post(client):
     key = _team("Widget Council")
-    never_post.set_entries(["widget council"])
+    list_only(["widget council"])
     res = client.post("/series", json={"rows": [{"key": key, "tier": "public"}]})
     assert res.status_code == 400 and "never-post list" in res.json()["detail"]
     assert series.lookup_key(key).tier is None
@@ -140,7 +140,7 @@ def test_allow_and_never_of_an_unknown_team_are_404(client):
 
 def test_allow_of_a_never_post_team_is_refused(client):
     key = _held("m1", "Widget Council")
-    never_post.set_entries(["widget council"])
+    list_only(["widget council"])
     res = client.post("/series/allow", json={"key": key})
     assert res.status_code == 400 and "never-post list" in res.json()["detail"]
     assert store.read().meetings["m1"].series_hold is True

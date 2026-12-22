@@ -30,6 +30,7 @@ from ledger import files, prefs, uploads
 from ledger.uploads import get_ledger
 from publish import settings
 from tests.fake_channel import Crash, FakeChannel
+from tests.never_post_list import FROM_THE_PAGE, list_only, page_body
 from tests.test_autopilot import PM, T0, World, _meeting, _signed
 from tests.test_publish import _finished_job
 
@@ -459,7 +460,7 @@ def _cut(world, uuid, topic, meeting_id=OPS):
 @pytest.mark.parametrize("point", ["before_link", "after_link", "mid_upload", "after_last_byte"])
 def test_an_upload_cut_off_by_a_crash_is_never_finished_once_it_is_listed(world, point):
     """Uploading under the old version when the server restarted for the deploy."""
-    never_post.set_entries([])
+    list_only([])
     _cut(world, "m1", "Operations team meeting")
     world.channel.crash_at = point
     with pytest.raises(Crash):
@@ -473,7 +474,7 @@ def test_an_upload_cut_off_by_a_crash_is_never_finished_once_it_is_listed(world,
 
 
 def test_an_upload_running_when_it_is_listed_ends_that_round_and_no_more_follow(world):
-    never_post.set_entries([])
+    list_only([])
     _cut(world, "m1", "Operations team meeting")
     held = []
     world.engine._background = held.append
@@ -492,7 +493,7 @@ def test_an_upload_running_when_it_is_listed_ends_that_round_and_no_more_follow(
 
 
 def test_a_person_settling_a_cut_off_upload_does_not_restart_a_listed_meeting(world):
-    never_post.set_entries([])
+    list_only([])
     job = _cut(world, "m1", "Operations team meeting")
     never_post.set_entries(list(never_post.DEFAULT_ENTRIES))
     with world.engine.store.editing() as state:
@@ -504,7 +505,7 @@ def test_a_person_settling_a_cut_off_upload_does_not_restart_a_listed_meeting(wo
 
 
 def test_a_failed_job_of_a_listed_meeting_is_not_tried_again(world):
-    never_post.set_entries([])
+    list_only([])
     meeting = _meeting("m1", T0 - timedelta(hours=2), topic="Operations team meeting")
     world.zoom.meetings["m1"] = meeting
     world.step()
@@ -575,7 +576,8 @@ def test_a_change_on_the_page_applies_and_taking_one_off_the_list_lets_it_be_pos
 
 
 def test_emptying_the_list_on_the_page_is_a_choice_that_survives_a_restart(server):
-    assert server.client.post("/autopilot/never-post", json={"entries": []}).json()["never_post"] == []
+    """Every entry of the owner's groups typed out, on the page itself."""
+    assert server.client.post("/autopilot/never-post", json=page_body([]), headers=FROM_THE_PAGE).json()["never_post"] == []
     server.restart()
     assert server.client.get("/autopilot").json()["never_post"] == []
 
@@ -586,7 +588,8 @@ def test_the_list_needs_the_api_key_like_every_other_setting(server, monkeypatch
     assert server.client.post("/autopilot/never-post", json={"entries": []}).status_code == 401
     assert server.client.get("/autopilot").status_code == 401
     assert never_post.entries() == list(never_post.DEFAULT_ENTRIES)
-    saved = server.client.post("/autopilot/never-post", json={"entries": ["board"]}, headers={"X-API-Key": "api-key"})
+    saved = server.client.post("/autopilot/never-post", json=page_body(["board"]),
+                               headers={"X-API-Key": "api-key", **FROM_THE_PAGE})
     assert saved.status_code == 200 and never_post.entries() == ["board"]
 
 
@@ -605,8 +608,8 @@ def test_bad_input_from_the_page_changes_nothing(server, body, status):
 
 
 def test_what_a_browser_on_windows_sends_is_cleaned(server):
-    saved = server.client.post("/autopilot/never-post", json={
-        "entries": ["  Board   meeting\r", "\tboard meeting", "<img src=x onerror=alert(1)>", "c++ guild"]})
+    saved = server.client.post("/autopilot/never-post", headers=FROM_THE_PAGE, json=page_body(
+        ["  Board   meeting\r", "\tboard meeting", "<img src=x onerror=alert(1)>", "c++ guild"]))
     assert saved.json()["never_post"] == ["Board meeting", "<img src=x onerror=alert(1)>", "c++ guild"]
     assert never_post.match("The Board-Meeting") is not None
 
@@ -615,13 +618,13 @@ def test_what_a_browser_on_windows_sends_is_cleaned(server):
 
 
 def test_the_list_survives_a_restart(server):
-    never_post.set_entries(["board"])
+    list_only(["board"])
     server.restart()
     assert never_post.entries() == ["board"] and server.client.get("/autopilot").json()["never_post"] == ["board"]
 
 
 def test_a_damaged_settings_file_falls_back_to_the_backup_then_the_built_in_list(server):
-    never_post.set_entries(["board"])
+    list_only(["board"])
     main = files.state_dir() / prefs.FILE
     main.write_text('{"never_post": ["boa', encoding="utf-8")  # a half-written file
     assert never_post.entries() == ["board"]
@@ -649,9 +652,9 @@ def test_people_saving_at_the_same_moment_lose_nothing(server):
         except Exception as exc:  # noqa: BLE001
             errors.append(exc)
 
-    workers = [threading.Thread(target=saves, args=(never_post.set_entries, ["board"])),
+    workers = [threading.Thread(target=saves, args=(list_only, ["board"])),
                threading.Thread(target=saves, args=(prefs.set_retention_hours, 12.0)),
-               threading.Thread(target=saves, args=(never_post.set_entries, ["board"])),
+               threading.Thread(target=saves, args=(list_only, ["board"])),
                threading.Thread(target=reads)]
     for worker in workers:
         worker.start()
@@ -663,6 +666,7 @@ def test_people_saving_at_the_same_moment_lose_nothing(server):
     assert set(seen) <= {tuple(never_post.DEFAULT_ENTRIES), ("board",)}
     saved = json.loads((files.state_dir() / prefs.FILE).read_text(encoding="utf-8"))
     saved.pop(never_post.DEFAULTS_V2_FLAG, None)  # the one-time note that the 2026-11-14 words were dealt with
+    assert saved.pop("never_post_taken_off") == list(never_post.CORE_ENTRIES)
     assert saved == {"job_retention_hours": 12.0, "never_post": ["board"]}
 
 
@@ -683,7 +687,7 @@ def test_two_saves_at_the_very_same_moment_keep_both(server, monkeypatch):
     for round_number in range(3):
         files.write_json(files.state_dir() / prefs.FILE, {})
         start = threading.Barrier(2)
-        workers = [threading.Thread(target=save, args=(start, never_post.set_entries, [f"board{round_number}"])),
+        workers = [threading.Thread(target=save, args=(start, list_only, [f"board{round_number}"])),
                    threading.Thread(target=save, args=(start, prefs.set_retention_hours, 12.0))]
         for worker in workers:
             worker.start()
@@ -691,11 +695,12 @@ def test_two_saves_at_the_very_same_moment_keep_both(server, monkeypatch):
             worker.join()
         saved = json.loads((files.state_dir() / prefs.FILE).read_text(encoding="utf-8"))
         saved.pop(never_post.DEFAULTS_V2_FLAG, None)  # the one-time note that the 2026-11-14 words were dealt with
+        assert saved.pop("never_post_taken_off") == list(never_post.CORE_ENTRIES)
         assert saved == {"never_post": [f"board{round_number}"], "job_retention_hours": 12.0}
 
 
 def test_a_long_list_and_a_long_queue_stay_quick(server):
-    never_post.set_entries([f"word{i}" for i in range(490)] + ["operations"])
+    list_only([f"word{i}" for i in range(490)] + ["operations"])
     _deploy_over(server, [_row(f"m{i}", f"Team {i} meeting" if i % 2 else f"Operations {i}", "waiting_recording")
                           for i in range(300)])
     started = time.perf_counter()

@@ -5,10 +5,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 import api.main as api_main
-from autopilot import never_post
 from ledger import uploads
 from ledger.uploads import get_ledger
 from publish import channel_check
+from tests.never_post_list import list_only
 
 
 class _Call:
@@ -65,7 +65,7 @@ def _ours(video_id, title="Our own video"):
 
 
 def test_the_scan_pages_through_the_channel_and_finds_each_kind():
-    never_post.set_entries(["operations"])
+    list_only(["operations"])
     _ours("A" * 11)
     _ours("B" * 11)
     service = FakeService([
@@ -87,7 +87,7 @@ def test_the_scan_pages_through_the_channel_and_finds_each_kind():
 
 
 def test_a_short_is_flagged_by_the_meeting_it_came_from_not_only_its_title():
-    never_post.set_entries(["operations"])
+    list_only(["operations"])
     item = uploads.Item("zoom:u1|short|j1|0", "zoom:u1", "short", "j1", "Operations team meeting", None, 0)
     get_ledger().begin(item, title="Why we moved the robot test to Friday", privacy="public", by="test")
     get_ledger().published(item.key, "H" * 11, by="test")
@@ -143,7 +143,7 @@ def test_other_errors_say_what_could_not_be_read(client, monkeypatch):
 
 
 def test_an_unlisted_video_from_a_never_post_meeting_is_a_leak():
-    never_post.set_entries(["operations"])
+    list_only(["operations"])
     service = FakeService([
         _video("X" * 11, "Operations team meeting", "unlisted"),
         _video("Y" * 11, "Space Team", "unlisted"),
@@ -153,7 +153,7 @@ def test_an_unlisted_video_from_a_never_post_meeting_is_a_leak():
 
 
 def test_a_zoom_id_entry_flags_a_renamed_meeting_through_its_job(monkeypatch):
-    never_post.set_entries(["84116996599"])
+    list_only(["84116996599"])
     item = uploads.Item("zoom:u1|full", "zoom:u1", "full", "j1", "Weekly sync")
     get_ledger().begin(item, title="Why we moved to Postgres | FloLabs", privacy="public", by="test")
     get_ledger().published(item.key, "H" * 11, by="test")

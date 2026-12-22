@@ -64,6 +64,13 @@ class JobQueue:
         with self._cv:
             return [job_id for job_id, _, _ in self._pending]
 
+    def glance(self) -> tuple[str | None, int]:
+        """(running job, how many are in the system) without waiting for the
+        lock: good enough to show, never to decide on (a job may be between
+        waiting and running)."""
+        running = self._running
+        return running, len(self._pending) + (1 if running else 0)
+
     def depth(self) -> int:
         with self._cv:
             return len(self._pending) + (1 if self._running else 0)
@@ -300,13 +307,15 @@ def _owned_download(store: JobStore, job_id: str) -> Path | None:
 
 # ----------------------------------------------------------------- startup
 
-def reconcile_on_startup(store: JobStore, retention_hours: float | None = None) -> dict[str, int]:
+def reconcile_on_startup(store: JobStore, retention_hours: float | None = None,
+                         keep: Callable[[JobRecord], bool] | None = None) -> dict[str, int]:
     """Anything a previous process left non-terminal can never finish: mark it
     failed/interrupted (retryable) and drop its temp files. A finished job
     whose YouTube upload was cut off keeps its result; only the upload is
     marked failed, so it can be published again. Then apply the retention
     policy: `retention_hours` (the side panel's choice), else
-    JOB_RETENTION_HOURS; 0 = keep everything."""
+    JOB_RETENTION_HOURS; 0 = keep everything. `keep(job)` says which jobs the
+    policy must leave (what the autopilot still needs, what waits for a person)."""
     settings = get_settings()
     hours = settings.job_retention_hours if retention_hours is None else retention_hours
     interrupted = swept = 0
@@ -336,7 +345,7 @@ def reconcile_on_startup(store: JobStore, retention_hours: float | None = None) 
             shutil.rmtree(settings.jobs_dir / job_id / "publish_tmp", ignore_errors=True)
             interrupted += 1
             continue
-        if hours > 0 and not is_protected(job_id):
+        if hours > 0 and not is_protected(job_id) and not (keep is not None and keep(job)):
             stamp = job.updated_at or job.created_at
             if stamp is not None:
                 if stamp.tzinfo is None:

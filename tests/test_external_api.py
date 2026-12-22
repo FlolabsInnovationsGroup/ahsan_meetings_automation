@@ -17,6 +17,7 @@ from core.models import ArtifactInfo, JobRecord, JobStatus, YoutubeUpload
 from ledger import files
 from ledger.uploads import get_ledger
 from publish import series
+from tests.never_post_list import list_only
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -213,13 +214,12 @@ def test_private_and_never_post_hidden_unless_include_private(client):
 
 
 def test_never_post_list_hides_a_public_teams_meeting(client):
-    from autopilot import never_post
 
     team = _team("Gadget Review")
     secret = _job("Gadget Review")
     other = _job("Gadget Review")
     job_store.get(other.job_id).zoom_meeting["meeting_id"] = "99999999999"
-    never_post.set_entries(["81234567890"])
+    list_only(["81234567890"])
     key, _, _ = _key(teams=[team])
     ids = {m["id"] for m in client.get("/api/v1/meetings", headers=_auth(key)).json()["meetings"]}
     assert secret.job_id not in ids

@@ -496,7 +496,7 @@
   .side-row .state.failed { color: var(--red); }
   .side-row .state.done { color: var(--green); }
   .side-row.current { border-left: 3px solid var(--blue); padding-left: 9px; }
-  .side-checks .side-row { border-left: 3px solid var(--red); padding-left: 9px; background: var(--red-wash); }
+  .ap-problem, .side-checks .side-row { border-left: 3px solid var(--red); padding-left: 9px; background: var(--red-wash); }
   .retention { margin-top: 12px; font-size: 12.5px; }
   .retention label { display: block; color: var(--ink); margin-bottom: 5px; }
   .retention-row { display: flex; align-items: center; gap: 8px; }
@@ -787,7 +787,7 @@
           <label for="neverPostInput">The autopilot won't process or post a meeting matching any line:</label>
           <textarea id="neverPostInput" rows="9" spellcheck="false" aria-describedby="neverPostNote"></textarea>
           <button type="button" class="small-btn" id="neverPostSave">Save</button>
-          <p class="side-empty" id="neverPostNote">One per line: a word or phrase from the meeting's title, or a Zoom meeting ID. Whole words only, so "hr" doesn't match "three". Capitals and punctuation don't matter.</p>
+          <p class="side-empty" id="neverPostNote">One per line: a word or phrase from the meeting's title, or a Zoom meeting ID. Whole words only, so "hr" doesn't match "three". Capitals and punctuation don't matter. The entries for Operations, Project Management, Legal, HR and 1-to-1 meetings are fixed: to take one off you are asked to type it. A video already posted from a meeting on this list is made private within minutes.</p>
         </div>
       </details>
       <details class="side-section" id="seriesSection">
@@ -2748,19 +2748,42 @@ function renderNeverPost(entries) {
   if (!neverPostDirty && document.activeElement !== neverPostInput) neverPostInput.value = list.join("\n");
 }
 
+// Entries of the owner's own groups (Operations, Project Management, Legal, HR, 1-to-1) only come
+// off the list when a person types each one: the words typed, or null when it was called off.
+function typeCoreEntries(entries) {
+  const typed = [];
+  for (const entry of entries) {
+    const said = window.prompt(`"${entry}" keeps private meetings off the channel (Operations, Project Management, `
+      + `Legal, HR and 1-to-1 meetings are never posted). To take it off the list, type it here: ${entry}`);
+    if (said === null) return null;
+    if (said.trim().toLowerCase() !== entry.toLowerCase()) {
+      showError(`That was not "${entry}". Nothing was changed.`);
+      return null;
+    }
+    typed.push(said.trim());
+  }
+  return typed;
+}
+
 async function saveNeverPost() {
   const entries = neverPostInput.value.split("\n").map((line) => line.trim()).filter(Boolean);
-  if (!entries.length && !window.confirm("Empty the list? The autopilot would then post every meeting, "
-    + "including Operations, Project Management, Legal, HR and 1-to-1 meetings.")) return;
   clearError();
   let res, body;
-  try {
+  const send = async (typed) => {
     res = await fetch("/autopilot/never-post", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ entries }),
+      body: JSON.stringify({ entries, typed }),
     });
     body = await res.json().catch(() => ({}));
+  };
+  try {
+    await send([]);
+    if (res.status === 409 && body.error_code === "core_entries") {
+      const typed = typeCoreEntries(body.entries || []);
+      if (typed === null) return;
+      await send(typed);
+    }
   } catch (e) {
     showError("Can't reach the server: " + e.message);
     return;
@@ -2884,6 +2907,10 @@ const PUB_GROUPS = [
     ["hold_under_minutes", "number", "Hold for a person when the video is shorter than (minutes)", "0 = never hold."],
     ["notes_hold_hours", "number", "Hours to wait for notes before the autopilot edits a meeting", "So you can add notes for the AI first. 0 = no wait; Start now skips it."],
   ]],
+  ["How long things are kept", [
+    ["held_keep_days", "number", "Keep the videos of a meeting that waits for you (days)", "0-90. Its videos, and Shorts kept back for you, stay on the server this long whatever \"Delete finished jobs after\" says. 0 = no longer than any other finished job. Only a full disk removes them sooner, after everything else."],
+    ["autopilot_history_days", "number", "Days a finished meeting stays on the autopilot's list", "14-365. After that a posted or skipped meeting moves to a history file on the server."],
+  ]],
   ["Words", [
     ["title_style", "select", "Title style", "How each video is named.",
       [["topic_first", "Topic first, then the team (recommended)"], ["meeting_date", "Meeting name and date"]]],
@@ -2988,6 +3015,7 @@ const PUB_GROUPS = [
     ["buddy_excerpt_chars", "number", "Words sent with a reel (characters)", "100-1500. The most of what is said in the reel that goes along with it."],
     ["buddy_list_limit", "number", "Reels in a list", "1-100. How many reels a list answers with when the buddy names no number."],
     ["buddy_register_minutes", "number", "Retry joining the hub every (minutes)", "1-120. While the hub is unreachable the Editor keeps working and tries again this often."],
+    ["buddy_rejoin_minutes", "number", "Join the hub again every (minutes)", "5-1440. While it is joined the Editor says hello again this often, in case the hub lost its list."],
     ["buddy_events_seconds", "number", "Send hub events every (seconds)", "1-300. How often the news that a reel went up is sent to the hub."],
     ["buddy_accept_notes", "check", "Let other buddies leave notes for the AI", "When on, the Growth buddy can add a note that steers the edits (shown under Instructions for the AI, with its name). Off: such notes are refused."],
     ["buddy_notes_max", "number", "Most notes from other buddies kept", "1-100. When there are more, the oldest go first."],
@@ -3222,6 +3250,13 @@ function renderAutopilot(ap) {
   }
   if (ap.last_check_error) apStatus.appendChild(sideEl("div", "bad", `Zoom: ${ap.last_check_error}`));
   if (ap.schedule_error) apStatus.appendChild(sideEl("div", "muted", `Zoom schedule: ${ap.schedule_error}`));
+  (ap.problems || []).forEach((p) => {
+    const row = sideEl("div", "side-row ap-problem");
+    row.appendChild(sideEl("div", "what", p.text));
+    if (p.url) sideLink(row, p.url, "Open the video");
+    apStatus.appendChild(row);
+  });
+
   const buttons = sideEl("div", "ap-buttons");
   if (!ap.enabled) {
     const on = sideEl("button", "small-btn ap-on", "Turn on");

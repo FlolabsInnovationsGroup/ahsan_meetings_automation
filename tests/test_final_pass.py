@@ -121,14 +121,6 @@ def test_the_apps_own_team_line_and_the_owners_links_are_not_looked_at():
     assert publish_run.listed_words("Moving to Redis", "Notes about the private beta") is None  # only the meeting's title decides never-post (owner, 2026-12-08)
 
 
-def test_a_listed_word_in_the_suggested_words_no_longer_holds_a_meeting(monkeypatch):
-    # only the meeting's title decides never-post (owner, 2026-12-08)
-    job = _finished_job()
-    assert publish_run.suggested_words_listed(job) is None
-    monkeypatch.setattr(describe, "short_title", lambda info, job: "Keeping demo keys private")
-    assert publish_run.suggested_words_listed(job) is None
-
-
 def test_the_last_check_before_an_upload_also_looks_at_the_zoom_topic_and_id(monkeypatch):
     _connect_fake_channel()
     FakeChannel().install(monkeypatch)

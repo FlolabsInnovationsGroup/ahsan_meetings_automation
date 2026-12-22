@@ -242,27 +242,6 @@ def listed_words(title: str, description: str) -> str | None:
     return never_post.match_words(f"{title} . {text}")
 
 
-def suggested_words_listed(job: JobRecord) -> str | None:
-    """Why the words the autopilot would post for this job (the full video's and
-    every Short's suggested title and description) hold a never-post word, or
-    None. The meeting passed the list, but a title the AI wrote can still say
-    "investor" or "private"; the channel check would then report the app's
-    own upload as a leak."""
-    texts = [("full video", describe.full_title(job), describe.full_description(job))]
-    for info in describe.load_shorts(job):
-        texts.append((f"short {info.index}", describe.short_title(info, job),
-                      describe.short_description(info, job, None)))
-    if _topics_apply(job):
-        for cut in describe.load_topics(job):
-            texts.append((f"topic cut {cut.index}", describe.topic_title(cut, job),
-                          describe.topic_description(cut, job, None)))
-    for what, title, text in texts:
-        word = listed_words(title, text)
-        if word is not None:
-            return f'the {what} would say "{word}", which is on the never-post list'
-    return None
-
-
 def _topics_apply(job: JobRecord) -> bool:
     """Whether the job's topic cuts are part of what gets posted: the owner has
     them on and the team is a public one (an archive team gets no cuts; the
@@ -1068,6 +1047,13 @@ def fail_interrupted_uploads(job: JobRecord) -> bool:
     will never finish. The cut itself is fine, so publishing can simply be
     tried again. Returns whether anything changed."""
     return _fail_waiting(job, INTERRUPTED)
+
+
+def release_waiting(job: JobRecord, message: str) -> bool:
+    """Uploads of the job that still say they wait or run, although the round
+    that was to do them broke off: marked failed, so they can be started again.
+    Returns whether there were any."""
+    return _fail_waiting(job, message)
 
 
 def _fail_waiting(job: JobRecord, message: str) -> bool:

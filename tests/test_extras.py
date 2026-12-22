@@ -11,11 +11,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api import main as api_main
-from autopilot import never_post
 from ledger import files
 from ledger.uploads import Item, get_ledger
 from publish import extras, optional, youtube
 from publish import settings as publishing_settings
+from tests.never_post_list import list_only
 
 
 @pytest.fixture(autouse=True)
@@ -92,7 +92,7 @@ def test_a_meeting_added_to_the_never_post_list_after_upload_is_skipped():
     extras.register("thumbnail", lambda *a, **k: extras.Task(kind="thumbnail"),
                     lambda t: ran.append(1) or optional.Outcome(optional.DONE))
     extras.enqueue_for_upload(SimpleNamespace(id="job1"), item, upload, video_kind="full")
-    never_post.set_entries(["space team"])
+    list_only(["space team"])
     extras.run_due()
     assert ran == []
     task = _only()
@@ -102,7 +102,7 @@ def test_a_meeting_added_to_the_never_post_list_after_upload_is_skipped():
 def test_a_zoom_id_on_the_never_post_list_skips_the_task():
     item, upload = _posted()
     _enqueue(item, upload)
-    never_post.set_entries(["111 222 333"])
+    list_only(["111 222 333"])
     extras.run_due()
     assert _only().state == "skipped"
 

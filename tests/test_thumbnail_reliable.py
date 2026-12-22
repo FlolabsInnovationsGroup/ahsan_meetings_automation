@@ -11,12 +11,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from autopilot import never_post
 from ledger import files
 from ledger.uploads import Item, get_ledger
 from publish import extras, optional, quota, thumbnail, youtube
 from publish import settings as publishing_settings
 from publish import youtube_extra as ye
+from tests.never_post_list import list_only
 from tests.test_thumbnail import FakeHttpError
 
 
@@ -183,7 +183,7 @@ def test_the_neutral_card_is_the_team_the_series_name_and_the_brand(tmp_path):
 
 def test_a_never_post_word_in_a_series_name_no_longer_hides_it_on_the_neutral_card(tmp_path):
     # only the meeting's title decides never-post (owner, 2026-12-08)
-    never_post.set_entries(["secret"])
+    list_only(["secret"])
     data = thumbnail._neutral_card("Secret", "3A5BA0", tmp_path / "n.jpg", thumbnail.SIZE_FULL)
     assert data["label"] != thumbnail.BRAND
 
@@ -325,7 +325,7 @@ def test_the_old_no_picture_skip_is_rebuilt_as_the_neutral_card(custom):
 
 def test_the_sweep_never_touches_a_never_post_meeting(custom):
     _item, upload = _posted(1, meeting="Operations Weekly")
-    never_post.set_entries(["operations weekly"])
+    list_only(["operations weekly"])
     thumbnail.sweep_missing()
     assert _thumb_tasks(upload.video_id) == []
 

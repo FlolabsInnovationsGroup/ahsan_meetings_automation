@@ -7,10 +7,10 @@ from datetime import timedelta
 import pytest
 
 import api.main as api_main
-from autopilot import never_post
 from core.models import JobRecord, JobStatus
 from publish import run as publish_run
 from publish import series, settings
+from tests.never_post_list import list_only
 from tests.test_autopilot import T0, World, _meeting
 
 TOPIC = "Gadget Review"
@@ -95,7 +95,7 @@ def test_the_never_tier_stops_a_meeting_zoom_already_knows(world):
 
 def test_never_post_beats_a_public_team(world):
     series.set_row(KEY, tier="public")
-    never_post.set_entries([KEY])
+    list_only([KEY])
     m = _arrive(world)
     assert m.state == "skipped" and m.error.startswith("Never posted: ")
     assert "never-post list" in m.error.splitlines()[0]  # the never-post list answered, not the Teams list
@@ -237,7 +237,7 @@ def test_build_plan_refuses_a_never_tier_team():
 
 def test_build_plan_answers_the_never_post_list_first():
     series.set_row(KEY, tier="never")
-    never_post.set_entries([KEY])
+    list_only([KEY])
     with pytest.raises(publish_run.PublishRefused) as refused:
         publish_run.build_plan(_job(TOPIC), title="T")
     assert refused.value.status_code == 403 and "never-post list" in refused.value.args[0]

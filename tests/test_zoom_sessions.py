@@ -8,12 +8,12 @@ from datetime import timedelta
 import httpx
 import pytest
 
-from autopilot import never_post
 from core.config import get_settings
 from core.models import Segment
 from decide.content import check_content
 from ingest import zoom
 from pipeline import _Sessions
+from tests.never_post_list import list_only
 from tests.test_autopilot import T0, World, _meeting
 from tests.test_zoom import MP4, _download_client, _file
 from tests.test_zoom import _meeting as _zoom_meeting
@@ -114,7 +114,7 @@ def test_a_session_of_another_day_is_not_the_same_meeting(world):
 
 
 def test_the_never_post_list_still_wins(world):
-    never_post.set_entries(["Multi-modal perception"])
+    list_only(["Multi-modal perception"])
     _real_case(world)
     world.step()
     assert world.submitted == []

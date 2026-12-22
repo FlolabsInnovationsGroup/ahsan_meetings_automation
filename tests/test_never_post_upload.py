@@ -11,6 +11,7 @@ from ledger.uploads import get_ledger
 from publish import once
 from publish import run as publish_run
 from tests.fake_channel import FakeChannel
+from tests.never_post_list import list_only
 from tests.test_publish import _connect_fake_channel, _finished_job, _reread
 
 
@@ -70,7 +71,7 @@ def test_the_list_changing_after_the_plan_stops_every_upload(monkeypatch):
     job = _retitle(_finished_job(), "Robotics weekly sync")
     plan = publish_run.build_plan(job, title="Full", shorts=[(1, None, None), (2, None, None)])
     publish_run.prepare(job, plan)
-    never_post.set_entries(["robotics"])  # someone adds it while the job waits
+    list_only(["robotics"])  # someone adds it while the job waits
     stopped = publish_run.publish_job(job, api_main.job_store.update, plan)
     assert channel.videos == {} and channel.calls == []
     assert stopped and "never-post list" in stopped

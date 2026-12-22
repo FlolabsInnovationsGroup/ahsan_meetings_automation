@@ -26,6 +26,7 @@ from core.models import (
     Word,
 )
 from core.timeline import rate_str
+from tests.never_post_list import list_only
 
 HAVE_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
 needs_ffmpeg = pytest.mark.skipif(not HAVE_FFMPEG, reason="ffmpeg not installed")
@@ -119,9 +120,8 @@ def test_a_public_team_gets_a_cut_with_the_full_videos_look(tmp_path, monkeypatc
 
 
 def test_the_card_never_shows_a_never_post_word_or_a_name(tmp_path, monkeypatch):
-    from autopilot import never_post
 
-    never_post.set_entries(["acquisition"])
+    list_only(["acquisition"])
     deliver, job, inp, out, calls, _ = _fixture(tmp_path, monkeypatch)
     cut = _cut()
     cut.title = "Acquisition talks change the sensors drift plan"

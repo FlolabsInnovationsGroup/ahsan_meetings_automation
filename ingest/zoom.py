@@ -583,19 +583,23 @@ def merge_sessions(lead: dict, extra: list[dict]) -> dict:
 
 
 def summarize(meeting: dict, now: datetime | None = None) -> dict:
-    """One row of the recordings picker."""
-    choice = choose_files(meeting)
+    """One row of the recordings picker. A meeting whose files make no sense is
+    listed as still being made: it must not hide the others of its account."""
+    try:
+        choice = choose_files(meeting)
+        files = {"parts": len(choice.parts), "has_transcript": choice.has_transcript,
+                 "recording_ready": choice.recording_ready, "status": readiness(meeting, choice, now)}
+    except Exception as exc:  # noqa: BLE001 - whatever is odd about it
+        logger.warning("Zoom's files of meeting %s can't be understood: %s", meeting.get("uuid"), exc)
+        files = {"parts": 0, "has_transcript": False, "recording_ready": False, "status": "recording_not_ready"}
     return {
         "uuid": meeting.get("uuid"),
         "meeting_id": meeting.get("id"),
-        "topic": (meeting.get("topic") or "").strip(),
+        "topic": str(meeting.get("topic") or "").strip(),
         "start_time": meeting.get("start_time"),
         "duration_min": meeting.get("duration"),
         "total_size": meeting.get("total_size"),
-        "parts": len(choice.parts),
-        "has_transcript": choice.has_transcript,
-        "recording_ready": choice.recording_ready,
-        "status": readiness(meeting, choice, now),
+        **files,
     }
 
 

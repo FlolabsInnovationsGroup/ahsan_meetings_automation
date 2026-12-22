@@ -17,6 +17,7 @@ from publish import run as publish_run
 from publish import settings as pub_settings
 from publish import youtube as yt
 from tests.fake_channel import FakeChannel
+from tests.never_post_list import list_only
 from tests.test_publish import _connect_fake_channel, _finished_job, _reread
 
 SHORTS = [(1, None, None), (2, None, None)]
@@ -235,7 +236,7 @@ def test_the_never_post_list_still_stops_every_upload_in_the_new_order(channel):
     job = _finished_job()
     plan = publish_run.build_plan(job, title="Full video", privacy="public", shorts=SHORTS)
     publish_run.prepare(job, plan)
-    never_post.set_entries(["weekly"])  # someone adds it while the job waits
+    list_only(["weekly"])  # someone adds it while the job waits
     stopped = publish_run.publish_job(job, api_main.job_store.update, plan)
     after = _reread(job.job_id)
     assert channel.videos == {} and channel.calls == []
@@ -250,7 +251,7 @@ def test_the_list_is_looked_at_again_between_the_full_video_and_its_shorts(monke
 
     def then_listed(*args, **kwargs):
         done = real(*args, **kwargs)
-        never_post.set_entries(["weekly"])
+        list_only(["weekly"])
         return done
 
     monkeypatch.setattr(yt, "upload_video", then_listed)
@@ -388,22 +389,24 @@ def test_a_list_saved_earlier_gets_the_new_words_once():
     got = never_post.entries()
     # the owner's own entries stay first and untouched; only the missing words are added
     assert got[:2] == ["Board meeting", "partner"]
-    assert got[2:] == [w for w in never_post.NEW_DEFAULTS_V2 if w != "partner"]
+    new = [w for w in never_post.NEW_DEFAULTS_V2 if w != "partner"]
+    assert got[2:] == new + list(never_post.CORE_ENTRIES)  # and the owner's groups are always in force
     saved = _saved()
-    assert saved[never_post.DEFAULTS_V2_FLAG] is True and saved["other"] == 1 and saved["never_post"] == got
+    assert saved[never_post.DEFAULTS_V2_FLAG] is True and saved["other"] == 1
+    assert saved["never_post"] == ["Board meeting", "partner", *new]
 
 
 def test_the_new_words_are_not_added_a_second_time_over_a_choice_to_remove_them():
     files.write_json(files.state_dir() / prefs.FILE, {"never_post": ["board"]})
     never_post.entries()
-    never_post.set_entries(["board", "investor"])  # the owner takes the rest out
+    list_only(["board", "investor"])  # the owner takes the rest out
     never_post._defaults_checked.clear()  # as after a restart
     assert never_post.entries() == ["board", "investor"]
     assert never_post.entries() == ["board", "investor"]
 
 
 def test_a_list_saved_from_the_page_is_never_topped_up_later():
-    never_post.set_entries(["board"])  # first thing that happens: the owner saves
+    list_only(["board"])  # first thing that happens: the owner saves
     never_post._defaults_checked.clear()
     assert never_post.entries() == ["board"]
     assert _saved()[never_post.DEFAULTS_V2_FLAG] is True

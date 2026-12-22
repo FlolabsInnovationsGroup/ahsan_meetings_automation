@@ -9,6 +9,7 @@ from core.config import get_settings
 from core.models import JobRecord, JobStatus
 from publish import describe
 from publish import settings as pub_settings
+from tests.never_post_list import list_only
 
 CHAPTERS = [(0, "Highlights"), (120, "Session store on Redis"), (300, "Camera calibration"),
             (500, "Open questions"), (700, "Next steps")]
@@ -328,7 +329,7 @@ def test_best_moment_range_falls_back_to_the_reel_and_none():
 def test_a_never_post_word_in_a_registry_label_is_still_caught():
     from autopilot import never_post
 
-    never_post.set_entries(["projectx"])
+    list_only(["projectx"])
     _team("multi modal perception", label="Projectx Lab")
     job = _job(rows=[_row(1)])
     assert never_post.match(describe.full_title(job)) is not None

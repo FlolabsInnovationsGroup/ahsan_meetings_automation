@@ -5,10 +5,10 @@ from datetime import timedelta
 import pytest
 
 import api.main as api_main
-from autopilot import never_post
 from ledger import uploads
 from ledger.uploads import get_ledger
 from publish import describe, settings
+from tests.never_post_list import list_only
 from tests.test_autopilot import T0, World, _meeting
 
 
@@ -133,7 +133,7 @@ def test_the_same_meeting_recorded_twice_is_held_with_the_default_title_style(wo
 def test_the_never_post_list_still_wins_after_a_retry(world):
     _cut(world, minutes=297)
     world.step(minutes=1)
-    never_post.set_entries(["weekly sync"])
+    list_only(["weekly sync"])
     with pytest.raises(ValueError, match="never-post|can't be posted"):
         world.engine.retry("m1")
     # even with the flag set (state written by an older retry), the list is looked at first

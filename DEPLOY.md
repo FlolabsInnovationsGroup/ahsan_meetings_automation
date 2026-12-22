@@ -90,9 +90,10 @@ exit            # log out and back in so docker works without sudo
 ```
 
 `setup-ec2.sh` installs Docker, adds swap if RAM < 8 GB, creates `data/`
-owned by the container user, schedules a daily cleanup of anything older
-than 3 days that was never published (`sudo RETENTION_DAYS=7 bash
-deploy/setup-ec2.sh` to change it), and turns on automatic security updates.
+owned by the container user, schedules a daily cleanup of loose uploads older
+than 3 days (`sudo RETENTION_DAYS=7 bash deploy/setup-ec2.sh` to change it), and
+turns on automatic security updates. Finished jobs are deleted by the app alone,
+after the hours chosen on the page ("Delete finished jobs after").
 
 ## 6. Configure secrets
 
@@ -236,10 +237,17 @@ Every new recording of the accounts ticked **Autopilot** under the Zoom tab
    WhisperX (needs `HF_TOKEN`; such a job may run `ASR_JOB_MAX_WALL_S`, 13 h).
 2. It processes one meeting at a time, and never while another job runs.
 3. It posts the shorts, then the full video (listing the shorts), as
-   `AUTOPILOT_PRIVACY` (public), with the suggested titles and descriptions,
-   then removes the files from the server.
+   `AUTOPILOT_PRIVACY` (public), with the suggested titles and descriptions.
 4. A failed meeting is tried again after about 30 min, 2 h and 6 h, then
-   shows "needs attention" in the side panel with a Retry button.
+   shows "needs attention" in the side panel with a Retry button. A retry
+   carries the same job on: the download, the transcript and the AI's picks are
+   not paid for twice. A job a restart cut off starts again at once and uses up
+   no attempt (the first three times).
+5. When YouTube can't be reached, or its quota or sign-in is the trouble,
+   posting is tried again every hour for a day before a person is asked.
+
+One bad meeting never holds up the others: whatever goes wrong with it is
+written on it, and the next one gets its turn.
 
 It finds new recordings three ways: Zoom's webhook (at once), Zoom's meeting
 schedule (15 minutes after a scheduled meeting ends) and a look every
@@ -254,9 +262,29 @@ with Operations (Ops), Project Management (PM), Legal, HR and 1-to-1 meetings
 (the words, and the Zoom IDs of the repeating ones). The autopilot skips any
 meeting whose title has one of those as whole words, or whose Zoom ID is
 listed, and says why. "PM" also catches a title like "Demo at 5 PM". It holds
-while the autopilot is paused too. To post one, take it off the list and press
-"Post it after all". The list covers the autopilot only: a person can still
-press Process and publish a job by hand.
+while the autopilot is paused too. The entries of those five groups are fixed:
+the page asks a person to type each one that is to come off, and no other
+program can take them off. To post a meeting after all, take its entry off the
+list and press "Post it after all".
+
+**What must not be on the channel comes down again.** Every five minutes the app
+looks at the videos it posted in the last 30 days. One whose meeting is now on
+the never-post list, or whose team is set to Never, is made private and loses
+its time to go public, whatever the publishing settings say (it needs the
+"change videos" permission of the YouTube connection). When that can't be done,
+the side panel says so at the top, with the reason, until it is done.
+
+What is kept on the server, and how long (side panel):
+
+| Setting | Default | What it does |
+|---|---|---|
+| Delete finished jobs after | `JOB_RETENTION_HOURS` | The one rule for finished jobs; 0 = never. `deploy/cleanup.sh` deletes no jobs |
+| Keep the videos of a meeting that waits for you (`held_keep_days`) | 14 days | Meetings that need attention and Shorts kept back for a person stay this long. Only a full disk removes them sooner, after everything else |
+| Days a finished meeting stays on the autopilot's list (`autopilot_history_days`) | 60 days | Then it moves to `data/state/autopilot.history.jsonl` |
+| Join the hub again every (`buddy_rejoin_minutes`) | 60 minutes | In case the hub lost its list |
+
+A row of `data/state/autopilot.json` that can't be read is set aside in
+`autopilot.damaged.json`; the switch and every other meeting carry on.
 
 **Nothing is posted twice.** Every upload is written down before it starts
 (`data/state/uploads.jsonl`), with YouTube's upload link before the first
@@ -318,7 +346,10 @@ Every push to `main` updates the server once the tests pass: the `deploy` job
 in `.github/workflows/tests.yml` SSHes in and runs `deploy/auto-update.sh`,
 which waits (up to 45 min) for running jobs and YouTube uploads to finish,
 pulls, rebuilds and waits for the app to be healthy. Log:
-`~/ahsan_meetings_automation/auto-update.log`. The GitHub key is locked to
+`~/ahsan_meetings_automation/auto-update.log`. When the app does not become
+healthy, only the reason is printed (that log is public on GitHub); the app's
+own lines are on the server in `auto-update.app.log`. The tests also run on
+`development`; only `main` is deployed. The GitHub key is locked to
 that script (`restrict,command=...`), so it can't open a shell.
 
 One-time setup on the server:
