@@ -3,15 +3,13 @@ __pycache__/
 .venv/
 venv/
 .env
+# everything a local run keeps: recordings, jobs, kept Shorts, what is on YouTube,
+# the YouTube sign-in, the buddy keys. Only the two empty folders are tracked.
+storage/*
+!storage/videos/
+!storage/jobs/
 storage/videos/*
 storage/jobs/*
-# what is on YouTube and the autopilot's state (local runs / the server)
-storage/state/
-storage/state-backup/
-# a YouTube connection made on a local run (a real refresh token) and local
-# transcripts: never committed
-storage/youtube_token.json
-storage/transcripts/
 data/
 deploy/caddy.env
 # the Caddyfile Caddy was last started with (deploy/auto-update.sh)

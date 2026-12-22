@@ -287,7 +287,27 @@ What is kept on the server, and how long (side panel):
 | Delete finished jobs after | `JOB_RETENTION_HOURS` | The one rule for finished jobs; 0 = never. `deploy/cleanup.sh` deletes no jobs |
 | Keep the videos of a meeting that waits for you (`held_keep_days`) | 14 days | Meetings that need attention and Shorts kept back for a person stay this long. Only a full disk removes them sooner, after everything else |
 | Days a finished meeting stays on the autopilot's list (`autopilot_history_days`) | 60 days | Then it moves to `data/state/autopilot.history.jsonl` |
+| Keep every Short for other apps (`reel_keep_days`) | 30 days (1-120) | Each Short, its captions and its version without the YouTube card stay in `data/reels/` this long after the edit, also when the job's own files are deleted |
+| Most space for kept Shorts (`reel_shelf_gb`) | 8 GB (1-40) | Above it the oldest ones another app already fetched go first. An almost full disk takes Shorts off, too |
 | Join the hub again every (`buddy_rejoin_minutes`) | 60 minutes | In case the hub lost its list |
+
+**What is remembered for good.** Every finished meeting, its Shorts and its videos
+with their links are written to `data/state/archive.sqlite`, which no clean-up
+touches (a copy is made every day in `data/state-backup/`). At the first start it
+is filled from the jobs that are still there, the upload list and the views
+database. "All meetings so far" in the side panel searches every meeting that was
+posted or skipped, with the reason.
+
+What other apps in the buddy hub get (Publishing panel, "Buddy hub"):
+
+| Setting | Default | What it does |
+|---|---|---|
+| Share the names of the people who spoke (`buddy_share_speaker_names`) | off | Off: only how many people spoke is shared, and no name stays in the archive. On: the names go along |
+| Share the Shorts of Archive teams (`buddy_share_archive_reels`) | off | Off: Shorts of a team set to Archive (unlisted on YouTube) are not given to an app that posts in public |
+
+Whether a Short may be used is checked again at every question and every
+download. A Short counts as published only when YouTube itself says the video is
+public, not when it is uploaded.
 
 A row of `data/state/autopilot.json` that can't be read is set aside in
 `autopilot.damaged.json`; the switch and every other meeting carry on.

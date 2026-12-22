@@ -54,7 +54,7 @@ class Hub:
               sub="buddy:social") -> str:
         now = int(time.time())
         claims = {"iss": "flobrain-hub", "aud": aud, "iat": now, "exp": now + exp_in, "jti": str(uuid.uuid4()),
-                  "sub": sub, "scopes": [f"tool:{tool}"] if scopes is None else scopes}
+                  "sub": sub, "tool": tool, "scopes": [f"tool:{tool}"] if scopes is None else scopes}
         return jwt.encode(claims, key or self.pem, algorithm="ES256", headers={"kid": "hub-1"})
 
     def auth(self, **kw) -> dict:
@@ -192,6 +192,14 @@ def test_a_tool_needs_its_scope_and_unknown_tools_are_not_found(client, hub):
     assert r.status_code == 403 and r.json()["error_code"] == "ACCESS_DENIED"
     r = client.post(f"{PREFIX}/tools/nope", json={"input": {}}, headers=hub.auth(tool="nope"))
     assert r.status_code == 404 and r.json()["error_code"] == "NOT_FOUND"
+
+
+def test_a_token_opens_only_the_tool_it_was_made_for(client, hub):
+    both = ["tool:list_reels", "tool:get_reel"]
+    r = client.post(f"{PREFIX}/tools/get_reel", json={"input": {"reel_id": "pub-1:short_01"}},
+                    headers=hub.auth(tool="list_reels", scopes=both))
+    assert r.status_code == 403 and r.json()["error_code"] == "ACCESS_DENIED"
+    assert _call(client, hub, "list_reels", scopes=both).status_code == 200
 
 
 def test_events_are_accepted_and_ignored(client, hub):

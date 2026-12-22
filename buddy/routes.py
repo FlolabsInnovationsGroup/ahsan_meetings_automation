@@ -241,6 +241,8 @@ def call_tool(name: str, body: ToolRequest, request: Request, claims: Claims) ->
     tool = TOOLS.get(name)
     if tool is None:
         raise BuddyError("NOT_FOUND", f"There is no tool called {name}.")
+    if claims.get("tool") != name:
+        raise BuddyError("ACCESS_DENIED", "This call token is for another tool.")
     if f"tool:{name}" not in (claims.get("scopes") or []):
         raise BuddyError("ACCESS_DENIED", "This caller is not allowed to do that.")
     if name in CHANGES:

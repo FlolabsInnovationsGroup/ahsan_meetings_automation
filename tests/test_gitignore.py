@@ -16,6 +16,13 @@ MUST_BE_IGNORED = [
     "any-key.pem",
     "deploy/caddy.env",
     "data/youtube_token.json",
+    # a local run keeps its files under storage/
+    "storage/youtube_token.json",
+    "storage/reels/job-1/short_01.mp4",
+    "storage/state/archive.sqlite",
+    "storage/buddy/service_key.pem",
+    "storage/buddy/file_link.key",
+    "storage/buddy/outbox/event.json",
     "auto-update.log",
     "auto-update.app.log",
 ]
