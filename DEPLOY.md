@@ -268,16 +268,22 @@ program can take them off. To post a meeting after all, take its entry off the
 list and press "Post it after all".
 
 **What must not be on the channel comes down again.** Every five minutes the app
-looks at the videos it posted in the last 30 days. One whose meeting is now on
-the never-post list, or whose team is set to Never, is made private and loses
-its time to go public, whatever the publishing settings say (it needs the
-"change videos" permission of the YouTube connection). When that can't be done,
-the side panel says so at the top, with the reason, until it is done.
+looks at the videos it posted. One whose meeting is now on the never-post list,
+or whose team is set to Never, is made private and loses its time to go public,
+whatever the publishing settings say (it needs the "change videos" permission of
+the YouTube connection). It does this for videos posted in the last 30 days
+(`pull_back_days`, Publishing panel; 0 = no limit); an older one is left as it
+is and listed at the top of the side panel for a person to make private in
+YouTube Studio. When a change can't be done, or YouTube does not show a new video
+yet, the panel says so, with the reason, until it is done. The panel also lists
+what the app made private; such a video stays private when the meeting is
+allowed again.
 
 What is kept on the server, and how long (side panel):
 
 | Setting | Default | What it does |
 |---|---|---|
+| Take down videos posted in the last (days) (`pull_back_days`) | 30 days | How far back a video of a private meeting is made private by itself; older ones are listed for you. 0 = no limit |
 | Delete finished jobs after | `JOB_RETENTION_HOURS` | The one rule for finished jobs; 0 = never. `deploy/cleanup.sh` deletes no jobs |
 | Keep the videos of a meeting that waits for you (`held_keep_days`) | 14 days | Meetings that need attention and Shorts kept back for a person stay this long. Only a full disk removes them sooner, after everything else |
 | Days a finished meeting stays on the autopilot's list (`autopilot_history_days`) | 60 days | Then it moves to `data/state/autopilot.history.jsonl` |

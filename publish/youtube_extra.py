@@ -78,14 +78,15 @@ def set_publish_at(video_id: str, publish_at: str) -> bool:
     return True
 
 
-def make_private(video_id: str) -> bool:
+def make_private(video_id: str) -> bool | None:
     """Set a video to private and drop any time it was to go public. Returns
-    False when the video is not found or already private and unscheduled.
+    False when it is already private and unscheduled, None when YouTube shows
+    no such video (which it also does for a moment after an upload).
     Costs 1 + 50 quota units. Needs the youtube.force-ssl permission."""
     service = _service()
     items = service.videos().list(part="status", id=video_id).execute().get("items", [])
     if not items:
-        return False
+        return None
     status = items[0].get("status") or {}
     if status.get("privacyStatus") == "private" and not status.get("publishAt"):
         return False

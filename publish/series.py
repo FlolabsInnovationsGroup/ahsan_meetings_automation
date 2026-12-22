@@ -13,6 +13,9 @@ has a tier:
 Saved in storage_dir/state/series.json. Pure logic plus file reads and writes,
 no network. A file that can't be read is never overwritten: lookups answer
 "unknown" and the problem is logged.
+
+The names of the teams set to never are also kept in a small file of their own
+(series_never.json), so that losing the team list never forgets them.
 """
 
 from __future__ import annotations
@@ -32,6 +35,7 @@ from publish import describe
 logger = get_logger(__name__)
 
 FILE = "series.json"
+NEVER_FILE = "series_never.json"  # {"teams": {name or alias: the team's label}}
 TIERS = ("public", "archive", "never")
 PLAYLIST_KINDS = ("full", "cuts", "shorts")
 MAX_LABEL = 60
@@ -137,7 +141,29 @@ def _load() -> tuple[bool, dict[str, Row]] | object:
         return _DAMAGED
 
 
+def _never_teams() -> dict[str, str]:
+    data = files.read_json(files.state_dir() / NEVER_FILE, {})
+    teams = data.get("teams") if isinstance(data, dict) else None
+    return dict(teams) if isinstance(teams, dict) else {}
+
+
+def _keep_never(rows: dict[str, Row]) -> None:
+    """Note which teams are set to never; only a choice of public or archive
+    takes one off again (not decided, as after a loss, changes nothing)."""
+    teams = _never_teams()
+    before = dict(teams)
+    for row in rows.values():
+        for name in (row.key, *row.aliases):
+            if row.tier == "never":
+                teams[name] = row.label
+            elif row.tier:
+                teams.pop(name, None)
+    if teams != before:
+        files.write_json(files.state_dir() / NEVER_FILE, {"teams": teams})
+
+
 def _save(seeded: bool, rows: dict[str, Row]) -> None:
+    _keep_never(rows)  # first: a crash in between leaves the safer record
     files.write_json(_path(), {"seeded_v1": seeded, "rows": [asdict(r) for r in rows.values()]})
 
 
@@ -187,6 +213,28 @@ def lookup_key(key: str) -> Row | None:
 
 def lookup(topic: str | None) -> Row | None:
     return lookup_key(series_key(topic))
+
+
+def remember_never() -> None:
+    """Note the never teams of a list that was saved before they were noted.
+    Only reads what is there: it never builds the list."""
+    with _lock:
+        state = _state()
+        if state:
+            _keep_never(state)
+
+
+def was_never(topic: str | None) -> bool:
+    """The team of this meeting was set to never and not to anything else since,
+    even when the team list was lost meanwhile."""
+    key = series_key(topic)
+    if not key:
+        return False
+    teams = _never_teams()
+    if key in teams:
+        return True
+    row = lookup_key(key)
+    return row is not None and row.key in teams
 
 
 def tier_of(topic: str | None, meeting_id: object = None) -> str:
@@ -415,11 +463,12 @@ def merge(alias_key: str, into_key: str) -> Row:
 def seed_once() -> None:
     """On first use, or when the file is lost: a team is what its videos on the
     channel say it is. A team with public ones is public, one whose newest is
-    unlisted is an archive team, and every other team that was seen is listed as
-    not decided yet, so a person decides before anything of it goes up. One the
-    never-post list catches is never. Runs once (flag seeded_v1); a team the
-    owner deletes is not added back. Only reads its sources; one that can't be
-    read is skipped and logged."""
+    unlisted is an archive team, and every other team that was seen, and every
+    team that was set to never, is listed as not decided yet, so a person
+    decides before anything of it goes up. One the never-post list catches is
+    never. Runs once (flag seeded_v1); a team the owner deletes is not added
+    back. Only reads its sources; one that can't be read is skipped and
+    logged."""
     loaded = _load()  # a cheap look without the lock; the sources are read lock-free
     if loaded is _DAMAGED or loaded[0]:
         return
@@ -508,4 +557,9 @@ def _gather_sources() -> dict[str, dict]:
                 note(topic)
     except Exception as exc:  # noqa: BLE001
         logger.warning("series seeding: the job list can't be read: %s", exc)
+    # a team that was set to never is not decided by what is on the channel
+    for key, label in _never_teams().items():
+        item = found.setdefault(key, {"label": str(label) or key, "never": False, "seen": 0,
+                                      "last": "", "examples": [], "miss": False, "posted": None})
+        item["posted"] = None
     return found

@@ -95,6 +95,12 @@ class Publishing:
     # autopilot's list for its history file.
     autopilot_history_days: int = 60
 
+    # --- private meetings (publish/pullback.py) ---------------------------
+    # A video of a meeting that must not be public is made private when it went
+    # up this many days ago or less; an older one is shown to the owner to make
+    # private. 0 = no limit: every video, however old.
+    pull_back_days: int = 30
+
     # --- the words (publish/describe.py) ----------------------------------
     # "topic_first": the best moment's title, then the team ("Moving the
     # session store to Redis | FloLabs IoT"); "meeting_date": the meeting's
@@ -258,6 +264,7 @@ _RANGES: dict[str, tuple[float, float]] = {
     "notes_hold_hours": (0, 48),
     "held_keep_days": (0, 90),
     "autopilot_history_days": (14, 365),
+    "pull_back_days": (0, 3650),
     "shorts_hook_seconds": (0, 5),
     "shorts_caption_px": (56, 110),
     "shorts_caption_max_chars": (16, 40),

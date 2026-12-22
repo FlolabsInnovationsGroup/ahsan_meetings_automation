@@ -2,6 +2,7 @@
 whatever the other settings say, and what could not be done stays an open problem."""
 
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -173,8 +174,8 @@ def test_a_quota_stop_ends_the_pass_and_keeps_every_video_as_a_problem(channel, 
 def test_a_video_that_is_gone_is_no_problem(channel, monkeypatch):
     list_only(["gadget"])
     _post("m1")
-    monkeypatch.setattr(optional, "call", lambda *a, **k: optional.Outcome(optional.SKIPPED, reason=optional.GONE))
-    assert pullback.run(NOW) == {"made_private": 0, "open": 0}
+    monkeypatch.setattr(optional, "call", _gone)
+    assert pullback.run(NOW + timedelta(hours=25)) == {"made_private": 0, "open": 0}  # a day after it went up
 
 
 def test_taken_off_the_list_it_is_no_problem_and_back_on_it_is_taken_back_again(channel):
@@ -248,3 +249,156 @@ def test_a_damaged_record_starts_afresh(channel):
     _post("m1")
     files.write_json(files.state_dir() / pullback.FILE, {"open": ["odd"], "done": 3})
     assert pullback.run(NOW)["made_private"] == 1
+
+
+# ------------------------------------------------------------------ a lost team list
+
+
+def _lose_the_team_list():
+    for folder in (files.state_dir(), files.backup_dir()):
+        (folder / series.FILE).unlink(missing_ok=True)
+    _again()
+
+
+def test_a_never_team_stays_undecided_however_long_ago_its_videos_were_taken_back(channel):
+    _post("m1", "Gadget Lab Meeting")
+    series.set_row("gadget lab", tier="never")
+    assert pullback.run(NOW)["made_private"] == 1
+    assert pullback.run(NOW + timedelta(days=35)) == {"made_private": 0, "open": 0}
+    assert pullback.taken_back() == {"vid-m1"}
+    _lose_the_team_list()
+    assert series.tier_of("Gadget Lab Meeting") == "unknown"
+
+
+def test_a_never_team_whose_videos_were_already_old_is_not_public_after_a_loss(channel):
+    _post("m1", "Gadget Lab Meeting")
+    series.set_row("gadget lab", tier="never")
+    pullback.run(NOW + timedelta(days=35))  # too old to be changed by the app
+    assert channel == []
+    files.write_json(files.state_dir() / pullback.FILE, {})  # even with nothing on record about the video
+    _lose_the_team_list()
+    assert series.tier_of("Gadget Lab Meeting") == "unknown"
+    assert series.lookup("Gadget Lab Meeting").label  # on the page, waiting for a decision
+
+
+def test_a_video_of_a_never_team_is_still_taken_back_when_the_list_is_lost_first(channel, monkeypatch):
+    real = yt.granted_scopes
+    _post("m1", "Gadget Lab Meeting")
+    series.set_row("gadget lab", tier="never")
+    monkeypatch.setattr(yt, "granted_scopes", set)
+    assert pullback.run(NOW)["open"] == 1
+    _lose_the_team_list()
+    monkeypatch.setattr(yt, "granted_scopes", real)
+    assert pullback.run(NOW + timedelta(minutes=5)) == {"made_private": 1, "open": 0}
+    series.set_row("gadget lab", tier="public")  # the owner's new decision ends it
+    assert pullback.run(NOW + timedelta(minutes=10)) == {"made_private": 0, "open": 0}
+    _lose_the_team_list()
+    assert series.tier_of("Gadget Lab Meeting") == "public"
+
+
+def test_a_team_list_from_before_the_record_is_remembered_by_the_pass(channel):
+    series.set_row("gadget lab", tier="never")
+    (files.state_dir() / series.NEVER_FILE).unlink()
+    (files.backup_dir() / series.NEVER_FILE).unlink(missing_ok=True)
+    pullback.run(NOW)
+    _lose_the_team_list()
+    assert series.tier_of("Gadget Lab Meeting") == "unknown" and series.lookup("Gadget Lab Meeting") is not None
+
+
+# ------------------------------------------------------------------ a video YouTube does not show yet
+
+
+@pytest.fixture
+def youtube_videos(monkeypatch):
+    """A connected channel behind the real make_private: id -> status, as videos.list gives it."""
+    from publish import youtube_extra
+
+    monkeypatch.setattr(yt, "granted_scopes", lambda: {yt.BASE_SCOPES[0], yt.FEATURE_SCOPES["edit"]})
+    videos = {}
+
+    class Videos:
+        def list(self, part, id):
+            found = [{"status": videos[id]}] if id in videos else []
+            return SimpleNamespace(execute=lambda: {"items": found})
+
+        def update(self, part, body):
+            return SimpleNamespace(execute=lambda: videos[body["id"]].update(body["status"]))
+
+    monkeypatch.setattr(youtube_extra, "_service", lambda: SimpleNamespace(videos=Videos))
+    return videos
+
+
+def _gone(*args, **kwargs):
+    return optional.Outcome(optional.SKIPPED, reason=optional.GONE)
+
+
+@pytest.mark.parametrize("answer", ["nothing", "not found"])
+def test_a_video_youtube_does_not_show_yet_is_looked_at_again(youtube_videos, monkeypatch, answer):
+    list_only(["gadget"])
+    _post("m1")
+    real = optional.call
+    if answer == "not found":
+        monkeypatch.setattr(optional, "call", _gone)
+    assert pullback.run(NOW) == {"made_private": 0, "open": 1}
+    [problem] = pullback.open_problems()
+    assert "does not show this video" in problem["reason"]
+    monkeypatch.setattr(optional, "call", real)
+    youtube_videos["vid-m1"] = {"privacyStatus": "public"}
+    assert pullback.run(NOW + timedelta(minutes=10)) == {"made_private": 1, "open": 0}
+    assert youtube_videos["vid-m1"]["privacyStatus"] == "private"
+
+
+def test_a_video_not_shown_a_day_after_it_went_up_is_gone(youtube_videos):
+    list_only(["gadget"])
+    _post("m1")
+    assert pullback.run(NOW)["open"] == 1
+    assert pullback.run(NOW + timedelta(hours=25)) == {"made_private": 0, "open": 0}
+    assert pullback.taken_back() == {"vid-m1"}
+
+
+def test_a_channel_scan_that_does_not_list_a_new_video_yet_settles_nothing(youtube_videos):
+    list_only(["gadget"])
+    _post("m1")
+    pullback.run(NOW)
+    pullback.seen_on_channel(set(), set())
+    assert [p["video_id"] for p in pullback.open_problems()] == ["vid-m1"]
+
+
+# ------------------------------------------------------------------ how far back
+
+
+def test_an_older_video_is_shown_to_the_owner_and_taken_down_once_the_limit_allows(channel):
+    list_only(["gadget"])
+    _post("m1")
+    later = NOW + timedelta(days=31)
+    assert pullback.run(later) == {"made_private": 0, "open": 1} and channel == []
+    [problem] = TestClient(api_main.app).get("/autopilot").json()["problems"]
+    assert "30 days" in problem["text"] and "YouTube Studio" in problem["text"] and problem["url"]
+    written = (files.state_dir() / pullback.FILE).stat().st_mtime_ns
+    pullback.run(later + timedelta(minutes=5))
+    assert (files.state_dir() / pullback.FILE).stat().st_mtime_ns == written and channel == []
+    pub_settings.save({"pull_back_days": 60})
+    assert pullback.run(later + timedelta(minutes=10)) == {"made_private": 1, "open": 0}
+    assert channel == ["vid-m1"]
+
+
+def test_with_no_limit_a_video_of_any_age_is_taken_down(channel):
+    pub_settings.save({"pull_back_days": 0})
+    list_only(["gadget"])
+    _post("m1")
+    assert pullback.run(NOW + timedelta(days=900))["made_private"] == 1
+    assert TestClient(api_main.app).get("/autopilot").json()["pull_back_days"] == 0
+
+
+# ------------------------------------------------------------------ what the page shows
+
+
+def test_the_videos_the_app_made_private_stay_listed_for_the_owner(channel):
+    _post("m1", "Gadget Lab Meeting")
+    series.set_row("gadget lab", tier="never")
+    pullback.run(NOW)
+    series.set_row("gadget lab", tier="public")  # the video stays private
+    pullback.run(NOW + timedelta(minutes=5))
+    [video] = TestClient(api_main.app).get("/autopilot").json()["taken_down"]
+    assert video["title"] == "Moving the store to Redis" and video["url"] == "https://youtu.be/vid-m1"
+    assert "never" in video["why"] and video["at"]

@@ -153,6 +153,32 @@ def test_a_crash_after_the_uploads_were_marked_lets_them_go_again(world, monkeyp
     assert world.meeting("m1").state == "posted" and len(world.channel.videos) == 4
 
 
+def test_a_crash_in_the_checks_leaves_an_upload_a_person_started_alone(world, monkeypatch):
+    job = _done(world)
+    job.youtube_status, job.youtube_progress = "uploading", 40  # Publish, by hand
+
+    def broken(*args, **kwargs):
+        raise ZeroDivisionError("division by zero")
+
+    monkeypatch.setattr(world.engine, "_hold_for_person", broken)
+    world.step(minutes=1)
+    m = world.meeting("m1")
+    assert m.state == "posting" and m.post_attempts == 1 and "division by zero" in m.error
+    assert job.youtube_status == "uploading" and job.youtube_busy and job.youtube_error is None
+
+
+def test_a_crash_after_the_uploads_ran_leaves_a_later_upload_alone(world, monkeypatch):
+    job = _done(world)
+
+    def person_publishes_then_break(uuid, job, stopped):
+        job.youtube_status = "uploading"  # a person pressed Publish again meanwhile
+        raise RuntimeError("the list could not be saved")
+
+    monkeypatch.setattr(world.engine, "_finish", person_publishes_then_break)
+    world.step(minutes=1)
+    assert job.youtube_status == "uploading" and job.youtube_busy
+
+
 @pytest.mark.parametrize("down", [
     lambda: type("ServerNotFoundError", (type("HttpLib2Error", (Exception,), {}),), {})("Unable to find the server"),
     lambda: ConnectionResetError("connection reset"),

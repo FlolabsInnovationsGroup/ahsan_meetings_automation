@@ -504,7 +504,7 @@ class Engine:
             if uuid in self._posting:
                 return
             self._posting.add(uuid)
-        handed_over = False
+        handed_over = marked = False
         job = None
         try:
             job = self.hooks.get_job(job_id) if job_id else None
@@ -531,6 +531,7 @@ class Engine:
                 if plan is None:
                     self._finish(uuid, job, None)
                     return
+                marked = True  # from here on the waiting uploads are this round's
                 publish_run.prepare(job, plan)
                 self.hooks.update_job(job)
             handed_over = True
@@ -538,22 +539,26 @@ class Engine:
         except Exception as exc:  # one meeting must never stop the autopilot
             logger.exception("autopilot: posting meeting %s could not start", uuid)
             if not handed_over:
-                self._post_crashed(uuid, job, exc)
+                self._post_crashed(uuid, job, exc, release=marked)
         finally:
             if not handed_over:
                 with self._posting_lock:
                     self._posting.discard(uuid)
                     self._claims.pop(uuid, None)
 
-    def _post_crashed(self, uuid: str, job: JobRecord | None, exc: Exception) -> None:
+    def _post_crashed(self, uuid: str, job: JobRecord | None, exc: Exception, *, release: bool) -> None:
         """A posting round that broke off before or after the uploads counts as a
         round like any other: the page says why, and after the last one a person
-        looks. Uploads it left marked as waiting are let go, so a later round or
-        the Publish button can start them. Never raises."""
+        looks. `release`: this round had marked uploads as waiting and they are
+        let go, so a later round or the Publish button can start them; without it
+        a waiting or running upload is a person's and is left alone. Never
+        raises."""
         reason = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
         try:
-            if job is not None and publish_run.release_waiting(job, f"Not uploaded: {reason[:300]}"):
-                self.hooks.update_job(job)
+            if release and job is not None:
+                with publish_run.PUBLISH_LOCK:
+                    if publish_run.release_waiting(job, f"Not uploaded: {reason[:300]}"):
+                        self.hooks.update_job(job)
         except Exception:
             logger.exception("autopilot: the waiting uploads of meeting %s could not be let go", uuid)
         try:
@@ -682,12 +687,14 @@ class Engine:
         return None
 
     def _post_and_finish(self, uuid: str, job: JobRecord, plan) -> None:
+        ran = False  # the uploads are over: nothing waiting is this round's any more
         try:
             stopped = publish_run.publish_job(job, self.hooks.update_job, plan)
+            ran = True
             self._finish(uuid, job, stopped)
         except Exception as exc:
             logger.exception("autopilot: posting meeting %s failed", uuid)
-            self._post_crashed(uuid, job, exc)
+            self._post_crashed(uuid, job, exc, release=not ran)
         finally:
             with self._posting_lock:
                 self._posting.discard(uuid)

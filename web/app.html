@@ -787,7 +787,8 @@
           <label for="neverPostInput">The autopilot won't process or post a meeting matching any line:</label>
           <textarea id="neverPostInput" rows="9" spellcheck="false" aria-describedby="neverPostNote"></textarea>
           <button type="button" class="small-btn" id="neverPostSave">Save</button>
-          <p class="side-empty" id="neverPostNote">One per line: a word or phrase from the meeting's title, or a Zoom meeting ID. Whole words only, so "hr" doesn't match "three". Capitals and punctuation don't matter. The entries for Operations, Project Management, Legal, HR and 1-to-1 meetings are fixed: to take one off you are asked to type it. A video already posted from a meeting on this list is made private within minutes.</p>
+          <p class="side-empty" id="neverPostNote">One per line: a word or phrase from the meeting's title, or a Zoom meeting ID. Whole words only, so "hr" doesn't match "three". Capitals and punctuation don't matter. The entries for Operations, Project Management, Legal, HR and 1-to-1 meetings are fixed: to take one off you are asked to type it.</p>
+          <p class="side-empty" id="neverPostTakeDown">A video already posted from a meeting on this list is made private within minutes.</p>
         </div>
       </details>
       <details class="side-section" id="seriesSection">
@@ -2742,7 +2743,18 @@ const neverPostNote = document.getElementById("neverPostNote");
 let neverPostDirty = false; // typed and not saved yet: the refresh leaves it alone
 neverPostInput.addEventListener("input", () => { neverPostDirty = true; });
 
-function renderNeverPost(entries) {
+// How far back the app makes videos private (the setting pull_back_days; 0 = no limit).
+let pullBackDays = 0;
+function neverTeamWords() {
+  const older = pullBackDays ? ` (ones posted more than ${pullBackDays} days ago are listed for you instead)` : "";
+  return `Its videos on the channel are made private too${older}, and they stay private if you change your mind.`;
+}
+
+function renderNeverPost(entries, days) {
+  pullBackDays = days || 0;
+  document.getElementById("neverPostTakeDown").textContent = "A video already posted from a meeting on this list is made private within minutes"
+    + (pullBackDays ? ` if it was posted in the last ${pullBackDays} days. Older ones are listed at the top of the Autopilot panel for you to make private (change the limit under Publishing).`
+      : ", however long ago it was posted.");
   const list = entries || [];
   document.getElementById("neverPostCount").textContent = `· ${list.length} entr${list.length === 1 ? "y" : "ies"}`;
   if (!neverPostDirty && document.activeElement !== neverPostInput) neverPostInput.value = list.join("\n");
@@ -2981,6 +2993,9 @@ const PUB_GROUPS = [
     ["playlist_full_template", "text", "Full-meetings playlist name", "Must contain {series} once (the team name); no < or >."],
     ["playlist_shorts_template", "text", "Shorts playlist name", "Must contain {series} once (the team name); no < or >."],
     ["playlist_cuts_template", "text", "Topic-cuts playlist name", "Must contain {series} once (the team name); no < or >."],
+  ]],
+  ["Private meetings", [
+    ["pull_back_days", "number", "Take down videos posted in the last (days)", "0-3650, 0 = no limit. A video of a meeting that is now on the never-post list, or of a team set to Never, is made private when it went up within this many days. An older one is listed at the top of the Autopilot panel for you to make private."],
   ]],
   ["Teams", [
     ["series_mode", "select", "Teams that post", "Allow list: a meeting from a team that isn't in the Teams list waits for you. Allow all: every team posts unless it is on the never-post list.",
@@ -3224,9 +3239,10 @@ releaseSection.addEventListener("toggle", () => {
 if (releaseSection.open) loadRelease();
 setInterval(() => { if (releaseSection.open) loadRelease(); }, 60000);
 
+let takenDownOpen = false; // the list of videos made private stays open over a refresh
 function renderAutopilot(ap) {
   apTeamsPromise = null;
-  renderNeverPost(ap.never_post);
+  renderNeverPost(ap.never_post, ap.pull_back_days);
   apStatus.textContent = "";
   const head = sideEl("div");
   const dot = sideEl("span", "ap-dot");
@@ -3256,6 +3272,21 @@ function renderAutopilot(ap) {
     if (p.url) sideLink(row, p.url, "Open the video");
     apStatus.appendChild(row);
   });
+  const down = ap.taken_down || [];
+  if (down.length) {
+    const box = sideEl("details", "ap-taken-down");
+    box.open = takenDownOpen;
+    box.addEventListener("toggle", () => { takenDownOpen = box.open; });
+    box.appendChild(sideEl("summary", "muted", `Videos the app made private (${down.length})`));
+    down.forEach((v) => {
+      const row = sideEl("div", "side-row");
+      row.appendChild(sideEl("div", "what", v.title || v.meeting));
+      row.appendChild(sideEl("div", "when", `${sideTime(v.at)} · ${v.why}`));
+      if (v.url) sideLink(row, v.url, "Open the video");
+      box.appendChild(row);
+    });
+    apStatus.appendChild(box);
+  }
 
   const buttons = sideEl("div", "ap-buttons");
   if (!ap.enabled) {
@@ -3307,7 +3338,7 @@ function renderAutopilot(ap) {
       // a new team: the decision is about the team, not this one meeting
       playlistChoice(acts, m);
       sideButton(acts, "Never post this team", () => {
-        if (window.confirm(`Never post the team "${m.series_label || m.topic || "this team"}"? Its waiting meetings are skipped.`)) {
+        if (window.confirm(`Never post the team "${m.series_label || m.topic || "this team"}"? Its waiting meetings are skipped, and so is every later one. ${neverTeamWords()}`)) {
           sideAction("/series/never", { key: m.series_key });
         }
       });
@@ -4152,7 +4183,7 @@ loadSide();
         act("/series");
       });
       button(acts, "Never post this team", "link-btn", () => {
-        if (window.confirm(`Never post the team "${team.label}"? Its waiting meetings are skipped, and so is every later one.`)) {
+        if (window.confirm(`Never post the team "${team.label}"? Its waiting meetings are skipped, and so is every later one. ${neverTeamWords()}`)) {
           act("/series/never", { key: team.key });
         }
       });
@@ -4245,6 +4276,7 @@ loadSide();
       if (label.value.trim() !== was.label) change.label = label.value.trim();
       if (tier.value !== was.tier && tier.value) change.tier = tier.value;
       if (parseTags(tags.value).join(" ") !== was.tags) change.hashtags = parseTags(tags.value);
+      if (change.tier === "never" && !window.confirm(`Never post the team "${label.value.trim()}"? Its waiting meetings are skipped, and so is every later one. ${neverTeamWords()}`)) return;
       act("/series", { rows: [change] });
     });
     const acts = sideEl("div", "acts");
@@ -4264,7 +4296,8 @@ loadSide();
     listBox.textContent = "";
     note.textContent = data.rows.length ? (data.mode === "allow_list"
       ? "A meeting from a team that isn't here waits for you. Public teams post; archive teams post unlisted; never teams don't post."
-      : "Every team posts unless it is on the never-post list.") : "No teams yet. They appear as meetings are seen.";
+      : "Every team posts unless it is on the never-post list.") + " Setting a team to Never also makes its videos on the channel private, and they stay private if you change your mind."
+      : "No teams yet. They appear as meetings are seen.";
     data.rows.forEach((row) => listBox.appendChild(renderRow(row, data.rows)));
   }
 

@@ -761,9 +761,10 @@ def _open_problems() -> list[dict]:
 
     def taken_back():
         for p in pullback.open_problems():
+            what = "was left as it is" if p.get("too_old") else "could not be made private yet"
             yield {"kind": "must_be_private", "since": p.get("since"), "url": p.get("url"),
-                   "text": f'"{p.get("meeting")}" must not be on the channel ({p.get("why")}), and its video could not be '
-                           f'made private yet: {p.get("reason")}'}
+                   "text": f'"{p.get("meeting")}" must not be on the channel ({p.get("why")}), and its video '
+                           f'{what}: {p.get("reason")}'}
 
     def unreadable():
         count = len(autopilot_store.set_aside())
@@ -802,6 +803,9 @@ def get_autopilot() -> dict:
     done_rows = [m for m in meetings if m.state in ("posted", "skipped")][:20]
     listed = never_post.entries()
     series_labels = _series_labels(open_rows + done_rows)
+    from publish import pullback
+    from publish import settings as publishing
+
     return {
         "enabled": state.enabled,
         "paused": state.paused,
@@ -822,6 +826,9 @@ def get_autopilot() -> dict:
         # entries of it that only a person can take off, by typing them (never_post.CORE_GROUPS)
         "never_post_core": list(never_post.CORE_ENTRIES),
         "problems": _open_problems(),
+        # what the app itself made private (publish/pullback.py), and how far back it goes (0 = no limit)
+        "taken_down": pullback.taken_down(),
+        "pull_back_days": publishing.current().pull_back_days,
         "meetings": [
             {**m.model_dump(), "label": _STATE_LABELS.get(m.state, m.state),
              "job_exists": bool(m.job_id and _safe_get_job(m.job_id)),
