@@ -21,6 +21,7 @@ from datetime import date
 from fractions import Fraction
 from pathlib import Path
 
+from core import said
 from core.config import get_settings
 from core.logging import get_logger
 from core.models import JobRecord, RenderManifest
@@ -62,6 +63,9 @@ class ShortInfo:
     layout: str = ""
     screen_hook_shown: bool = False
     length_type: str = "standard"
+    # why a person has to look at it before it is posted ("" = no need), from the
+    # checks of the render
+    held: str = ""
 
 
 @dataclass(frozen=True)
@@ -86,7 +90,7 @@ class TopicInfo:
     stands_alone: bool = False
     category: str = ""
     thumb_src_s: float | None = None
-    # the words said in the cut (at most 2000 characters), to check that a title is about it
+    # the words said in the cut, all of them, to check that a title is about it
     text: str = ""
     # whole seconds into the full video where the cut's topic first plays (None = unknown)
     at_s: int | None = None
@@ -166,15 +170,23 @@ def load_shorts(job: JobRecord) -> list[ShortInfo]:
                 continue
             start, end = float(row["source_start"]), float(row["source_end"])
             at_s = clip_position(render, start, end, job.final_offset_s) if render is not None else None
-            shorts.append(ShortInfo(int(match[1]), row["file"], str(row.get("title") or ""),
-                                    str(row.get("hook") or ""), start, end, at_s,
-                                    str(row.get("text") or ""),
+            text = str(row.get("text") or "")
+            shorts.append(ShortInfo(int(match[1]), row["file"], _said_title(row, text),
+                                    str(row.get("hook") or ""), start, end, at_s, text,
                                     str(row.get("style") or "classic"), str(row.get("layout") or ""),
                                     bool(row.get("screen_hook_shown")),
-                                    str(row.get("length_type") or "standard")))
+                                    str(row.get("length_type") or "standard"),
+                                    _held_because(row)))
         except (KeyError, TypeError, ValueError):
             logger.warning("job %s: skipping an unreadable shorts row in manifest.json: %r", job.job_id, row)
     return sorted(shorts, key=lambda s: s.index)
+
+
+def _held_because(row: dict) -> str:
+    if row.get("quality_state") != "hold":
+        return ""
+    notes = "; ".join(str(n) for n in row.get("quality_notes") or []) or "a check failed"
+    return f"{notes}, so it is held for a person: look at it, then publish it by hand."
 
 
 def rendered_shorts(job: JobRecord) -> set[int]:
@@ -248,7 +260,7 @@ def load_topics(job: JobRecord) -> list[TopicInfo]:
                 _number(row.get("open_s")) or 0.0, _number(row.get("card_s")) or 0.0,
                 _chapter_pairs(row.get("chapters")), _number(row.get("best_score")) or 0.0,
                 bool(row.get("stands_alone")), str(row.get("category") or ""), thumb,
-                str(row.get("text") or "")[:2000], at_s))
+                str(row.get("text") or ""), at_s))
         except (KeyError, TypeError, ValueError):
             logger.warning("job %s: skipping an unreadable topics row in manifest.json: %r", job.job_id, row)
     return sorted(found, key=lambda t: t.index)
@@ -404,35 +416,16 @@ def _main_words(text: str) -> set[str]:
     return {w for w in re.findall(r"[^\W\d_]{4,}", text.lower()) if w not in _STOP}
 
 
-_NUMBER_WORDS = {
-    w: str(i) for i, w in enumerate((
-        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
-        "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen",
-        "nineteen", "twenty"))
-}
-_NUMBER_WORDS.update({"thirty": "30", "forty": "40", "fifty": "50", "sixty": "60",
-                      "seventy": "70", "eighty": "80", "ninety": "90", "hundred": "100"})
-# a number standing on its own in a title ("800", "3.3V", "12 ms"); the digits
-# inside a name like "ESP32" are not a number the title states
-_TITLE_NUMBER = re.compile(r"(?<![A-Za-z0-9.,])\d+(?:[.,]\d+)*(?!\d|(?:st|nd|rd|th)\b)", re.IGNORECASE)
 _ANY_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
-
-
-def _numbers_said(text: str) -> set[str]:
-    said = {n.replace(",", "") for n in _ANY_NUMBER.findall(text)}
-    said.update(_NUMBER_WORDS[w] for w in re.findall(r"[a-z]+", text.lower()) if w in _NUMBER_WORDS)
-    return said
 
 
 def _grounded(title: str, text: str) -> bool:
     """With the clip's own text at hand, a title counts only when at least half
-    of its main words are said in the clip and every number it states was said
-    too (as digits, or as a word for 0 to 20); without text the re-rank title
-    is trusted."""
+    of its main words are said in the clip and every number and name it states
+    was said too (core/said.py); without text the re-rank title is trusted."""
     if not text.strip():
         return True
-    said = _numbers_said(text)
-    if any(n.replace(",", "") not in said for n in _TITLE_NUMBER.findall(title)):
+    if said.unsaid(title, text):
         return False
     words = _main_words(title)
     if not words:
@@ -440,6 +433,27 @@ def _grounded(title: str, text: str) -> bool:
     spoken = _main_words(text)
     stems = {w[:5] for w in spoken}
     return sum(1 for w in words if w in spoken or w[:5] in stems) * 2 >= len(words)
+
+
+def _said_title(row: dict, text: str) -> str:
+    """A Short's title from its manifest row. One that states a number or a name
+    nobody said in it gives way to the on-screen hook (the clip's own words), and
+    without a usable one to "" (the Short then waits for a person)."""
+    for title in (str(row.get("title") or ""), str(row.get("screen_hook") or "")):
+        if title.strip() and not (text.strip() and said.unsaid(title, text)):
+            return title
+    return ""
+
+
+def _kept_text(job: JobRecord) -> str:
+    """What is said in the full video, "" when no transcript is left."""
+    folder = get_settings().jobs_dir / job.job_id
+    rows = _read_json(folder / "clean_transcript.json")
+    if isinstance(rows, list) and rows:
+        return " ".join(str(r.get("word") or "") for r in rows if isinstance(r, dict))
+    from publish import longdesc
+
+    return longdesc.meeting_text(job, 10_000_000)
 
 
 _GENERIC_SPEAKER = re.compile(r"(?:speaker|spk|guest|unknown|participant)\W*\d*|\d+", re.IGNORECASE)
@@ -477,11 +491,13 @@ def _norm_moment(text: str) -> str:
     return " ".join(one_line(text or "").lower().split())
 
 
-def _chapter_fallback(titles: list[str], names: set[str], room: int, exclude: set[str] | None = None) -> str:
+def _chapter_fallback(titles: list[str], names: set[str], room: int, exclude: set[str] | None = None,
+                      text: str = "") -> str:
     """The first chapter title that can stand as a video title: about a subject
     (not "Intro" or "Team updates"), at least three words, no person's name and
     nothing from the never-post list, and not one of `exclude` (lower-cased
-    titles another video of the meeting already has). "" when there is none."""
+    titles another video of the meeting already has). With `text` (what is said in
+    the video) every number and name in it was said there. "" when there is none."""
     if room < 15:
         return ""
     try:
@@ -494,6 +510,7 @@ def _chapter_fallback(titles: list[str], names: set[str], room: int, exclude: se
         title = one_line(raw or "", room)
         if (len(title.split()) < 3 or _GENERIC_CHAPTER.match(title) or _names_someone(title, names)
                 or _norm_moment(title) in (exclude or ()) or _leaks(title)
+                or (text.strip() and said.unsaid(title, text))
                 or listed is None or never_post_match(title, listed)):
             continue
         return title
@@ -528,8 +545,8 @@ def _best_moment_full(job: JobRecord) -> tuple[str, str, tuple[float, float] | N
     short that passes the grounding check, else the top highlight of the reel
     (both stay in manifest.json after the files are removed), plus its source range.
     ("", "", None) if none."""
-    # a short title that failed the check must not come back through the reel,
-    # whose rows keep no clip text to check against
+    # a short title that failed the check must not come back through the reel, when
+    # its rows keep no clip text to check against (manifests of older versions)
     # A title never names a person: one that does is passed over like one that
     # fails the check (the speakers are known only when the job kept them).
     names = _speaker_names(job)
@@ -545,7 +562,8 @@ def _best_moment_full(job: JobRecord) -> tuple[str, str, tuple[float, float] | N
     if isinstance(rows, list):
         for row in rows:
             title = one_line(row.get("title") or "") if isinstance(row, dict) else ""
-            if title and not rejected and not _names_someone(title, names):
+            text = str(row.get("text") or "") if isinstance(row, dict) else ""
+            if title and (_grounded(title, text) if text else not rejected) and not _names_someone(title, names):
                 try:
                     return title, "", (float(row["source_start"]), float(row["source_end"]))
                 except (KeyError, TypeError, ValueError):
@@ -565,17 +583,20 @@ def _taken_titles(job: JobRecord) -> set[str]:
 def _full_moment(job: JobRecord, room: int = TITLE_LIMIT) -> str:
     """The moment part of the full video's title, never one that a Short or a
     topic cut of this meeting carries: the next highlight of the reel that no
-    Short took, else a chapter title about a real subject. "" when none is left."""
+    Short took, else a chapter title about a real subject. Each is checked
+    against what is said in that highlight, or in the video. "" when none is left."""
     taken = _taken_titles(job)
     names = _speaker_names(job)
+    kept = _kept_text(job)
     data = _read_json(get_settings().jobs_dir / job.job_id / "manifest.json")
     rows = data.get("highlights") if isinstance(data, dict) else None
     if isinstance(rows, list):
         for row in rows:
             title = one_line(row.get("title") or "") if isinstance(row, dict) else ""
-            if title and _norm_moment(title) not in taken and not _names_someone(title, names) and not _leaks(title):
+            if (title and _norm_moment(title) not in taken and not _names_someone(title, names)
+                    and not _leaks(title) and _grounded(title, str(row.get("text") or "") or kept)):
                 return title
-    chapter = _chapter_fallback(_chapter_entries(job), names, room, taken)
+    chapter = _chapter_fallback(_chapter_entries(job), names, room, taken, kept)
     if chapter:
         return chapter
     # every good moment went to a Short or a cut: "Full meeting: <the best one>"
@@ -678,27 +699,7 @@ _NAME_WORD = re.compile(r"[A-Za-z][A-Za-z0-9]*")
 _SENTENCE_BREAK = re.compile(r"[.!?:;|\n]\s*|\s[—–-]\s")
 _EDGE_PUNCT = ".,;:!?()[]{}\"'“”‘’*_"
 _ORDINAL = re.compile(r"\d+(?:st|nd|rd|th)", re.IGNORECASE)
-_NOT_NAMES = {
-    # little words and question words that start sentences
-    "the", "and", "but", "for", "nor", "yet", "our", "your", "his", "her", "its", "their", "she", "they",
-    "why", "how", "what", "when", "where", "who", "whom", "whose", "which", "this", "that", "these", "those",
-    "there", "here", "then", "than", "with", "from", "into", "onto", "over", "under", "about", "after",
-    "before", "while", "because", "since", "also", "just", "only", "still", "next", "last", "first", "second",
-    "third", "new", "old", "open", "some", "any", "all", "most", "more", "much", "many", "one", "two", "three",
-    "let", "lets", "can", "could", "should", "would", "will", "may", "might", "must", "yes", "not", "now",
-    "today", "tomorrow", "yesterday", "tonight", "again", "maybe", "sure", "okay", "please", "thanks",
-    # meeting words
-    "meeting", "meetings", "team", "weekly", "daily", "sync", "call", "standup", "update", "updates", "highlights",
-    "highlight", "summary", "overview", "intro", "introduction", "agenda", "questions", "question", "discussion",
-    "review", "plan", "plans", "status", "demo", "goals", "goal", "notes", "topic", "topics", "recap", "welcome",
-    "steps", "step", "wrap", "outro", "closing", "action", "items", "item", "progress", "decision", "decisions",
-    "short", "shorts", "clip", "video", "part", "session", "sessions", "week", "month", "year",
-    # days and months
-    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january", "february", "march",
-    "april", "june", "july", "august", "september", "october", "november", "december",
-    # the brand is a hashtag of its own
-    "flolabs", "flomad", "flomadlabs",
-}
+_NOT_NAMES = said.NOT_NAMES
 # Plain capitalised words are taken only when they are a known tool, never for the capital alone.
 _KNOWN_TOOLS = {
     "redis", "kafka", "docker", "postgres", "grafana", "nginx", "celery", "pytest", "vite", "kubernetes",
@@ -712,7 +713,7 @@ _KNOWN_TOOLS = {
 _NAME_PARTNERS = {"pi", "code", "compose", "studio", "desktop", "assistant", "pico", "nano", "orin"}
 # Short CamelCase words that are real names; any other ("IoC") is a fragment, taken only said in capitals.
 _SHORT_CAMEL = {"iot", "ios", "ipad", "imac", "tvos", "ipfs"}
-_NOT_ACRONYMS = {"ok", "us", "uk", "it", "vs", "pm", "am", "and", "the", "not", "why", "how", "faq", "tbd", "eta", "fyi"}
+_NOT_ACRONYMS = said.NOT_ACRONYMS
 
 
 def _ground_set(text: str) -> tuple[set[str], str]:
@@ -1053,7 +1054,7 @@ def _topic_moment(info: TopicInfo, job: JobRecord) -> str | None:
             return title
     # a title that tells a viewer nothing ("<meeting> — topic 1") gets no clicks:
     # the cut's own chapter titles (written from what was said) come next
-    return _chapter_fallback([t for _, t in info.chapters], names, room, avoid) or None
+    return _chapter_fallback([t for _, t in info.chapters], names, room, avoid, info.text) or None
 
 
 def topic_held(info: TopicInfo, job: JobRecord) -> str | None:
@@ -1152,9 +1153,10 @@ def short_title(info: ShortInfo, job: JobRecord) -> str:
 
 
 def short_held(info: ShortInfo, job: JobRecord) -> str | None:
-    """Why a Short is not posted by itself: it has no title of its own, only the
-    generic "<meeting> — clip N". None when it has one."""
-    return None if one_line(info.title) else NO_TITLE_HELD
+    """Why a Short is not posted by itself: a check wants a person to look at it,
+    or it has no title of its own, only the generic "<meeting> — clip N". None
+    when nothing is in the way."""
+    return info.held or (None if one_line(info.title) else NO_TITLE_HELD)
 
 
 def short_description(info: ShortInfo, job: JobRecord, full_url: str | None = None,

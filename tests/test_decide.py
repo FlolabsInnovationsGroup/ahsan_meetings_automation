@@ -211,6 +211,30 @@ def test_fails_loudly_when_a_single_segment_never_parses(monkeypatch):
         judge_segments(_segments(1), caller=_caller())
 
 
+def test_one_line_the_model_will_not_answer_is_kept_and_the_meeting_goes_on(monkeypatch):
+    def fake(client, model, system_prompt, contents, schema):
+        return _FakeResponse("" if 3 in _judged_lines(contents) else _answer(contents))
+
+    _fake(monkeypatch, fake)
+    judged = judge_segments(_segments(8), caller=_caller())
+    assert [j.index for j in judged] == list(range(8))
+    assert (judged[3].decision, judged[3].highlight_score, judged[3].reason) == ("keep", 0, gemini_client.UNJUDGED)
+    assert all(j.reason == "" for j in judged if j.index != 3)
+
+
+def test_a_model_that_answers_nothing_fails_the_job_after_a_few_lines(monkeypatch):
+    calls = []
+
+    def fake(client, model, system_prompt, contents, schema):
+        calls.append(contents)
+        return _FakeResponse("")
+
+    _fake(monkeypatch, fake)
+    with pytest.raises(DecisionError):  # keeping a whole meeting nobody judged would publish it uncut
+        judge_segments(_segments(60), caller=_caller())
+    assert len(calls) < 40
+
+
 def test_truncation_splits_instead_of_blind_retry(monkeypatch, caplog):
     sizes = []
 

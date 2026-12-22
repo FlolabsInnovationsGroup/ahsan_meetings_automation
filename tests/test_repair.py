@@ -35,3 +35,19 @@ def test_complete_sentences_and_other_speakers_are_left_alone():
     js = [_j(0, "we are basically done with the", start=0.0, length=2.0),
           _j(1, "team.", "remove", start=6.0)]
     assert repair_fragments(js)[1] == 0  # a long pause: not the same sentence
+
+
+def test_a_long_tail_goes_back_up_to_the_end_of_the_sentence():
+    js = [_j(0, "so what we did was to move the whole session store", start=0.0, length=19.0),
+          _j(1, "over to the new machine because the old one kept running", "remove", start=19.0, length=6.0),
+          _j(2, "out of memory every night.", "remove", start=25.0, length=4.0),
+          _j(3, "Can everyone see my screen?", "remove", start=30.0, length=2.0)]
+    out, n = repair_fragments(js)
+    assert n == 2 and [j.decision for j in out] == ["keep", "keep", "keep", "remove"]
+
+
+def test_a_tail_that_never_ends_stays_out():
+    js = [_j(0, "so what we did was to move the whole session store", start=0.0, length=19.0)]
+    js += [_j(k, "and then this and then that and so on and on", "remove", start=19.0 + 6 * (k - 1), length=6.0)
+           for k in range(1, 6)]
+    assert repair_fragments(js)[1] == 0

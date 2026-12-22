@@ -90,9 +90,14 @@ def test_a_job_without_topics_has_none():
     assert describe.load_topics(_finished_job("pub-9")) == []
 
 
-def test_text_is_capped_at_2000_characters():
-    job = job_with_topics([topic_row(text="word " * 1000)])
-    assert len(describe.load_topics(job)[0].text) == 2000
+def test_a_title_said_at_minute_ten_of_a_cut_passes():
+    minutes = "we look at the wiring and the sensors once more " * 180  # about ten minutes of talk
+    job = job_with_topics([topic_row(title="Moving the session store to Redis",
+                                     text=minutes + "so we are moving the session store to Redis")])
+    (info,) = describe.load_topics(job)
+    assert info.text.endswith("Redis") and len(info.text) > 8000
+    assert describe.topic_held(info, job) is None
+    assert describe.topic_title(info, job).startswith("Moving the session store to Redis | ")
 
 
 # ------------------------------------------------------------------ the title

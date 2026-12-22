@@ -29,7 +29,12 @@ from core.timeline import fade_frames_for
 from decide import build_segments
 from decide.chapters import generate_chapters
 from decide.content import check_content
-from decide.gemini_client import LazyCaller, judge_segments, rerank_moments
+from decide.gemini_client import (
+    UNJUDGED,
+    LazyCaller,
+    judge_segments,
+    rerank_moments,
+)
 from decide.prompts import REMOVAL_LABELS, rerank_prompt
 from decide.repair import repair_fragments
 from deliver import DeliverInputs, deliver
@@ -37,8 +42,9 @@ from edl import build_edl, complement
 from edl.highlights import (
     calibrate_by_rank,
     candidate_moments,
+    ranked_shorts,
     select_highlights,
-    select_shorts,
+    why_no_short,
 )
 from ingest import zoom
 from ingest.store import title_from_filename
@@ -109,6 +115,7 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
     job.bundle_bytes = None
     job.chapters_path = job.output_video_path = None
     job.final_offset_s = job.intro_s = job.outro_s = 0.0
+    job.nothing_kept, job.removed_pct, job.no_short_reason = False, None, ""
 
     try:
         check_disk()
@@ -178,6 +185,9 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
                 persist_path=job_dir / "decisions.json",
                 notes=opts.ai_notes,
             )
+            unjudged = sum(j.reason == UNJUDGED for j in judgments)
+            if unjudged:
+                job.warnings.append(f"the AI gave no answer for {unjudged} line(s) of the transcript; they were kept in")
             judgments, repaired = repair_fragments(judgments)
             if repaired:
                 logger.info("job %s: kept %d sentence fragment(s) that finish kept sentences", job.job_id, repaired)
@@ -215,10 +225,13 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
             if silences is not None:
                 logger.info("job %s: %d silence cut(s), %.1fs, taken out of the cleaned meeting", job.job_id,
                             len(edl.silence_cuts), sum(e - s for s, e in edl.silence_cuts))
-            if edl.used_full_video_fallback:
+            job.nothing_kept, job.removed_pct = edl.used_full_video_fallback, _removed_pct(judgments)
+            if job.nothing_kept:
+                # the video is the whole recording, for a person to look at; there is nothing to show off
                 job.warnings.append("nothing was kept after filtering; the output is the full video")
-            reel, reel_edl, shorts = _select(job, job_dir, judgments, moments, words, media, fade, duration, opts,
-                                             settings, silences)
+                moments = []
+            reel, reel_edl, shorts, spares = _select(job, job_dir, judgments, moments, words, media, fade, duration,
+                                                     opts, settings, silences)
 
         if opts.decide_only:
             job.status = JobStatus.DECIDED
@@ -229,6 +242,8 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
             # chapters get their own time budget: the decide one is long gone
             # after rendering
             caller.start_stage("chapters", settings.chapters_max_wall_s)
+            if job.transcript_source == "asr":  # one line per sentence, not per word
+                clean_words = segments_to_words(build_segments(clean_words))
             try:
                 return generate_chapters(clean_words, cleaned_s, caller=caller, notes=opts.ai_notes)
             finally:
@@ -251,6 +266,8 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
                 removed=removed,
                 reel_edl=reel_edl,
                 shorts=shorts,
+                spares=spares,
+                shorts_most=_most_shorts(opts),
                 words=words,
                 title=title,
                 final_name=final_video_name(title, job.meeting_date),
@@ -471,7 +488,8 @@ def _detect_silences(job: JobRecord, job_dir: Path, source_path: Path, media: Me
 
 def _select(job, job_dir, judgments, moments, words, media, fade, duration, opts, settings, silences=None):
     """Choose the highlights reel and the shorts; write selection.json and
-    edl_highlights.json. Returns (reel moments, reel EDL or None, shorts).
+    edl_highlights.json. Returns (reel moments, reel EDL or None, shorts, spare
+    shorts). Without a Short the reason goes on the job.
 
     Silence is taken out of the reel too, in a second pass over the finished
     reel ranges with the normal (not the reel's 12 s / 2 s) minimums: with
@@ -529,12 +547,11 @@ def _select(job, job_dir, judgments, moments, words, media, fade, duration, opts
     # then is finding fewer worth a warning.
     from publish.settings import current as publishing
 
-    cap = publishing().shorts_per_meeting
     asked = opts.shorts_count
     # the end card counts against the Shorts maximum: speech gets the rest
     card_s = publishing().shorts_end_card_seconds if publishing().shorts_end_card else 0.0
-    count = cap if asked is None else min(asked, cap)
-    shorts = select_shorts(
+    count = _most_shorts(opts)
+    shorts, spares = ranked_shorts(
         moments,
         judgments,
         count=count,
@@ -545,11 +562,17 @@ def _select(job, job_dir, judgments, moments, words, media, fade, duration, opts
     )
     if asked and len(shorts) < count:
         job.warnings.append(f"found {len(shorts)} short-worthy moment(s), {count} requested")
+    if count > 0 and not shorts:
+        what = "reel" if publishing().shorts_style == "reel" else "Short"
+        why = why_no_short(moments, settings.shorts_categories)
+        job.no_short_reason = (f"No {what}: the AI kept nothing of the meeting." if job.nothing_kept
+                               else f"No {what}: the best moment {why}." if why
+                               else f"No {what}: nothing in the meeting stood out.")
     if silences:
-        shorts = [s.model_copy(update=dict(zip(("start", "end"), trim_to_speech(
+        shorts, spares = ([s.model_copy(update=dict(zip(("start", "end"), trim_to_speech(
             s.start, s.end, silences, settings.silence_pad_after_s, settings.silence_pad_before_s,
             min_end=s.end), strict=True)))
-            for s in shorts]
+            for s in clips] for clips in (shorts, spares))
 
     reel_ids = {m.id for m in reel}
     short_ids = {s.moment_id for s in shorts}
@@ -563,10 +586,27 @@ def _select(job, job_dir, judgments, moments, words, media, fade, duration, opts
             "ranges": [{"start": r.start, "end": r.end} for r in reel_edl.ranges] if reel_edl else [],
         },
         "shorts": [s.model_dump() for s in shorts],
+        "spares": [s.model_dump() for s in spares],
+        "no_short_reason": getattr(job, "no_short_reason", ""),
     }
     _write_json(job_dir / "selection.json", selection)
     job.selection_path = str(job_dir / "selection.json")
-    return reel, reel_edl, shorts
+    return reel, reel_edl, shorts, spares
+
+
+def _most_shorts(opts) -> int:
+    """How many Shorts to make at most: the owner's setting, or fewer when this job asks for that."""
+    from publish.settings import current as publishing
+
+    cap = publishing().shorts_per_meeting
+    return cap if opts.shorts_count is None else min(opts.shorts_count, cap)
+
+
+def _removed_pct(judgments) -> float | None:
+    """How much of what was said the AI took out, in percent (pauses are not said)."""
+    said = sum(j.end - j.start for j in judgments)
+    cut = sum(j.end - j.start for j in judgments if j.decision == "remove")
+    return round(100 * cut / said, 1) if said > 0 else None
 
 
 def label_removed(removed: list[RemovedRange], judgments, words: list[Word],

@@ -357,7 +357,7 @@ def test_decide_only_stops_before_rendering_then_render_reuses_everything(monkey
     assert job.status == JobStatus.DECIDED
     assert renders == [] and job.output_video_path is None
     selection = json.loads(Path(job.selection_path).read_text(encoding="utf-8"))
-    assert set(selection) == {"moments", "highlights", "shorts"}
+    assert set(selection) == {"moments", "highlights", "shorts", "spares", "no_short_reason"}
     assert Path(job.edl_path).exists() and Path(job.removed_edl_path).exists()
 
     job.options = job.options.model_copy(update={"decide_only": False})

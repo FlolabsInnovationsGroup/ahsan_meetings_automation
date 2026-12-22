@@ -12,7 +12,7 @@ import logging
 
 from api.jobs import job_store
 from archive import db, keep, watch
-from archive.rule import OK
+from archive.rule import OK, UNDECIDED
 from publish import describe, series
 from publish import settings as publishing
 from reels import shelf
@@ -62,6 +62,8 @@ def state_of(row: dict, known: dict | None = None) -> str:
         return verdict.reason
     if row["withdrawn_at"] and row["withdrawn_reason"] == "owner":
         return WITHDRAWN
+    if row["quality_state"] == "hold" and not row["url"]:  # a person has not looked at it yet
+        return UNDECIDED
     return OK if available(row) else EXPIRED
 
 
@@ -83,7 +85,7 @@ def _summary(row: dict, names: dict | None = None) -> dict:
         "hook": row["hook"],
         "style": row["style"],
         "own_score": row["own_score"],
-        "quality": {"state": row["quality_state"] or "unchecked", "notes": json.loads(row["quality_notes"] or "[]")},
+        "quality": {"state": db.shown_quality(row["quality_state"]), "notes": json.loads(row["quality_notes"] or "[]")},
         "experiment_id": row["experiment_id"],
         "arm": row["arm"],
     }

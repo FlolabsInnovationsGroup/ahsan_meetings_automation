@@ -234,6 +234,11 @@ class Cast:
             tile = before if before is not None and before == after else None
         return (name, tile) if tile is not None else None
 
+    def visible(self, t: float) -> bool:
+        """The person is really to be seen then: their box is there and their camera is on."""
+        shot = self.shot(t)
+        return shot is not None and shot in self.facts and self.facts[shot][1] >= speaker.ABSENT
+
 
 def grab(source: Path, t: float, media: MediaInfo) -> np.ndarray | None:
     """One frame of the meeting (BGR)."""
@@ -250,7 +255,8 @@ def _close(a: speaker.Tile | None, b: speaker.Tile | None) -> bool:
     return max(abs(a.x - b.x), abs(a.y - b.y), abs(a.w - b.w), abs(a.h - b.h)) <= 6
 
 
-def cast(source: Path, media: MediaInfo, words: list[Word], tl: Timeline, cutter: speaker.Cutter) -> Cast:
+def cast(source: Path, media: MediaInfo, words: list[Word], tl: Timeline, cutter: speaker.Cutter,
+         min_w: int = speaker.MIN_BOX_W) -> Cast:
     edges = [(float(Fraction(s) / tl.fps), float(Fraction(e) / tl.fps)) for s, e in tl.spans]
     out = Cast(turns(words, edges[0][0], edges[-1][1]))
     names = sorted({who for _, _, who in out.turns})
@@ -261,7 +267,7 @@ def cast(source: Path, media: MediaInfo, words: list[Word], tl: Timeline, cutter
         if frame is None:
             return _Seen(t, {})
         labels = speaker.read_labels(frame)
-        seen = _Seen(t, {n: speaker.find_tile(labels, n, known, media.width, media.height) for n in names})
+        seen = _Seen(t, {n: speaker.find_tile(labels, n, known, media.width, media.height, min_w) for n in names})
         for n, tile in seen.tiles.items():
             if tile is None:
                 continue
@@ -411,12 +417,11 @@ class _Composer:
 
     def _speaker(self, buf, c, frame, src_s: float, t: float) -> None:
         shot = self.people.shot(src_s)
-        facts = self.people.facts.get(shot) if shot else None
-        if shot is None or facts is None or facts[1] < speaker.ABSENT:
+        if not self.people.visible(src_s):
             self.last_key = None
             draw.waveform(c, self.level, t, DESK * 0.55)
         else:
-            (_, tile), (mid, share) = shot, facts
+            (_, tile), (mid, share) = shot, self.people.facts[shot]
             if shot != self.last_key or abs(src_s - self.last_s) > 0.5:  # someone else, or a cut
                 self.cutter.reset()
                 self.last_key, self.mid, self.room = shot, None, 0.0
@@ -485,6 +490,12 @@ class _Composer:
         return self.starts[1] if len(self.starts) > 1 else self.tl.seconds
 
 
+def seen_share(people: Cast, tl: Timeline, step_s: float = 0.5) -> float:
+    """The share of the reel, 0 to 1, in which its speaker is to be seen."""
+    count = max(1, round(tl.seconds / step_s))
+    return statistics.fmean(people.visible(tl.source(tl.seconds * (k + 0.5) / count)) for k in range(count))
+
+
 # ------------------------------------------------------------------ all of it
 
 
@@ -538,7 +549,7 @@ def render_reel(
 
         cutter = speaker.Cutter()
         try:
-            people = cast(source, media, words, tl, cutter)
+            people = cast(source, media, words, tl, cutter, look.min_face_px)
         except Exception as exc:
             if is_fatal(exc):
                 raise
@@ -596,16 +607,17 @@ def render_reel(
         srt_path.parent.mkdir(parents=True, exist_ok=True)
         os.replace(tmp, out_path)
         os.replace(srt_tmp, srt_path)
-        on_camera = statistics.fmean(people.shot(float(Fraction(s + e) / fps / 2)) is not None for s, e in tl.spans)
+        on_camera = seen_share(people, tl)
         logger.info("reel %s: %.1fs from %d parts, %d boards, on camera %.0f%%, gain_db=%s, %.0fs to find the speaker, "
                     "%.0fs in all", clip.index, tl.seconds, len(tl.spans), len(compose.boards), 100 * on_camera, gain,
                     found, time.monotonic() - began)
         return ShortResult(
             clip, out_path, srt_path, total, float(Fraction(total) / fps), len(cues), header, [], style="reel",
-            layout_kind="reel", layout_metrics={"on_camera": round(on_camera, 2), "boards": len(compose.boards)},
+            layout_kind="reel", layout_metrics={"on_camera": round(on_camera, 2), "boards": len(compose.boards),
+                            "screen": any(b.kind == "screen" for b in compose.boards)},
             gain_db=gain, hook_text=storyboard.hook, look=look.as_dict(), analysis_s=round(found, 2),
             trimmed_s=round(max(0.0, clip.end - clip.start - tl.seconds), 3),
-            speech_s=tl.seconds if card_frames else None)
+            speech_s=tl.seconds if card_frames else None, said=" ".join(q.text for q in cues))
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 

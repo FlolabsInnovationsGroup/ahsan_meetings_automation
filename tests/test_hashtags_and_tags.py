@@ -176,7 +176,7 @@ def test_a_person_never_becomes_a_hashtag():
 
 
 def test_a_word_the_clip_never_said_is_dropped_and_a_said_one_kept():
-    row = _row(1, title="Why Redis beats Kafka", hook="", text="so we moved the session store to redis last week")
+    row = _row(1, title="Why Redis wins", hook="Faster than Kafka", text="so we moved the session store to redis last week")
     tags = _short_tags(_job(rows=[row]))
     assert "#Redis" in tags and "#Kafka" not in tags
 

@@ -174,12 +174,26 @@ def test_the_manifest_row_has_the_agreed_shape(tmp_path, monkeypatch):
     json.dumps(row)
 
 
-def test_text_is_capped_at_2000_characters(tmp_path, monkeypatch):
+def test_the_text_is_all_that_is_said_in_the_cut_and_nothing_that_was_removed(tmp_path, monkeypatch):
+    deliver, job, inp, out, calls, _ = _fixture(tmp_path, monkeypatch)
+    cut = _cut(cleaned=(10.0, 610.0))
+    cut.title = "Why the pump overheats"
+    monkeypatch.setattr("decide.topics.pick_cuts", lambda *a, **k: [cut])
+    inp.render.words = [Word(word="Never mind this line.", start=3.0, end=4.0, speaker="A")]
+    clean = [Word(word=f"We look at sensor {k} and its wiring.", start=10 + 4 * k, end=13 + 4 * k, speaker="A")
+             for k in range(148)] + [Word(word="And that is why the pump overheats.", start=602, end=606, speaker="A")]
+    (row,) = deliver._topic_cuts(job, inp, out, CHAPTERS, clean)
+    assert row["text"].startswith("We look at sensor 0") and row["text"].endswith("the pump overheats.")
+    assert len(row["text"]) > 5000 and "Never mind" not in row["text"]
+    assert calls[-1]["title"] == "Why the pump overheats"  # said in minute ten
+
+
+def test_the_text_of_a_very_long_cut_has_a_limit(tmp_path, monkeypatch):
     deliver, job, inp, out, _, _ = _fixture(tmp_path, monkeypatch)
     inp.render.words = [Word(word="word" * 20, start=3.0 + i * 0.01, end=3.005 + i * 0.01, speaker="A")
-                        for i in range(200)]
+                        for i in range(500)]
     (row,) = deliver._topic_cuts(job, inp, out, CHAPTERS, [])
-    assert len(row["text"]) == 2000
+    assert len(row["text"]) == 30_000
 
 
 @pytest.mark.parametrize("tier", ["archive", "unknown", "never"])

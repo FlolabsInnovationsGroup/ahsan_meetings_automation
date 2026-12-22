@@ -813,6 +813,7 @@ def get_autopilot() -> dict:
     from publish import pullback
     from publish import settings as publishing
 
+    no_shorts = archive_keep.no_short_reasons([f"zoom:{m.uuid}" for m in open_rows + done_rows])
     return {
         "enabled": state.enabled,
         "paused": state.paused,
@@ -844,6 +845,8 @@ def get_autopilot() -> dict:
              # the team it belongs to (what the Teams buttons act on)
              "series_key": m.series_key, "series_label": series_labels.get(m.uuid, ""),
              "series_hold": bool(m.series_hold),
+             # why it has no Short, in one sentence
+             "no_short": no_shorts.get(f"zoom:{m.uuid}"),
              # "Edit again" is offered while nothing of it is on YouTube
              "can_edit_again": m.state in ("ready", "needs_attention", "posting", "posted") and bool(m.job_id)
              and not already_on_youtube(f"zoom:{m.uuid}"),
@@ -878,11 +881,13 @@ def get_autopilot_history(q: str = "", state: str = Query("", pattern="^(posted|
         text = " ".join((m.topic, team_of(m), (m.start_time or "")[:10], m.error or "")).casefold()
         if (not state or m.state == state) and all(word in text for word in words):
             found.append(m)
-    page = [{"uuid": m.uuid, "topic": m.topic, "team": team_of(m), "start_time": m.start_time, "state": m.state,
+    shown = found[skip: skip + limit]
+    no_shorts = archive_keep.no_short_reasons([f"zoom:{m.uuid}" for m in shown])
+    page = [{"uuid": m.uuid, "topic": m.topic, "team": team_of(m), "no_short": no_shorts.get(f"zoom:{m.uuid}"), "start_time": m.start_time, "state": m.state,
              "label": _STATE_LABELS.get(m.state, m.state), "reason": m.error, "posted_at": m.posted_at,
              "videos": [{"kind": u.kind, "index": u.index, "title": u.title, "url": u.url}
                         for u in ledger.for_source(f"zoom:{m.uuid}") if u.state == "published" and u.url]}
-            for m in found[skip: skip + limit]]
+            for m in shown]
     return {"meetings": page, "total": len(found), "next": skip + limit if len(found) > skip + limit else None}
 
 

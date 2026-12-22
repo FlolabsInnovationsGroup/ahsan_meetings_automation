@@ -10,7 +10,7 @@ from core.models import ShortClip, Word
 from reel import icons
 from reel.model import KINDS, Storyboard
 from reel.prompt import SCHEMA, system_prompt
-from reel.storyboard import plan_reel
+from reel.storyboard import NotForReel, plan_reel
 
 # four sentences, 0.5 s a word, 0.1 s between them: words 1-6, 7-16, 17-26, 27-35
 TEXT = [
@@ -121,7 +121,8 @@ def test_a_range_starts_a_little_before_its_first_word_and_ends_a_little_after_i
 
 
 def test_the_padding_stops_halfway_to_the_neighbouring_word():
-    sb, _, starts, ends = plan(answer(keep=[[7, 16]], boards=[]))  # 0.1 s gaps on both sides
+    text = [TEXT[0], "The box reads the room then checks it for heat", *TEXT[2:]]
+    sb, _, starts, ends = plan(answer(keep=[[7, 16]], boards=[]), text=text)  # 0.1 s gaps on both sides
     ((a, b),) = sb.keep
     assert a == pytest.approx((ends[6] + starts[7]) / 2, abs=1e-3)
     assert b == pytest.approx((ends[16] + starts[17]) / 2, abs=1e-3)
@@ -158,9 +159,15 @@ def test_garbage_keep_ranges_fall_back_to_the_whole_window():
 # ------------------------------------------------------------------ answers that are not usable
 
 
-def test_ok_false_means_no_reel():
-    sb, caller, *_ = plan(answer(ok=False))
-    assert sb is None and len(caller.calls) == 1
+@pytest.mark.parametrize(("no", "reason"), [
+    ("context", "needs the meeting to make sense"),
+    ("status", "is only news about who did what"),
+    ("", "is not one a stranger could follow"),
+])
+def test_ok_false_means_no_reel_and_says_why(no, reason):
+    with pytest.raises(NotForReel) as no_reel:
+        plan(answer(ok=False, no=no))
+    assert str(no_reel.value) == reason
 
 
 def test_not_json_is_retried_once_and_only_for_that():
@@ -178,7 +185,9 @@ def test_not_json_is_retried_once_and_only_for_that():
 def test_a_clip_with_hardly_any_words_makes_no_call():
     clip, words, times, *_ = meeting(text=["Just a few words here"])
     caller = FakeCaller()
-    assert plan_reel(clip, words, times, caller=caller, max_s=60.0) is None and caller.calls == []
+    with pytest.raises(NotForReel, match="hardly a word"):
+        plan_reel(clip, words, times, caller=caller, max_s=60.0)
+    assert caller.calls == []
 
 
 def test_without_aligned_times_the_words_are_spread_over_each_sentence():
@@ -366,3 +375,112 @@ def test_the_answer_can_be_repeated_labels_or_odd_types_without_breaking_anythin
     items = [item(8, "same"), item(9, "SAME"), {"at": "x", "label": 5}, "junk", item(12, "other")]
     sb, *_ = plan(answer(boards=[board(7, "list", items), "junk", {"kind": "list"}, {"at": 1.5, "kind": 3}]))
     assert [i.label for i in sb.boards[0].items] == ["same", "other"]
+
+
+# ------------------------------------------------------------------ whole sentences
+
+# words 1-6, 7-13, 14-21, 22-28 (0.5 s a word)
+SPOKEN = [
+    "Can you all see my screen?",
+    "The cache holds every answer we gave.",
+    "So this cuts the waiting time by half.",
+    "It runs beside the queue service now.",
+]
+
+
+def kept_words(sb, text=SPOKEN):
+    """The words whose middle is kept."""
+    _, words, times, *_ = meeting(text=text)
+    spoken = [(w, (a + b) / 2) for item in words for w, (a, b) in zip(item.word.split(), times[id(item)], strict=True)]
+    return " ".join(w for w, mid in spoken if any(s <= mid < e for s, e in sb.keep))
+
+
+def test_a_range_that_stops_inside_a_sentence_runs_on_to_its_end():
+    sb, *_ = plan(answer(keep=[[7, 19]], boards=[]), text=SPOKEN)
+    assert kept_words(sb) == " ".join(SPOKEN[1:3])
+
+
+def test_without_room_to_run_on_it_stops_at_the_sentence_before():
+    sb, *_ = plan(answer(keep=[[7, 19]], boards=[]), text=SPOKEN, max_s=7.0)  # the whole two sentences take 7.7 s
+    assert kept_words(sb) == SPOKEN[1]
+
+
+def test_words_cut_out_of_the_middle_of_a_sentence_stay_out():
+    sb, *_ = plan(answer(keep=[[7, 9], [12, 13]], boards=[]), text=SPOKEN, min_s=2.0)
+    assert kept_words(sb) == "The cache holds we gave."
+
+
+def test_a_reel_never_opens_on_a_word_that_points_back():
+    sb, *_ = plan(answer(keep=[[14, 21]], boards=[]), text=SPOKEN)  # "So this cuts...": this = the cache
+    assert kept_words(sb) == " ".join(SPOKEN[1:3])
+    # "so" alone is only a joint: it is cut off
+    text = [SPOKEN[0], "So the cache holds every answer we gave."]
+    sb, *_ = plan(answer(keep=[[7, 14]], boards=[]), text=text)
+    assert kept_words(sb, text) == "the cache holds every answer we gave."
+
+
+def test_an_opening_that_points_back_is_trimmed_when_nothing_before_it_helps():
+    text = ["It is slow because it asks twice.", "The cache holds every answer we gave."]
+    sb, *_ = plan(answer(keep=[[1, 14]], boards=[]), text=text)
+    assert kept_words(sb, text) == text[1]
+
+
+def test_a_later_part_may_go_on_with_it():
+    sb, *_ = plan(answer(keep=[[7, 13], [22, 28]], boards=[]), text=SPOKEN)
+    assert kept_words(sb) == f"{SPOKEN[1]} {SPOKEN[3]}"
+
+
+@pytest.mark.parametrize("text", [
+    ["Right.", "The cache holds every answer we gave and then the"],  # nobody ends the sentence
+    ["This is why it was so slow for everyone.", "Right."],  # nothing before it says what "this" is
+])
+def test_a_clip_without_a_whole_sentence_is_no_reel(text):
+    with pytest.raises(NotForReel, match="whole sentences"):
+        plan(answer(keep=[[1, 10]], boards=[]), text=text, min_s=4.0)
+
+
+def test_this_week_and_this_is_how_stand_on_their_own():
+    for first in ("This is how a thermostat does its work.", "This week the cache went live for everyone."):
+        text = [SPOKEN[0], first]
+        sb, *_ = plan(answer(keep=[[7, 14]], boards=[]), text=text)
+        assert kept_words(sb, text) == first
+
+
+# ------------------------------------------------------------------ said, by someone
+
+
+def test_a_number_or_a_name_nobody_said_never_reaches_the_screen():
+    text = ["The cache holds every answer we gave.", "Redis reads it about five times faster than before."]
+    items = [item(3, "Dmitri agrees"), item(4, "Kafka queue"), item(5, "every answer"), item(9, "5 times faster")]
+    sb, *_ = plan(answer(hook="Saves 90% of cost", takeaway="It is 80x quicker, thinks Dmitri",
+                         keep=[[1, 16]], boards=[board(3, "list", items, title="Initech Labs setup")]), text=text)
+    assert sb.hook == "" and sb.takeaway == ""
+    assert sb.boards[0].title == ""
+    assert [i.label for i in sb.boards[0].items] == ["every answer", "5 times faster"]
+
+
+def test_a_hook_that_was_made_up_gives_way_to_the_clips_own():
+    clip, words, times, *_ = meeting(text=SPOKEN)
+    ask = answer(hook="Saves 90% of cost", keep=[[7, 28]], boards=[])
+
+    def hook(**fields):
+        return plan_reel(clip.model_copy(update=fields), words, times, caller=FakeCaller(ask), min_s=3.0,
+                         max_s=60.0).hook
+
+    assert hook(screen_hook="Cuts waiting by half") == "Cuts waiting by half"
+    assert hook(title="Half the waiting time") == "Half the waiting time"
+    assert hook(screen_hook="Bye bye Kafka", title="Down 90 percent") == ""
+
+
+def test_what_was_cut_does_not_count_as_said():
+    text = ["We tried Kafka for a while last year.", "The cache holds every answer we gave."]
+    sb, *_ = plan(answer(hook="Why not Kafka?", keep=[[9, 15]], boards=[]), text=text)
+    assert sb.hook == ""
+
+
+def test_nobody_of_the_meeting_is_named_even_when_they_are_silent_in_the_clip():
+    clip, words, times, *_ = meeting(text=["We asked Dmitri about it last week.", *SPOKEN[1:]])
+    words = [*words, Word(word="Fine.", start=900.0, end=901.0, speaker="Dmitri Volkov")]
+    sb = plan_reel(clip, words, times, caller=FakeCaller(answer(takeaway="So ask Dmitri", boards=[])), min_s=3.0,
+                   max_s=60.0)
+    assert sb.takeaway == ""

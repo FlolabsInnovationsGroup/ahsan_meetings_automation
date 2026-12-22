@@ -87,6 +87,8 @@ def deliver(job: JobRecord, update: Callable[[JobRecord], None], inp: DeliverInp
     with _stage(job, "rendering"):
         out = render_outputs(inp.render, set_status=set_status, on_progress=on_progress)
     job.warnings.extend(out.warnings)
+    if out.shorts or out.no_short_reason:
+        job.no_short_reason = out.no_short_reason
     job.artifacts = dict(out.artifacts)
     final_name = job.artifacts["final.mp4"].path
     # a re-render of a job made before the Final_<Meeting>_<date>_Youtube.mp4
@@ -183,6 +185,7 @@ def deliver(job: JobRecord, update: Callable[[JobRecord], None], inp: DeliverInp
                     merged_back_s=inp.render.edl.merged_gap_seconds,
                     highlights=highlights,
                     shorts=shorts_rows,
+                    no_short_reason=job.no_short_reason,
                     chapters=chapters_text,
                     # by the name in the zip (the final video's key "final.mp4" is not its file name)
                     artifacts=[(a.path, a.status, a.duration_s, a.bytes, a.reason)
@@ -321,14 +324,12 @@ def _ordered(artifacts: dict[str, ArtifactInfo]) -> dict[str, ArtifactInfo]:
     return {k: artifacts[k] for k in sorted(artifacts, key=key)}
 
 
-CLIP_TEXT_LIMIT = 2000  # characters
-
-
-def clip_text(words: list[Word], start: float, end: float) -> str:
-    """What is said in [start, end] of the source, plain, at most CLIP_TEXT_LIMIT
-    characters. Another part of the app checks a Short's title against it."""
+def clip_text(words: list[Word], start: float, end: float, limit: int = 6000) -> str:
+    """What is said in [start, end] of the words' timeline, plain, at most `limit`
+    characters (more than a 3 minute Short holds). The titles are checked against
+    it and the descriptions written from it."""
     said = " ".join(w.word.strip() for w in words if start - 0.05 <= (w.start + w.end) / 2 <= end + 0.05)
-    return " ".join(said.split())[:CLIP_TEXT_LIMIT]
+    return " ".join(said.split())[:limit]
 
 
 def shorts_manifest_rows(shorts_rows, clips, words: list[Word], results=None,
@@ -344,11 +345,14 @@ def shorts_manifest_rows(shorts_rows, clips, words: list[Word], results=None,
              "screen_hook": c.screen_hook, "stands_alone": c.stands_alone, "text": clip_text(words, s, e)}
             for (f, s, e, t, h), c in zip(shorts_rows, clips, strict=True)]
     for row, r in zip(rows, results or [], strict=False):
+        if r.said:  # a reel cuts words out: only the ones left in it count
+            row["text"] = r.said
         row.update(style=r.style, layout=r.layout_kind, gain_db=r.gain_db, length_type=r.clip.length_type,
                    screen_hook_shown=r.hook_text if r.style in ("new", "reel") else "", trimmed_s=r.trimmed_s,
                    # for the version other apps get (reels/shelf.py)
                    speech_s=r.speech_s, clean_file=r.clean_path.name if r.clean_path else None,
                    clean_problem=r.clean_problem, on_camera=r.layout_metrics.get("on_camera"),
+                   quality_state=r.quality_state or None, quality_notes=list(r.quality_notes),
                    own_score=(own_scores or {}).get(r.clip.moment_id))
     return rows
 
@@ -376,9 +380,12 @@ def _manifest(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, highlights
                   "outro_file": out.outro_name or None, "outro_s": round(out.outro_s, 3)},
         "artifacts": {name: a.model_dump(exclude={"on_disk"}) for name, a in job.artifacts.items()},
         "highlights": [{"final_at_s": round(a, 3), "source_start": round(s, 3), "source_end": round(e, 3),
-                        "title": t} for a, s, e, t in highlights],
+                        "title": t, "text": clip_text(inp.render.words, s, e)} for a, s, e, t in highlights],
         "shorts": shorts_manifest_rows(shorts_rows, [r.clip for r in out.shorts], inp.render.words, out.shorts,
                                        {m.id: m.raw_score for m in inp.moments}),
+        # the moments the AI turned down when it planned the reel, and why there is no Short
+        "shorts_refused": out.refused,
+        "no_short_reason": job.no_short_reason,
         "topics": topics or [],
         "render_look": out.render_look,
         "loudness_measured_lufs": out.loudness_measured_lufs,
@@ -591,7 +598,7 @@ def _topic_cuts(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, chapters
             return []
         with _stage(job, "render_topic"):
             cuts = pick_cuts(out.cleaned, chapters, inp.moments, cfg, segments=inp.segments)
-            rows = [_one_topic_cut(job, inp, out, cut, chapters, update) for cut in cuts]
+            rows = [_one_topic_cut(job, inp, out, cut, chapters, clean_words, update) for cut in cuts]
             return [row for row in rows if row is not None]
     except Exception as exc:
         if is_fatal(exc):
@@ -620,10 +627,10 @@ def _card_title(job: JobRecord, cut, text: str) -> str:
 
 
 def _one_topic_cut(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, cut, chapters: list,
-                   update: Callable[[JobRecord], None] | None) -> dict | None:
+                   clean_words: list[Word], update: Callable[[JobRecord], None] | None) -> dict | None:
     from autopilot import engine
     from outputs import render_topic_cut
-    from publish import describe
+    from publish import describe, longdesc
 
     settings = get_settings()
     job_dir = inp.render.job_dir
@@ -656,7 +663,10 @@ def _one_topic_cut(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, cut, 
     fps = parse_rate(out.cleaned.fps)
     start_s = float(Fraction(cut.src_start_frame) / fps)
     end_s = float(Fraction(cut.src_end_frame) / fps)
-    text = clip_text(inp.render.words, start_s, end_s)
+    # all of what is said in the cut, as it is in the video (the cleaned meeting's own timeline)
+    room = longdesc.LIMITS["topic"][2]
+    text = (clip_text(clean_words, cut.cleaned_start_s, cut.cleaned_end_s, room)
+            or clip_text(inp.render.words, start_s, end_s, room))
     card_title = _card_title(job, cut, text)
     try:
         result = render_topic_cut(

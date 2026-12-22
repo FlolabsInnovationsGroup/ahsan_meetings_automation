@@ -109,7 +109,7 @@ def list_video_stats(since: str | None = None, limit: int | None = None, *, chan
             "hook": row["screen_hook"] or note.get("hook"), "title_style": row["title_style"] or note.get("title_style"),
             "short_style": row["short_style"] or note.get("short_style"), "layout": row["layout"] or note.get("layout"),
             "thumb_arm": row["thumb_arm"] or note.get("thumb_arm"), "own_score": note.get("own_score"),
-            "on_camera_share": note.get("on_camera_share"), "quality_state": note.get("quality_state") or "unchecked",
+            "on_camera_share": note.get("on_camera_share"), "quality_state": db.shown_quality(note.get("quality_state")),
             "experiment_id": note.get("experiment_id"), "arm": note.get("arm"),
         }))
     found, more = page(out, lambda pair: (pair[0], pair[1]["video_id"]), cap, cursor)

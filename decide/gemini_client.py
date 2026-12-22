@@ -475,15 +475,29 @@ def _parse_judgments(raw: str, chunk: list[tuple[int, Segment]]) -> list[Segment
     return out
 
 
+UNJUDGED = "the AI gave no answer for this line"
+# More lines without an answer than this (or all of them) is not a line the model
+# won't touch but a model that doesn't work: the job fails, and is tried again,
+# rather than keeping a meeting nobody judged.
+MAX_UNJUDGED = 5
+MAX_UNJUDGED_SHARE = 0.02
+
+
+def _may_skip(skipped: list[int], total: int) -> bool:
+    return len(skipped) <= min(total - 1, max(MAX_UNJUDGED, int(MAX_UNJUDGED_SHARE * total)))
+
+
 def _context(chunk, indexed, context):
     first, last = chunk[0][0], chunk[-1][0]
     return indexed[max(0, first - context) : first], indexed[last + 1 : last + 1 + context]
 
 
 def _judge_chunk(caller, system_prompt: str, chunk: list[tuple[int, Segment]], indexed: list[tuple[int, Segment]],
-                 context: int, notes: str = "") -> list[SegmentJudgment]:
-    """Validate, retry once, split on truncation or on a second failure; a
-    single segment that still fails raises DecisionError."""
+                 context: int, notes: str = "", skipped: list[int] | None = None) -> list[SegmentJudgment]:
+    """Validate, retry once, split on truncation or on a second failure. A
+    single line that still gets no answer is kept, with score 0 and UNJUDGED as
+    its reason: one line the model won't touch must not cost the meeting.
+    `skipped` counts them; too many raise DecisionError."""
     before, after = _context(chunk, indexed, context)
     last_error: Exception | None = None
     for attempt, note in enumerate(["", RETRY_NOTE]):
@@ -499,22 +513,30 @@ def _judge_chunk(caller, system_prompt: str, chunk: list[tuple[int, Segment]], i
                     "— lower gemini_max_segments_per_call if this recurs: %s", len(chunk), attempt + 1, exc,
                 )
                 if len(chunk) > 1:
-                    return _split(caller, system_prompt, chunk, indexed, context, notes)
+                    return _split(caller, system_prompt, chunk, indexed, context, notes, skipped)
             else:
                 logger.warning("LLM judgment parse failed on attempt %d (finish_reason=%s): %s",
                                attempt + 1, reason, exc)
             last_error = exc
     if len(chunk) > 1:
         logger.warning("LLM failed twice on a %d-segment chunk (%s) — splitting", len(chunk), last_error)
-        return _split(caller, system_prompt, chunk, indexed, context, notes)
-    raise DecisionError(f"LLM returned invalid judgments after retry: {last_error}") from last_error
+        return _split(caller, system_prompt, chunk, indexed, context, notes, skipped)
+    ((index, seg),) = chunk
+    skipped = [] if skipped is None else skipped
+    skipped.append(index)
+    if not _may_skip(skipped, len(indexed)):
+        raise DecisionError(f"LLM returned invalid judgments after retry: {last_error}") from last_error
+    logger.warning("line %d gets no usable answer (%s): kept in the video with score 0", index, last_error)
+    return [SegmentJudgment(index=index, start=seg.start, end=seg.end, speaker=seg.speaker, text=seg.text,
+                            decision="keep", reason=UNJUDGED)]
 
 
-def _split(caller, system_prompt, chunk, indexed, context, notes=""):
+def _split(caller, system_prompt, chunk, indexed, context, notes="", skipped=None):
+    skipped = [] if skipped is None else skipped
     mid = len(chunk) // 2
     logger.warning("splitting a %d-segment chunk into %d + %d and retrying", len(chunk), mid, len(chunk) - mid)
-    return (_judge_chunk(caller, system_prompt, chunk[:mid], indexed, context, notes)
-            + _judge_chunk(caller, system_prompt, chunk[mid:], indexed, context, notes))
+    return (_judge_chunk(caller, system_prompt, chunk[:mid], indexed, context, notes, skipped)
+            + _judge_chunk(caller, system_prompt, chunk[mid:], indexed, context, notes, skipped))
 
 
 def scores_collapsed(judgments: list[SegmentJudgment], min_kept: int = 12) -> bool:
@@ -607,11 +629,12 @@ def judge_segments(
     indexed = list(enumerate(segments))
     total = len(segments)
     rescores_left = settings.gemini_max_rescores
+    skipped = [i for i, j in judged.items() if j.reason == UNJUDGED]  # lines the model did not answer
     for start in range(0, total, size):
         chunk = indexed[start : start + size]
         todo = [(i, s) for i, s in chunk if i not in judged]
         if todo:
-            results = _judge_chunk(caller, system_prompt, todo, indexed, context, notes)
+            results = _judge_chunk(caller, system_prompt, todo, indexed, context, notes, skipped)
             if rescores_left > 0 and scores_collapsed(results):
                 rescores_left -= 1
                 logger.info("chunk at segment %d scored every kept line 0 — re-scoring once", todo[0][0])

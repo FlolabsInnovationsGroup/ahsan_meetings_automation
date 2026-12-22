@@ -39,6 +39,8 @@ from core.models import (
 )
 from core.timeline import parse_rate, round_half_up
 from edl.builder import validate_edl
+from edl.highlights import second_is_as_strong
+from reel.storyboard import NotForReel
 from slice.ffmpeg_wrapper import (
     drawtext,
     extract_audio_flac,
@@ -90,6 +92,10 @@ class RenderInputs:
     # (clip, words, word_times, max_s) -> a reel storyboard, or None; built by the
     # pipeline on a Claude caller (reel/storyboard.py). None = no reels.
     reel_plan: Callable | None = None
+    # moments that take the place of a Short whose plan says "this is no reel", best
+    # first, and how many Shorts to make at most (None = as many as `shorts`)
+    spares: list[ShortClip] = field(default_factory=list)
+    shorts_most: int | None = None
 
 
 @dataclass
@@ -111,6 +117,9 @@ class RenderOutputs:
     outro_name: str = ""
     removed: RenderManifest | None = None
     shorts: list[ShortResult] = field(default_factory=list)
+    # the moments the reel plan turned down: title, start, end, reason
+    refused: list[dict] = field(default_factory=list)
+    no_short_reason: str = ""  # one sentence, when they are why there is no Short
     artifacts: dict[str, ArtifactInfo] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
     timings: dict[str, float] = field(default_factory=dict)
@@ -334,38 +343,95 @@ def render_outputs(inp: RenderInputs, *, set_status: StatusFn, on_progress: Prog
         if inp.shorts:
             set_status(JobStatus.RENDERING_SHORTS)
             t0 = time.monotonic()
-            analysis_s = 0.0
-            silences = load_job_silences(job_dir)  # for trimming long pauses (new-style Shorts)
-            for n, clip in enumerate(inp.shorts, 1):
-                name = short_name(clip.index)
-                try:
-                    result = render_short_clip(
-                        inp.source, flac, clip, media, inp.words, job_dir / name,
-                        job_dir / name.replace(".mp4", ".srt"), work / f"short_{clip.index:02d}", font,
-                        width=settings.shorts_width, height=settings.shorts_height,
-                        burn_captions=settings.shorts_burn_captions,
-                        style=pick_style(looks.shorts.style, inp.job_id, clip.index), look=looks.shorts,
-                        recording_type=inp.recording_type, job_id=inp.job_id, index=clip.index,
-                        silences=silences, card_title=inp.title, reel_plan=inp.reel_plan,
-                        card_picture=_card_picture(job_dir, inp.source, clip, work) if looks.shorts.end_card else None,
-                    )
-                    analysis_s += result.analysis_s
-                    out.shorts.append(result)
-                    artifacts[name] = ArtifactInfo(path=name, duration_s=result.duration_s)
-                    artifacts[name.replace(".mp4", ".srt")] = ArtifactInfo(path=name.replace(".mp4", ".srt"),
-                                                                           kind="text")
-                    warnings.extend(f"short {clip.index}: {note}" for note in result.notes)
-                except Exception as exc:  # noqa: BLE001
-                    soft_fail(name, f"short {clip.index}", exc)
-                if on_progress:
-                    on_progress(n, len(inp.shorts))
+            _render_shorts(inp, out, looks.shorts, flac, work, font, soft_fail, on_progress)
             timings["shorts"] = round(time.monotonic() - t0, 2)
-            timings["shorts_analysis"] = round(analysis_s, 2)
+            timings["shorts_analysis"] = round(sum(r.analysis_s for r in out.shorts), 2)
         return out
     finally:
         for t in tracks:
             t.delete()
         shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _render_shorts(inp: RenderInputs, out: RenderOutputs, look, flac: Path, work: Path, font: Path | None,
+                   soft_fail: Callable, on_progress: ProgressFn | None) -> None:
+    """The Shorts, best moment first. With the reel style the plan may say that a
+    moment is no reel: the next best one that fits takes its place, and after
+    `reel_max_tries` of them there is none, which is a normal result with a
+    reason (or, when the owner chose that, a reel of the best one without
+    drawings)."""
+    settings = get_settings()
+    cfg = publish_settings.current()
+    silences = load_job_silences(inp.job_dir)  # for trimming long pauses (new-style Shorts)
+    taken: list[ShortClip] = []
+    refused: list[tuple[ShortClip, str]] = []
+
+    def make(clip: ShortClip, plain_reason: str = "") -> None:
+        name = short_name(clip.index)
+        try:
+            result = render_short_clip(
+                inp.source, flac, clip, inp.media, inp.words, inp.job_dir / name,
+                inp.job_dir / name.replace(".mp4", ".srt"), work / f"short_{clip.index:02d}", font,
+                width=settings.shorts_width, height=settings.shorts_height,
+                burn_captions=settings.shorts_burn_captions,
+                style=pick_style(look.style, inp.job_id, clip.index), look=look,
+                recording_type=inp.recording_type, job_id=inp.job_id, index=clip.index,
+                silences=silences, card_title=inp.title, reel_plan=inp.reel_plan,
+                card_picture=_card_picture(inp.job_dir, inp.source, clip, work) if look.end_card else None,
+                **({"plain_reason": plain_reason} if plain_reason else {}),
+            )
+            _low_camera(result, cfg)
+            out.shorts.append(result)
+            out.artifacts[name] = ArtifactInfo(path=name, duration_s=result.duration_s)
+            out.artifacts[name.replace(".mp4", ".srt")] = ArtifactInfo(path=name.replace(".mp4", ".srt"), kind="text")
+            out.warnings.extend(f"short {clip.index}: {note}" for note in [*result.notes, *result.quality_notes])
+        except NotForReel:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            soft_fail(name, f"short {clip.index}", exc)
+        taken.append(clip)
+        if on_progress:
+            on_progress(len(taken), max(len(taken), len(inp.shorts)))
+
+    most = len(inp.shorts) if inp.shorts_most is None else inp.shorts_most
+    tries = 0  # moments turned down in a row
+    for clip in [*inp.shorts, *(inp.spares if look.style == "reel" else [])]:
+        if len(taken) >= most or tries >= cfg.reel_max_tries:
+            break
+        if refused or clip.index == 0:  # the order of selection no longer holds: look again
+            if taken and not second_is_as_strong(taken[0], clip):
+                continue
+            if any(clip.start < t.end and t.start < clip.end for t in taken):
+                continue
+            clip = clip.model_copy(update={"index": len(taken) + 1})
+        try:
+            make(clip)
+            tries = 0
+        except NotForReel as exc:
+            logger.info("the moment at %.0fs is no reel: it %s", clip.start, exc)
+            refused.append((clip, str(exc)))
+            tries += 1
+    out.refused = [{"title": c.title, "start": round(c.start, 3), "end": round(c.end, 3), "reason": why}
+                   for c, why in refused]
+    if taken or not refused:
+        return
+    best, why = refused[0]
+    if cfg.reel_no_plan == "plain":
+        make(best.model_copy(update={"index": 1}), plain_reason=why)
+        return
+    out.no_short_reason = (f"No reel: the best moment {why}." if len(refused) == 1 else
+                           f"No reel: {len(refused)} moments were tried. The best one {why}.")
+
+
+def _low_camera(result: ShortResult, cfg) -> None:
+    """Marks a reel that hardly shows who is talking, and no shared screen either:
+    a warning, or a person has to look at it first (the owner's choice)."""
+    share = result.layout_metrics.get("on_camera")
+    if result.style != "reel" or share is None or result.layout_metrics.get("screen"):
+        return
+    if 100 * share < cfg.reel_min_on_camera_pct:
+        result.quality_state = cfg.reel_low_camera
+        result.quality_notes.append(f"the speaker is to be seen for only {round(100 * share)}% of it")
 
 
 def _look_kwargs(hd: bool, gain_db: float | None = None) -> dict:

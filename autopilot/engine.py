@@ -629,8 +629,8 @@ class Engine:
 
     def _hold_for_person(self, uuid: str, job: JobRecord) -> bool:
         """Odd meetings wait for a person instead of going up: a final video
-        far longer or shorter than usual, or one whose title is already on the
-        channel. A person's "Post it after all" skips this once. Only the
+        far longer or shorter than usual, one of which nothing or next to nothing
+        was kept, or one whose title is already on the channel. A person's "Post it after all" skips this once. Only the
         autopilot calls it, so publishing by hand is never held."""
         from publish import describe
         from publish import settings as publishing
@@ -658,6 +658,11 @@ class Engine:
             return True
 
     def _hold_reason(self, uuid: str, job: JobRecord, cfg, describe) -> str | None:
+        if job.nothing_kept and cfg.hold_nothing_kept:
+            return "the AI kept nothing of this meeting, so the video is the whole recording"
+        if job.removed_pct is not None and 0 < cfg.hold_over_removed_pct < job.removed_pct:
+            return (f"{job.removed_pct:.0f}% of what was said was cut out "
+                    f"(more than {cfg.hold_over_removed_pct:g}%)")
         info = job.artifacts.get("final.mp4")
         seconds = info.duration_s if info is not None else None
         if seconds:  # unknown length: this rule is skipped, never guessed

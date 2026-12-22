@@ -33,6 +33,8 @@ _CHOICES: dict[str, tuple[str, ...]] = {
     "series_mode": ("allow_list", "allow_all"),
     "series_archive_privacy": ("unlisted", "skip"),
     "shorts_link_target": ("topic", "full"),
+    "reel_no_plan": ("skip", "plain"),
+    "reel_low_camera": ("warn", "hold"),
 }
 TITLE_STYLES = _CHOICES["title_style"]
 
@@ -77,10 +79,33 @@ class Publishing:
     # "reel" style the second one is made only when it is as strong as the
     # first (edl/highlights.second_is_as_strong).
     shorts_per_meeting: int = 2
+    # How strict the bar is: a moment becomes a Short only when the AI itself
+    # scored it at least this (0-10). Its rank in the meeting only orders them.
+    shorts_min_own_score: float = 7.0
+    # A second reel needs this score, and may be at most this far behind the first.
+    second_reel_min_own_score: float = 8.0
+    second_reel_max_gap: float = 1.0
+    # When the AI turns down every moment tried for the reel: "skip" makes no
+    # reel and says why; "plain" makes one of the best moment, without drawings.
+    reel_no_plan: str = "skip"
+    # How many moments are tried for one reel before giving up (one AI call each).
+    reel_max_tries: int = 3
+    # A camera box narrower than this (pixels in the recording) is too small to
+    # enlarge: the reel shows the drawn voice instead of the person.
+    reel_min_face_px: int = 180
+    # A reel that shows its speaker for less than this share (%) of its length,
+    # and no shared screen, is marked ("warn") or waits for a person ("hold").
+    # 0 = never.
+    reel_min_on_camera_pct: float = 30.0
+    reel_low_camera: str = "warn"
     # The autopilot holds a meeting for a person instead of posting it when
     # its final video is longer / shorter than this (minutes; 0 = no limit).
     hold_over_minutes: float = 120.0
     hold_under_minutes: float = 3.0
+    # ...and when the AI kept nothing (the video is then the whole recording), or
+    # when more than this share (%) of what was said was cut (0 = no limit).
+    hold_nothing_kept: bool = True
+    hold_over_removed_pct: float = 85.0
     # A Zoom meeting that is ready to edit waits this long before the autopilot
     # starts it, so the owner can add notes for the AI (0 = no wait). A person
     # starting it by hand skips the wait.
@@ -271,6 +296,13 @@ _RANGES: dict[str, tuple[float, float]] = {
     "shorts_after_full_hours": (0, 168),
     "max_days_ahead": (1, 30),
     "shorts_per_meeting": (0, 10),
+    "shorts_min_own_score": (0, 10),
+    "second_reel_min_own_score": (0, 10),
+    "second_reel_max_gap": (0, 10),
+    "reel_max_tries": (1, 6),
+    "reel_min_face_px": (60, 640),
+    "reel_min_on_camera_pct": (0, 100),
+    "hold_over_removed_pct": (0, 100),
     "hold_over_minutes": (0, 24 * 60),
     "hold_under_minutes": (0, 24 * 60),
     "notes_hold_hours": (0, 48),
@@ -538,6 +570,7 @@ class ShortsLook:
     max_pause_s: float
     end_card: bool = False
     end_card_seconds: float = 4.5
+    min_face_px: int = 180  # the smallest camera box a reel shows
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -575,7 +608,8 @@ def looks(p: Publishing | None = None) -> Looks:
             screen_zoom=p.shorts_screen_zoom, speaker_layout=p.shorts_speaker_layout, hd=p.shorts_hd,
             loudness=p.shorts_loudness, target_lufs=p.loudness_target_lufs, denoise=p.audio_denoise,
             trim_pauses=p.shorts_trim_pauses, max_pause_s=p.shorts_max_pause_s,
-            end_card=p.shorts_end_card, end_card_seconds=p.shorts_end_card_seconds),
+            end_card=p.shorts_end_card, end_card_seconds=p.shorts_end_card_seconds,
+            min_face_px=p.reel_min_face_px),
         full=FullLook(loudness=p.full_loudness, target_lufs=p.loudness_target_lufs, hd=p.full_hd,
                       hook_overlay=p.full_hook_overlay),
     )

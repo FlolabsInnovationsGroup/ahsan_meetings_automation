@@ -1824,7 +1824,8 @@ function renderResults(job) {
     ? `Opens with ${opening}; the full meeting starts at ${clock(offset)}.`
     : "The cleaned meeting.")
     + (reel ? "" : " No highlights reel for this one.")
-    + ((job.outro_s || 0) > 0 ? " Ends with the outro." : "");
+    + ((job.outro_s || 0) > 0 ? " Ends with the outro." : "")
+    + (job.no_short_reason ? " " + job.no_short_reason : "");
 
   resultActionsEl.textContent = "";
   if (job.bundle_path) addLink(resultActionsEl, `/jobs/${id}/bundle`, "Download everything (.zip)", { download: true, primary: true });
@@ -1949,12 +1950,14 @@ async function renderPicks(jobId, canRender) {
   const reelCount = moments.filter((m) => m.in_highlights).length;
   picksSummaryEl.textContent =
     (reelS ? `Highlights reel: ${clock(reelS)} from ${reelCount} moments.` : "No highlights reel (not enough standout moments).") +
-    ` Shorts: ${(sel.shorts || []).length}. ${moments.length} candidate moments, best first.`;
+    ` Shorts: ${(sel.shorts || []).length}. ${moments.length} candidate moments, best first.` +
+    (sel.no_short_reason ? " " + sel.no_short_reason : "");
   picksBodyEl.innerHTML = "";
   moments.forEach((m) => {
     const tr = document.createElement("tr");
     cell(tr, `${clock(m.start)}–${clock(m.end)}`, "time");
-    cell(tr, String(Math.round(m.score)), "score");
+    // the AI's own score: m.score is only the rank, so the best of a dull meeting would show 10
+    cell(tr, String(Math.round(typeof m.raw_score === "number" ? m.raw_score : m.score)), "score");
     const what = cell(tr, "");
     const title = document.createElement("div");
     title.textContent = (m.title || "(untitled)") + (CATEGORY_LABELS[m.category] ? ` · ${CATEGORY_LABELS[m.category]}` : "");
@@ -2932,7 +2935,21 @@ const PUB_GROUPS = [
     ["max_days_ahead", "number", "Days ahead before a video waits for a person", "With no free time that soon, it is not uploaded; you press Publish."],
   ]],
   ["What is posted", [
-    ["shorts_per_meeting", "number", "Shorts per meeting", "The most to make; every Short must meet the quality bar. With the reel style a meeting gets one, or two when the second is just as strong."],
+    ["shorts_per_meeting", "number", "Shorts per meeting", "The most to make; every Short must meet the quality bar below. With the reel style a meeting gets one, or two when the second is about as strong."],
+    ["shorts_min_own_score", "select", "How strict the bar for a Short is", "The score the AI gives a moment by itself, 0 to 10. A meeting without a moment that good gets no Short, and the reason is shown.",
+      [["5", "5: relaxed, a Short from most meetings"], ["6", "6: a little relaxed"], ["7", "7: strict (recommended)"], ["8", "8: very strict, only the strong ones"], ["9", "9: only the best, many meetings get none"]]],
+    ["second_reel_min_own_score", "select", "Score a second reel needs", "A meeting gets a second reel only for a moment that scored at least this.",
+      [["7", "7: more second reels"], ["8", "8 (recommended)"], ["9", "9: hardly ever a second reel"]]],
+    ["second_reel_max_gap", "number", "How far the second reel may be behind the first (points)", "0-10. With 1, a first reel of 9 allows a second one of 8 or better."],
+    ["reel_no_plan", "select", "When the AI says a meeting has no reel in it", "The AI turns a moment down when a stranger could not follow it, or when it is only news about who did what. The next best moments are tried first.",
+      [["skip", "No reel this time, and say why (recommended)"], ["plain", "Make a plain reel of the best moment, without drawings"]]],
+    ["reel_max_tries", "number", "Moments tried for one reel", "1-6. When the AI turns a moment down the next best one is tried, up to this many. Each try is one short AI call."],
+    ["reel_low_camera", "select", "When a reel hardly shows its speaker", "The camera is off, too small, or no box carries the speaker's name for sure. Warn: it is posted and marked. Hold: it waits until you have looked at it.",
+      [["warn", "Post it, with a note (recommended)"], ["hold", "Hold it for me"]]],
+    ["reel_min_on_camera_pct", "number", "Hardly shows its speaker means less than (%)", "0-100. The share of the reel in which the speaker can be seen. Reels that show the shared screen are not counted. 0 = never."],
+    ["reel_min_face_px", "number", "Smallest camera box to show in a reel (pixels)", "60-640, measured in the recording. A smaller box would be a blur when it is enlarged: the reel draws the voice instead."],
+    ["hold_nothing_kept", "check", "Hold for a person when the AI kept nothing", "The video is then the whole uncut recording. Off: it is posted like any other."],
+    ["hold_over_removed_pct", "number", "Hold for a person when more than this was cut out (%)", "0-100, 0 = never hold. The share of what was said; pauses don't count."],
     ["hold_over_minutes", "number", "Hold for a person when the video is longer than (minutes)", "0 = never hold."],
     ["hold_under_minutes", "number", "Hold for a person when the video is shorter than (minutes)", "0 = never hold."],
     ["notes_hold_hours", "number", "Hours to wait for notes before the autopilot edits a meeting", "So you can add notes for the AI first. 0 = no wait; Start now skips it."],
@@ -3071,7 +3088,13 @@ function pubInput(name) { return document.getElementById("pub_" + name); }
 function pubFill(values) {
   PUB_GROUPS.forEach(([, fields]) => fields.forEach(([name, kind]) => {
     const el = pubInput(name);
-    if (el && name in values) { if (kind === "check") el.checked = !!values[name]; else el.value = values[name]; }
+    if (!el || !(name in values)) return;
+    if (kind === "check") { el.checked = !!values[name]; return; }
+    // a number that was set elsewhere (by chat) may not be among the choices
+    if (kind === "select" && ![...el.options].some((o) => o.value === String(values[name]))) {
+      const own = sideEl("option", "", String(values[name])); own.value = String(values[name]); el.appendChild(own);
+    }
+    el.value = values[name];
   }));
 }
 
@@ -3183,7 +3206,7 @@ async function savePublishing() {
   PUB_GROUPS.forEach(([, fields]) => fields.forEach(([name, kind]) => {
     const el = pubInput(name);
     if (kind === "check") changes[name] = el.checked;
-    else if (kind === "number") changes[name] = el.value.trim() === "" ? null : Number(el.value);
+    else if (kind === "number" || (pubDefaults && typeof pubDefaults[name] === "number")) changes[name] = el.value.trim() === "" ? null : Number(el.value);
     else changes[name] = el.value;
   }));
   let res, body;
@@ -3354,6 +3377,7 @@ function renderAutopilot(ap) {
     row.appendChild(sideEl("div", "state" + (m.state === "needs_attention" ? " attention" : ""), label));
     if (m.error && m.state === "skipped") row.appendChild(reasonBox(m.error));
     else if (m.error) row.appendChild(sideEl("div", "err", m.error));
+    if (m.no_short && m.state !== "skipped") row.appendChild(sideEl("div", "when", m.no_short));
     const acts = sideEl("div", "acts");
     // nothing on the never-post list can go up with one click: take it off the list first
     if (m.series_hold && m.series_key && m.state === "needs_attention" && !m.never_post) {
@@ -3409,6 +3433,7 @@ function historyRow(m) {
   row.appendChild(sideEl("div", "when", [day, m.team].filter(Boolean).join(" · ")));
   row.appendChild(sideEl("div", "state", m.label));
   if (m.state === "skipped" && m.reason) row.appendChild(reasonBox(m.reason));
+  if (m.no_short && m.state !== "skipped") row.appendChild(sideEl("div", "when", m.no_short));
   if (m.videos.length) {
     const links = sideEl("div", "acts");
     m.videos.forEach((v) => sideLink(links, v.url,

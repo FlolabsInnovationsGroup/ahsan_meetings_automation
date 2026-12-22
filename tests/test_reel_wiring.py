@@ -21,6 +21,7 @@ from edl.highlights import second_is_as_strong, select_shorts
 from ledger import files
 from publish import settings as pub_settings
 from reel.model import Board, Item, Storyboard
+from reel.storyboard import NotForReel
 from tests.test_pipeline import _make_job, _scored_meeting
 
 CLIP = ShortClip(index=1, moment_id=0, start=10.0, end=40.0, score=9, title="A title")
@@ -61,12 +62,12 @@ class Rig:
             raise self.plan_answer
         return self.plan_answer
 
-    def render(self, *, plan="rig", look="look", clip=CLIP, style="reel", width=1080, height=1920):
+    def render(self, *, plan="rig", look="look", clip=CLIP, style="reel", width=1080, height=1920, **kw):
         look = pub_settings.looks().shorts if look == "look" else look
         return sp.render_short_clip(Path("src.mp4"), Path("a.flac"), clip, None, WORDS, self.out,
                                     self.out.with_suffix(".srt"), self.out.parent / "work", None, width=width,
                                     height=height, style=style, look=look, index=clip.index,
-                                    reel_plan=self.plan if plan == "rig" else plan)
+                                    reel_plan=self.plan if plan == "rig" else plan, **kw)
 
 
 @pytest.fixture
@@ -110,12 +111,29 @@ def test_a_different_window_or_prompt_plans_again(rig, monkeypatch):
     assert len(rig.plans) == 3
 
 
-def test_a_no_reel_answer_is_saved_too(rig):
-    rig.plan_answer = None
+def test_a_no_reel_answer_makes_nothing_and_is_saved_too(rig):
+    rig.plan_answer = NotForReel("needs the meeting to make sense")
     for _ in range(2):
-        got = rig.render()
-        assert got.style == "reel" and rig.reels[-1]["storyboard"].boards == []
-    assert len(rig.plans) == 1
+        with pytest.raises(NotForReel, match="needs the meeting"):
+            rig.render()
+    assert len(rig.plans) == 1 and rig.reels == [] and rig.news == []
+
+
+def test_the_plans_of_the_moments_tried_before_stay_saved(rig):
+    second = CLIP.model_copy(update={"start": 100.0, "end": 130.0})
+    for _ in range(2):  # the first moment is turned down, the second takes its place: also in a re-render
+        rig.plan_answer = NotForReel("is only news about who did what")
+        with pytest.raises(NotForReel):
+            rig.render()
+        rig.plan_answer = STORYBOARD
+        rig.render(clip=second)
+    assert len(rig.plans) == 2 and len(rig.reels) == 2
+
+
+def test_a_turned_down_clip_can_still_be_made_plain_when_the_owner_wants_that(rig):
+    got = rig.render(plain_reason="needs the meeting to make sense")
+    assert got.style == "reel" and rig.plans == [] and rig.reels[-1]["storyboard"].boards == []
+    assert got.notes == ["reel made without drawings (needs the meeting to make sense)"]
 
 
 def test_a_damaged_saved_plan_is_planned_again(rig):
@@ -149,7 +167,7 @@ def test_without_a_plan_it_is_still_a_reel_just_without_drawings(rig, case):
     assert got.style == "reel" and not rig.news
     plain = rig.reels[-1]["storyboard"]
     assert plain.boards == [] and plain.keep == [(CLIP.start, CLIP.end)] and plain.hook == "A title"
-    assert got.notes == [f"reel made without drawings ({'the AI is down' if case == 'plan_raises' else 'the AI found no drawings for it'})"
+    assert got.notes == [f"reel made without drawings ({'the AI is down' if case == 'plan_raises' else 'the AI gave no usable plan'})"
                          ] or (case == "plan_raises" and "the AI is down" in got.notes[0])
 
 
@@ -332,7 +350,9 @@ def test_the_rule_in_one_place():
     first = Moment(id=0, start=0, end=1, first_index=0, last_index=0, score=9, stands_alone=9)
     near = first.model_copy(update={"score": 8.5, "stands_alone": 8})
     assert second_is_as_strong(first, near)
-    assert not second_is_as_strong(first, near.model_copy(update={"score": 8.4}))  # more than 0.5 behind
+    assert not second_is_as_strong(first, near.model_copy(update={"score": 8.4}), max_gap=0.5)
+    assert second_is_as_strong(first, near.model_copy(update={"score": 8.4}))  # the default: at most 1 behind
+    assert not second_is_as_strong(first.model_copy(update={"score": 9.5}), near.model_copy(update={"score": 8.4}))
     assert not second_is_as_strong(first, near.model_copy(update={"stands_alone": 7.9}))
     assert not second_is_as_strong(first, near.model_copy(update={"stands_alone": None}))
     low = first.model_copy(update={"score": 7.8, "stands_alone": 9})
@@ -345,18 +365,18 @@ def test_the_default_is_one_reel_and_a_second_only_when_just_as_strong():
     assert pub_settings.DEFAULTS.shorts_per_meeting == 2 and pub_settings.DEFAULTS.shorts_style == "reel"
     assert _shorts([(9, 9), (8.6, 9)]) == [0, 1]
     assert _shorts([(9, 9), (7.9, 9)]) == [0]
-    assert _shorts([(9, 9), (8.4, 9)]) == [0]
+    assert _shorts([(9.5, 9), (8.4, 9)]) == [0]
     assert _shorts([(9, 9), (8.8, 7.5)]) == [0]
     assert _shorts([(9, 9)]) == [0]
     assert _shorts([]) == []
 
 
 def test_a_weak_second_does_not_block_a_strong_third():
-    assert _shorts([(9, 9), (8, 9), (8.7, 9)], per=3) == [0, 2]
+    assert _shorts([(9, 9), (8.7, 7), (8.6, 9)], per=3) == [0, 2]
 
 
 def test_with_a_higher_cap_every_short_after_the_first_must_be_as_strong():
-    assert _shorts([(9, 9), (8.9, 9), (8.6, 9), (8.2, 9)], per=5) == [0, 1, 2]
+    assert _shorts([(9.4, 9), (8.9, 9), (8.6, 9), (8.2, 9)], per=5) == [0, 1, 2]
 
 
 def test_other_styles_are_unchanged():

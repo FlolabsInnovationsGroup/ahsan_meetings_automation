@@ -159,6 +159,7 @@ def _keep(job: JobRecord, old: bool) -> None:
                 meeting_id=meeting_id, team_key=team_key, team=team, date=job.meeting_date,
                 duration_s=round(minutes * 60, 1) if minutes > 0 else None,
                 final_s=final.duration_s if final else None,
+                no_short_reason=job.no_short_reason or None,
                 topics=_dump(_topics(job)) if here else None, chapters=_dump(_chapters(job)) if here else None,
                 speaker_count=len(names) or None,
                 speakers=_dump(names) if publishing.current().buddy_share_speaker_names else None,
@@ -194,7 +195,10 @@ def _keep_reel(con, job: JobRecord, index: int, info, row: dict, words, cover: f
     title = " ".join(((info.title if info else "") or (state.title if state else "")).split())
     if not title and not (before or {}).get("title"):
         title = f"Clip {index}"
-    text = _said(words, info.source_start, info.source_end) or info.text if info else ""
+    text = ""
+    if info is not None:  # a reel cuts words out of its window: only the ones left in it are its words
+        window = "" if info.style == "reel" and info.text else _said(words, info.source_start, info.source_end)
+        text = window or info.text
     changed = db.save(
         con, "reel", (reel_id,), job_id=job.job_id, idx=index, title=title or None,
         hook=" ".join(str(row.get("screen_hook_shown") or row.get("screen_hook") or row.get("hook") or "").split()) or None,
@@ -231,6 +235,7 @@ def _keep_videos(con, job: JobRecord, rendered: set[int], rows: dict, old: bool,
             "hook": " ".join(str(row.get("screen_hook_shown") or row.get("screen_hook") or "").split()) or None,
             "short_style": row.get("style") or None, "layout": row.get("layout") or None,
             "own_score": _score(row.get("own_score")), "on_camera_share": _number(row.get("on_camera")),
+            "quality_state": row.get("quality_state") or None, "quality_notes": _dump(row.get("quality_notes")),
             "duration_s": artifact.duration_s if artifact is not None else None,
         }
         upload = _upload_of(job, kind, index)
@@ -493,3 +498,13 @@ def names_from_jobs() -> None:
                 names = _speakers(_read_json(get_settings().jobs_dir / row["job_id"] / "transcript.json"))
                 db.save(con, "meeting", (row["job_id"],), speakers=_dump(names))
 
+
+def no_short_reasons(sources: list[str]) -> dict[str, str]:
+    """source ("zoom:<uuid>") -> why its newest edit has no Short, for those that have none."""
+    if not sources:
+        return {}
+    marks = ",".join("?" * len(sources))
+    with db.connect() as con:
+        rows = db.rows(con, f"SELECT source, no_short_reason FROM meeting WHERE replaced_at IS NULL AND source IN "
+                            f"({marks}) ORDER BY finished_at", *sources)
+    return {row["source"]: row["no_short_reason"] for row in rows if row["no_short_reason"]}

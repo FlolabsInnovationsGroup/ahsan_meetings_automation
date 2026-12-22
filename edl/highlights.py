@@ -14,9 +14,11 @@ tested and tuned in isolation:
    reel and a cap on funny moments; over-long moments are trimmed around
    their best sentence; then chronological. Less than `min_total_s` of
    material -> no reel.
-4. `select_shorts`: short-worthy moments, preferred (learning) categories
+4. `select_shorts`: short-worthy moments the AI itself scored high enough
+   (own_score: the rank only orders them), preferred (learning) categories
    first, each widened/trimmed at sentence boundaries to
-   shorts_min_s..shorts_max_s.
+   shorts_min_s..shorts_max_s. `ranked_shorts` gives the spares too, and
+   `why_no_short` says in plain words why a meeting has none.
 
 These rules came out of a review of the real 98-minute meeting: the first
 version used a 7 -> 6 -> 5 -> 4 threshold ladder, kept only single sentences
@@ -255,34 +257,42 @@ LEARNING_CATEGORIES = ("concept", "new_architecture", "new_feature", "insight")
 # category (e.g. funny) needs the higher bar
 _STANDS_ALONE = 7.0
 _OTHER_STANDS_ALONE = 8.0
-# The quality bar for a Short: every moment that meets it is used (up to the
-# owner's "Shorts per meeting" cap): short-worthy, score >= 7 and, when known,
-# stands_alone >= 7.
-_SHORT_MIN_SCORE = 7.0
 # a Short ends on a line that finishes a sentence
 _SENTENCE_END = re.compile(r"[.!?][\"')\]]*$")
 # seconds kept after the last line's end (its end time is an estimate)
 SHORT_TAIL_PAD_S = 0.5
-# a Short longer than the normal cap needs this re-rank score and stands_alone
+# a Short longer than the normal cap needs this own score and stands_alone
 _LONG_MIN_SCORE = 8.0
 
 
-# With the reel style a Short after the first is only worth making when it is
-# about as strong as the first one
-_REEL_MIN_SCORE = 8.0
-_REEL_SCORE_GAP = 0.5
+# a second reel must stand alone at least this well
+_REEL_STANDS_ALONE = 8.0
 
 
-def second_is_as_strong(first, candidate) -> bool:
-    """Whether `candidate` may follow `first` as another reel (anything with
-    .score and .stands_alone): both stand-alone and re-rank scores at least 8,
-    the score within 0.5 of the first's. An unknown stands_alone only counts
-    when the first one's is unknown too (no re-rank to judge by)."""
-    if candidate.score < _REEL_MIN_SCORE or first.score - candidate.score > _REEL_SCORE_GAP:
+def own_score(item) -> float:
+    """What the AI itself gave a Moment or a ShortClip, 0 to 10. `score` is the
+    rank among the meeting's moments (calibrate_by_rank): the best moment of a
+    dull meeting always ranks 10, so only this one says whether it is any good."""
+    own = item.own_score if isinstance(item, ShortClip) else item.raw_score
+    return float(item.score if own is None else own)
+
+
+def second_is_as_strong(first, candidate, *, min_score: float | None = None, max_gap: float | None = None) -> bool:
+    """Whether `candidate` may follow `first` as another reel (Moments or
+    ShortClips): with the reel style a second one is only worth making when it
+    is about as strong. Its own score is at least `min_score` and at most
+    `max_gap` behind the first one's (default: the owner's settings), and it
+    stands alone (>= 8). An unknown stands_alone only counts when the first
+    one's is unknown too (no re-rank to judge by)."""
+    from publish.settings import current as publishing
+
+    min_score = publishing().second_reel_min_own_score if min_score is None else min_score
+    max_gap = publishing().second_reel_max_gap if max_gap is None else max_gap
+    if own_score(candidate) < min_score or own_score(first) - own_score(candidate) > max_gap:
         return False
     if candidate.stands_alone is None:
         return first.stands_alone is None
-    return candidate.stands_alone >= _REEL_MIN_SCORE
+    return candidate.stands_alone >= _REEL_STANDS_ALONE
 
 
 def _ends_sentence(j: SegmentJudgment) -> bool:
@@ -316,7 +326,49 @@ def _finish_sentence(first: int, last: int, judgments: list[SegmentJudgment], mi
     return None
 
 
-def select_shorts(
+def select_shorts(moments: list[Moment], judgments: list[SegmentJudgment], **kw) -> list[ShortClip]:
+    """The Shorts to make, best first (ranked_shorts without the spares)."""
+    return ranked_shorts(moments, judgments, **kw)[0]
+
+
+def _bar(moments: list[Moment], preferred_categories, min_score: float) -> list[Moment]:
+    """The moments good enough for a Short. Without a re-rank (no moment is
+    marked reranked) preferred-category moments stand in for the missing
+    short-worthy flag. A moment that only works with the rest of the meeting is
+    not a Short: it must stand on its own (>= 7), one of another category (e.g.
+    funny) even more so (>= 8); an unknown stands_alone changes nothing."""
+    if any(m.reranked for m in moments):
+        pool = [m for m in moments if m.short_worthy]
+    else:
+        pool = [m for m in moments if m.category in preferred_categories]
+    return [m for m in pool if own_score(m) >= min_score and _stands_alone(m, preferred_categories)]
+
+
+def _stands_alone(m: Moment, preferred_categories) -> bool:
+    need = _STANDS_ALONE if m.category in preferred_categories else _OTHER_STANDS_ALONE
+    return m.stands_alone is None or m.stands_alone >= need
+
+
+def why_no_short(moments: list[Moment], preferred_categories=LEARNING_CATEGORIES, min_score: float | None = None) -> str:
+    """Why this meeting has no Short, as the end of a sentence that starts with
+    "the best moment"; "" when there was no moment at all."""
+    from publish.settings import current as publishing
+
+    min_score = publishing().shorts_min_own_score if min_score is None else min_score
+    if not moments:
+        return ""
+    best = max(moments, key=lambda m: (own_score(m), m.score))
+    if own_score(best) < min_score:
+        return f"scored {own_score(best):g} out of 10, and the bar is {min_score:g}"
+    good = [m for m in moments if own_score(m) >= min_score]
+    if not any(_stands_alone(m, preferred_categories) for m in good):
+        return "needs the meeting to make sense"
+    if not _bar(moments, preferred_categories, min_score):
+        return "is not one for people outside the team"
+    return "can't be cut to a length that starts and ends on whole sentences"
+
+
+def ranked_shorts(
     moments: list[Moment],
     judgments: list[SegmentJudgment],
     *,
@@ -324,15 +376,17 @@ def select_shorts(
     min_s: float = 20.0,
     max_s: float = 60.0,
     preferred_categories: list[str] | tuple[str, ...] = LEARNING_CATEGORIES,
-    min_score: float = _SHORT_MIN_SCORE,
+    min_score: float | None = None,
     tail_pad_s: float = SHORT_TAIL_PAD_S,
     long_max_s: float | None = None,
-) -> list[ShortClip]:
-    """Short-worthy moments, preferred categories first (by score) — by
-    default the ones people learn from — then any other short-worthy moment
-    (e.g. a funny one) by score; short_01 is the best preferred one. When the
-    re-rank did not run (no moment is marked reranked), preferred-category
-    moments above `min_score` stand in for the missing short-worthy flag.
+) -> tuple[list[ShortClip], list[ShortClip]]:
+    """(the Shorts to make, the spares), both best first.
+
+    Only moments that meet the bar (_bar) with an own score of at least
+    `min_score` (default: the owner's shorts_min_own_score); preferred
+    categories come first (by rank score) — by default the ones people learn
+    from — then any other short-worthy moment (e.g. a funny one); short_01 is
+    the best preferred one.
     Each window is widened with neighbouring sentences to >= `min_s`,
     trimmed to <= `max_s` from the side farther from the moment's core, and
     stripped of filler at either end. Shorts never overlap. A short may
@@ -340,9 +394,13 @@ def select_shorts(
     ends on removed filler/small talk/housekeeping. `long_max_s` (speech
     seconds, the end card already taken off): a moment that needs more than
     `max_s` to be a complete thought may run up to it, only when it is
-    high quality (score >= 8 and stands_alone >= 8); the Short is then marked
+    high quality (own score >= 8 and stands_alone >= 8); the Short is then marked
     length_type "long". Every other moment is trimmed to its last full
-    sentence within `max_s`, or dropped."""
+    sentence within `max_s`, or dropped.
+
+    The spares meet the bar as well but were not picked: too many, not as strong
+    as the first (reel style), or on top of a picked one. When a picked one turns
+    out to be unfit (outputs.py), the next that fits takes its place."""
     # The quality bar decides how many Shorts there are; the owner's "Shorts
     # per meeting" is only the most to make (imported late: the publish
     # package pulls in the whole app). `count` can only lower that cap.
@@ -351,19 +409,11 @@ def select_shorts(
     cap = publishing().shorts_per_meeting
     count = cap if count is None else min(count, cap)
     if count <= 0 or not judgments:
-        return []
+        return [], []
     reel = publishing().shorts_style == "reel"
     if reel:
         long_max_s = None  # a reel is never longer than the standard maximum
-    if any(m.reranked for m in moments):
-        pool = [m for m in moments if m.short_worthy and m.score >= min_score]
-    else:
-        pool = [m for m in moments if m.category in preferred_categories and m.score >= min_score]
-    # A moment that only works with the rest of the meeting is not a Short:
-    # it must stand on its own (>= 7), one of another category (e.g. funny)
-    # even more so (>= 8). Without the re-rank's stands_alone nothing changes.
-    pool = [m for m in pool if m.stands_alone is None
-            or m.stands_alone >= (_STANDS_ALONE if m.category in preferred_categories else _OTHER_STANDS_ALONE)]
+    pool = _bar(moments, preferred_categories, publishing().shorts_min_own_score if min_score is None else min_score)
 
     def rank(m: Moment):
         # stands-alone moments first, then learning categories, then the score
@@ -371,46 +421,49 @@ def select_shorts(
         return (tier, m.category not in preferred_categories, -m.score, m.start)
 
     shorts: list[ShortClip] = []
-    first_moment: Moment | None = None
+    spares: list[ShortClip] = []
     for m in sorted(pool, key=rank):
-        if len(shorts) >= count:
-            break
-        if reel and first_moment is not None and not second_is_as_strong(first_moment, m):
+        clip = _short_clip(m, judgments, min_s, max_s, long_max_s, tail_pad_s)
+        if clip is None:
             continue
-        cap = max_s
-        if (long_max_s and long_max_s > max_s and m.score >= _LONG_MIN_SCORE
-                and m.stands_alone is not None and m.stands_alone >= _LONG_MIN_SCORE
-                and judgments[m.last_index].end - judgments[m.first_index].start > max_s):
-            cap = long_max_s
-        window = _fit_window(m.first_index, m.last_index, judgments, min_s, cap, m.peak_index)
-        if window is None:
-            continue
-        first, last = _strip_junk(*window, judgments, min_s, keep=m.peak_index)
-        first = _short_start_index(m, first, last, judgments, min_s)
-        # a Short never ends mid-sentence (and the end card, if any, was
-        # already taken off max_s by the caller)
-        fin = _finish_sentence(first, last, judgments, min_s, cap)
-        if fin is None:
-            continue
-        last = fin
-        start, end = judgments[first].start, judgments[last].end
-        if end - start < min_s or end - start > cap:
-            continue
-        length_type = "long" if end - start > max_s else "standard"
-        # end times are estimates: a short tail pad, never into the next line
-        pad_to = end + max(0.0, tail_pad_s)
-        if last + 1 < len(judgments):
-            pad_to = min(pad_to, judgments[last + 1].start)
-        end = max(end, min(pad_to, start + (cap if length_type == "long" else max_s)))
-        if any(start < s.end and s.start < end for s in shorts):
-            continue
-        first_moment = first_moment or m
-        shorts.append(ShortClip(index=0, moment_id=m.id, start=start, end=end, score=m.score,
-                                category=m.category, title=m.title, hook=m.hook,
-                                screen_hook=m.screen_hook, stands_alone=m.stands_alone,
-                                length_type=length_type))
+        picked = (len(shorts) < count and not (reel and shorts and not second_is_as_strong(shorts[0], clip))
+                  and not any(_overlaps(clip, s) for s in shorts))
+        (shorts if picked else spares).append(clip)
     # numbered in pick order: preferred (learning) shorts first, best first
-    return [s.model_copy(update={"index": k + 1}) for k, s in enumerate(shorts)]
+    return [s.model_copy(update={"index": k + 1}) for k, s in enumerate(shorts)], spares
+
+
+def _short_clip(m: Moment, judgments: list[SegmentJudgment], min_s: float, max_s: float, long_max_s: float | None,
+                tail_pad_s: float) -> ShortClip | None:
+    """The window of one moment, or None when none fits (see ranked_shorts)."""
+    cap = max_s
+    if (long_max_s and long_max_s > max_s and own_score(m) >= _LONG_MIN_SCORE
+            and m.stands_alone is not None and m.stands_alone >= _LONG_MIN_SCORE
+            and judgments[m.last_index].end - judgments[m.first_index].start > max_s):
+        cap = long_max_s
+    window = _fit_window(m.first_index, m.last_index, judgments, min_s, cap, m.peak_index)
+    if window is None:
+        return None
+    first, last = _strip_junk(*window, judgments, min_s, keep=m.peak_index)
+    first = _short_start_index(m, first, last, judgments, min_s)
+    # a Short never ends mid-sentence (and the end card, if any, was
+    # already taken off max_s by the caller)
+    fin = _finish_sentence(first, last, judgments, min_s, cap)
+    if fin is None:
+        return None
+    last = fin
+    start, end = judgments[first].start, judgments[last].end
+    if end - start < min_s or end - start > cap:
+        return None
+    length_type = "long" if end - start > max_s else "standard"
+    # end times are estimates: a short tail pad, never into the next line
+    pad_to = end + max(0.0, tail_pad_s)
+    if last + 1 < len(judgments):
+        pad_to = min(pad_to, judgments[last + 1].start)
+    end = max(end, min(pad_to, start + (cap if length_type == "long" else max_s)))
+    return ShortClip(index=0, moment_id=m.id, start=start, end=end, score=m.score, own_score=own_score(m),
+                     category=m.category, title=m.title, hook=m.hook,
+                     screen_hook=m.screen_hook, stands_alone=m.stands_alone, length_type=length_type)
 
 
 def _short_start_index(m: Moment, first: int, last: int, judgments: list[SegmentJudgment], min_s: float) -> int:

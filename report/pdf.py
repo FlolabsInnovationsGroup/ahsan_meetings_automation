@@ -66,6 +66,7 @@ class ReportData:
     highlights: list[tuple[float, float, float, str]] = field(default_factory=list)
     # (file, source start, source end, title, hook)
     shorts: list[tuple[str, float, float, str, str]] = field(default_factory=list)
+    no_short_reason: str = ""  # why there is none, in one sentence
     chapters: str = ""
     # (name, status, duration_s, bytes, reason)
     artifacts: list[tuple[str, str, float | None, int | None, str]] = field(default_factory=list)
@@ -230,8 +231,8 @@ def build_report(path: Path, data: ReportData, *, font: Path | None = None, bold
             rows.append([P(name), P(f"{fmt_clock(s)}–{fmt_clock(e)}"), P(f"{e - s:.0f}s"), Paragraph(text, s_cell)])
         story.append(table(rows, [36 * mm, 30 * mm, 16 * mm, width - 82 * mm]))
     else:
-        story.append(Paragraph("No shorts: nothing in this meeting stood out as a stand-alone moment to post.",
-                               s_body))
+        story.append(Paragraph(_esc(data.no_short_reason or "No shorts: nothing in this meeting stood out as a "
+                                    "stand-alone moment to post."), s_body))
 
     # ---- chapters
     if data.chapters.strip():

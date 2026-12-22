@@ -44,6 +44,7 @@ from core.models import (
     Word,
 )
 from core.proc import stream_checked
+from core.said import unsaid
 from core.timeline import (
     AUDIO_RATE,
     fmt_clock,
@@ -63,6 +64,7 @@ from .captions import (
     caption_cues,
     choose_hook,
     srt_text,
+    timed_words,
 )
 from .endcard import render_end_card
 from .ffmpeg_wrapper import (
@@ -550,6 +552,10 @@ class ShortResult:
     # apps ("" in clean_problem: none was needed, or it was made)
     clean_path: Path | None = None
     clean_problem: str = ""
+    said: str = ""  # the words left in a reel ("" = everything said in the clip)
+    # what the checks say: "" (nothing to say), "warn", or "hold" (a person looks first)
+    quality_state: str = ""
+    quality_notes: list[str] = field(default_factory=list)
 
 
 def clean_name(short: Path) -> Path:
@@ -707,18 +713,22 @@ def render_short_clip(
     card_title: str = "",
     card_picture: Path | None = None,
     reel_plan: Callable | None = None,
+    plain_reason: str = "",
 ) -> ShortResult:
     """One vertical short cut from the SOURCE at [clip.start, clip.end]
     (plan D7): blurred background, captions burned in (and written as .srt),
     audio from the FLAC with short fades. Frame-exact, asserted. With
     style='new' (and a look) the new Shorts look is rendered instead; with
     style='reel' (and a look and a `reel_plan`) the reel: the speaker on white
-    over drawings. Whatever stops a reel falls back to the new look."""
+    over drawings. A technical failure of the reel falls back to the new look;
+    a plan that says "this is no reel" raises reel.storyboard.NotForReel, unless
+    `plain_reason` (what it said before) asks for the reel without drawings."""
     if style == "reel":
         return _render_short_reel(source, audio_flac, clip, media, words, out_path, srt_path, work_dir, font,
                                   width=width, height=height, burn_captions=burn_captions, look=look,
                                   recording_type=recording_type, job_id=job_id, index=index, silences=silences,
-                                  card_title=card_title, card_picture=card_picture, reel_plan=reel_plan)
+                                  card_title=card_title, card_picture=card_picture, reel_plan=reel_plan,
+                                  plain_reason=plain_reason)
     if style == "new" and look is not None:
         return _render_short_new(source, audio_flac, clip, media, words, out_path, srt_path, work_dir, font,
                                  width=width, height=height, burn_captions=burn_captions, look=look,
@@ -741,7 +751,7 @@ def render_short_clip(
         subtitles = ""
         if burn_captions and font is not None:
             ass = work_dir / "captions.ass"
-            ass.write_text(ass_document(cues, title=clip.title, duration_s=end_s - start_s,
+            ass.write_text(ass_document(cues, title=_said_in(clip, words, clip.title), duration_s=end_s - start_s,
                                         font_family=font_family(font), width=width, height=height),
                            encoding="utf-8")
             subtitles = subtitles_filter(ass, font.parent)
@@ -766,29 +776,43 @@ def render_short_clip(
 
 
 class _NoReel(Exception):
-    """The clip gets no reel (the AI saw none in it, or there is nothing to plan it with)."""
+    """The reel look can't be made here (nothing to plan it with, no look settings)."""
 
 
 REEL_MIN_S = 15.0
 
 
-def _plain_storyboard(clip: ShortClip):
+def _said_in(clip: ShortClip, words: list[Word], text: str | None) -> str:
+    """`text` for the picture of this clip, "" when it states a number or a name
+    nobody said in it."""
+    if not text:
+        return ""
+    # word times are estimates here, so the words at the edges count as well
+    spoken = " ".join(t for _, t, a, b in timed_words(words, None, clip.start, clip.end)
+                      if clip.start - 0.5 <= (a + b) / 2 < clip.end + 0.5)
+    return "" if unsaid(text, spoken) else text
+
+
+def _plain_storyboard(clip: ShortClip, words: list[Word]):
     """A reel without a plan: the whole window, no drawings, the clip's own hook on top."""
     from reel.model import Storyboard
     from reel.storyboard import HOOK_CHARS, HOOK_WORDS, _text
 
-    hook = _text(choose_hook(clip.screen_hook, clip.title), HOOK_CHARS, HOOK_WORDS, sentence=True)
-    return Storyboard(keep=[(clip.start, clip.end)], boards=[], hook=hook)
+    hook = _said_in(clip, words, clip.screen_hook) or _said_in(clip, words, choose_hook(None, clip.title))
+    return Storyboard(keep=[(clip.start, clip.end)], boards=[],
+                      hook=_text(hook, HOOK_CHARS, HOOK_WORDS, sentence=True))
 
 
 def _reel_storyboard(clip: ShortClip, words: list[Word], word_times: dict, reel_plan: Callable, out_path: Path,
                      max_s: float):
     """The reel's storyboard, from the file next to the Short (shorts/reel_NN.json)
     when it was planned for this very window and prompt: a re-render costs
-    nothing. A "no reel" answer is saved too. Nothing else lists or uploads the
+    nothing. "This is no reel" is saved too (and raised as NotForReel), so are the
+    plans of the moments tried before this one. Nothing else lists or uploads the
     file (only registered artifacts are bundled)."""
     from reel.model import Storyboard
     from reel.prompt import PROMPT_VERSION
+    from reel.storyboard import NotForReel
 
     cache = out_path.parent / f"reel_{clip.index:02d}.json"
     key = {"version": PROMPT_VERSION, "start": round(clip.start, 3), "end": round(clip.end, 3),
@@ -796,28 +820,46 @@ def _reel_storyboard(clip: ShortClip, words: list[Word], word_times: dict, reel_
     notes_hash = getattr(reel_plan, "notes_hash", "")
     if notes_hash:  # only with notes, so plans saved before them stay valid
         key["notes"] = notes_hash
+    earlier: list[dict] = []
     try:
         saved = json.loads(cache.read_text(encoding="utf-8"))
-        if saved.get("key") == key:
-            return Storyboard.from_dict(saved["storyboard"]) if saved.get("storyboard") else None
-    except (OSError, ValueError, KeyError, TypeError):
+        earlier = [entry for entry in [saved, *saved.pop("earlier", [])] if "storyboard" in entry]
+        found = next((entry for entry in earlier if entry.get("key") == key), None)
+        if found is not None:
+            if found.get("no_reel"):
+                raise NotForReel(str(found["no_reel"]))
+            return Storyboard.from_dict(found["storyboard"]) if found["storyboard"] else None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass  # no usable saved plan: plan again
-    storyboard = reel_plan(clip, words, word_times, max_s)
+    storyboard, refused = None, None
+    try:
+        storyboard = reel_plan(clip, words, word_times, max_s)
+    except NotForReel as exc:
+        refused = exc
+    entry = {"key": key, "storyboard": storyboard.as_dict() if storyboard else None,
+             **({"no_reel": str(refused)} if refused is not None else {}), "earlier": earlier[:MAX_SAVED_PLANS]}
     try:
         cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_text(json.dumps({"key": key, "storyboard": storyboard.as_dict() if storyboard else None}),
-                         encoding="utf-8")
+        cache.write_text(json.dumps(entry), encoding="utf-8")
     except OSError as exc:
         logger.warning("short %s: reel plan not saved: %s", clip.index, exc)
+    if refused is not None:
+        raise refused
     return storyboard
+
+
+MAX_SAVED_PLANS = 8  # of the moments tried before, in the same file
 
 
 def _render_short_reel(source, audio_flac, clip, media, words, out_path, srt_path, work_dir, font, *, width, height,
                        burn_captions, look, recording_type, job_id, index, silences, card_title, card_picture,
-                       reel_plan) -> ShortResult:
-    """The reel look, or (with a note on the result) the new look when a reel
-    cannot be made: no plan, no look settings, an AI or render error. Only what
-    is_fatal says (cancelled, disk full...) is raised."""
+                       reel_plan, plain_reason="") -> ShortResult:
+    """The reel look. With a note on the result: without drawings when the AI gave
+    no plan, the new look when the reel itself can't be made. Raised is only what
+    is_fatal says (cancelled, disk full...) and NotForReel: a clip the plan calls
+    unfit is not made at all, unless `plain_reason` is given."""
+    from reel.storyboard import NotForReel
+
     try:
         if look is None:
             raise _NoReel("no look settings")
@@ -826,18 +868,19 @@ def _render_short_reel(source, audio_flac, clip, media, words, out_path, srt_pat
         card_s = look.end_card_seconds if getattr(look, "end_card", False) else 0.0
         max_s = max(REEL_MIN_S, get_settings().shorts_max_s - card_s)
         word_times = _aligned_times(audio_flac, words, clip.start, clip.end)
-        plain = ""
+        plain, storyboard = plain_reason, None
         try:
-            storyboard = _reel_storyboard(clip, words, word_times, reel_plan, out_path, max_s)
+            if not plain_reason:
+                storyboard = _reel_storyboard(clip, words, word_times, reel_plan, out_path, max_s)
         except Exception as exc:
-            if is_fatal(exc):
+            if is_fatal(exc) or isinstance(exc, NotForReel):
                 raise
             logger.exception("short %s: the reel could not be planned", clip.index)
             storyboard, plain = None, f"{type(exc).__name__}: {exc}"
         if storyboard is None:
             # still a reel, without drawings: the speaker on white and the captions
-            storyboard = _plain_storyboard(clip)
-            plain = " ".join((plain or "the AI found no drawings for it").split())[:90]
+            storyboard = _plain_storyboard(clip, words)
+            plain = " ".join((plain or "the AI gave no usable plan").split())[:90]
         from reel.render import render_reel
 
         result = render_reel(source, audio_flac, clip, media, words, out_path, srt_path, work_dir,
@@ -847,7 +890,7 @@ def _render_short_reel(source, audio_flac, clip, media, words, out_path, srt_pat
             result.notes.append(f"reel made without drawings ({plain})")
         return result
     except Exception as exc:
-        if is_fatal(exc):
+        if is_fatal(exc) or isinstance(exc, NotForReel):
             raise
         reason = str(exc) if isinstance(exc, _NoReel) else f"{type(exc).__name__}: {exc}"
         reason = " ".join(reason.split())[:90]
@@ -955,7 +998,8 @@ def _render_short_new(
     if len(spans) > 1:  # captions follow the picture: cues move up over the removed pauses
         cues = remap_cues(cues, [(float(Fraction(a - s) / fps), float(Fraction(b - s) / fps)) for a, b in spans])
     out_s = float(Fraction(frames) / fps)
-    hook = choose_hook(clip.screen_hook, clip.title)
+    title = _said_in(clip, words, clip.title)
+    hook = choose_hook(_said_in(clip, words, clip.screen_hook), title)
     work_dir.mkdir(parents=True, exist_ok=True)
     try:
         srt_tmp = work_dir / "captions.srt"  # the plain captions, no hook
@@ -964,7 +1008,7 @@ def _render_short_new(
         if burn_captions and font is not None:
             ass = work_dir / "captions.ass"
             # ass_document_new wraps every cue to two rows itself (cap_two_lines)
-            ass.write_text(ass_document_new(cues, hook=hook, title=clip.title, end_line=look.end_line,
+            ass.write_text(ass_document_new(cues, hook=hook, title=title, end_line=look.end_line,
                                             duration_s=out_s + float(Fraction(card_frames) / fps), look=look,
                                             font_family=font_family(font), width=width, height=height,
                                             card_s=float(Fraction(card_frames) / fps)),
@@ -985,7 +1029,7 @@ def _render_short_new(
                 card_frames = card_samples = 0
                 if subtitles:  # the end line / title timing assumed the card
                     ass = work_dir / "captions.ass"
-                    ass.write_text(ass_document_new(cues, hook=hook, title=clip.title, end_line=look.end_line,
+                    ass.write_text(ass_document_new(cues, hook=hook, title=title, end_line=look.end_line,
                                                     duration_s=out_s, look=look, font_family=font_family(font),
                                                     width=width, height=height), encoding="utf-8")
         if len(spans) > 1:
@@ -1013,7 +1057,7 @@ def _render_short_new(
         if subtitles and not card_frames and look.end_line.strip():
             clean_tmp = work_dir / "clean.mp4"
             try:
-                ass.write_text(ass_document_new(cues, hook=hook, title=clip.title, end_line="", duration_s=out_s,
+                ass.write_text(ass_document_new(cues, hook=hook, title=title, end_line="", duration_s=out_s,
                                                 look=look, font_family=font_family(font), width=width,
                                                 height=height), encoding="utf-8")
                 render_short(source, audio_flac, *render_arg, graph, work_dir / "clean_graph.txt", clean_tmp, fps,

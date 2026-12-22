@@ -106,6 +106,36 @@ def test_grounded_title_is_kept_and_no_text_is_trusted():
     assert describe._best_moment(_job(rows=rows))[0] == "Moving the session store to Redis"
 
 
+def test_a_name_nobody_said_is_not_a_title():
+    text = "the camera calibration drift got worse over the last week"
+    assert not describe._grounded("Camera calibration drift at Initech", text)
+    assert not describe._grounded("Camera calibration drift on the ESP32", text)
+    assert describe._grounded("Camera Calibration Drift", text)  # a capital on every word says nothing
+
+
+def test_a_short_title_with_a_made_up_number_gives_way_to_the_clips_own_words():
+    text = "the cache cut our costs last week"
+    (info,) = describe.load_shorts(_job(rows=[{**_row(1, title="Saves 90% of cost", text=text),
+                                               "screen_hook": "The cache cut our costs"}]))
+    assert info.title == "The cache cut our costs" and describe.short_held(info, _job(rows=[])) is None
+    (info,) = describe.load_shorts(_job(rows=[_row(1, title="Saves 90% of cost", text=text)]))
+    assert info.title == "" and "title" in describe.short_held(info, _job(rows=[]))
+
+
+def test_the_full_videos_title_says_only_what_was_kept():
+    job = _job(rows=[])
+    folder = get_settings().jobs_dir / job.job_id
+    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    (folder / "clean_transcript.json").write_text(json.dumps([
+        {"word": "The session store moved to Redis last week.", "start": 0, "end": 4, "speaker": "A"}]), encoding="utf-8")
+    manifest["highlights"] = [
+        {"final_at_s": 10, "source_start": 5, "source_end": 25, "title": "Session store cuts costs by 90%"},
+        {"final_at_s": 30, "source_start": 30, "source_end": 50, "title": "The session store left Kafka behind"},
+        {"final_at_s": 50, "source_start": 60, "source_end": 80, "title": "Why the session store moved to Redis"}]
+    (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    assert describe.full_title(job).startswith("Why the session store moved to Redis | ")
+
+
 def test_with_no_usable_moment_a_chapter_title_leads():
     # a chapter about a real subject beats "<meeting> — <day>", which nobody searches for
     rows = [_row(1, text="nothing related whatsoever here")]
@@ -238,7 +268,7 @@ def test_a_number_the_clip_said_passes_digits_or_words():
     assert describe._grounded("Latency drops to 800 milliseconds", "latency drops to 800 milliseconds now")
     assert describe._grounded("Three cameras drift", "the three cameras drift apart")
     assert describe._grounded("Cameras drift after 3 hours", "the cameras drift after three hours")
-    assert describe._grounded("ESP32 camera drift", "the camera drift is bad")  # ESP32 is a name, not a number
+    assert describe._grounded("ESP32 camera drift", "the ESP 32 camera drift is bad")  # a name, not the number 32
 
 
 def test_ordinals_are_not_numbers_the_clip_has_to_say():

@@ -33,6 +33,7 @@ _TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
         "team_key TEXT", "team TEXT",
         "date TEXT", "duration_s REAL", "final_s REAL",
         "topics TEXT",  # JSON list
+        "no_short_reason TEXT",  # why it has no Short, in one sentence (a normal result)
         "speaker_count INTEGER",
         "speakers TEXT",  # JSON list, only while the owner shares names
         "chapters TEXT",  # JSON [[seconds, title]]
@@ -61,6 +62,7 @@ _TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
         "job_id TEXT NOT NULL", "kind TEXT NOT NULL", "idx INTEGER NOT NULL",  # idx 0 for the full video
         "title TEXT", "description TEXT", "hook TEXT", "title_style TEXT", "short_style TEXT", "layout TEXT",
         "thumb_arm TEXT", "own_score REAL", "on_camera_share REAL", "duration_s REAL",
+        # "warn" or "hold" (a person has to look first) from the checks of the render, and why (JSON list)
         "quality_state TEXT", "quality_notes TEXT", "experiment_id TEXT", "arm TEXT",
         "video_id TEXT", "url TEXT", "publish_at TEXT", "posted_at TEXT", "privacy TEXT",
         "public INTEGER NOT NULL DEFAULT 0", "public_at TEXT", "checked_at TEXT",
@@ -87,6 +89,11 @@ def now_iso() -> str:
 
 def stamp(moment: datetime) -> str:
     return moment.astimezone(UTC).isoformat(timespec="microseconds")
+
+
+def shown_quality(state: str | None) -> str:
+    """The state as other programs know it: they have no "hold", which only says that we wait for a person."""
+    return "warn" if state == "hold" else state or "unchecked"
 
 
 def when(raw: datetime | str | None) -> str | None:

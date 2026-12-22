@@ -82,9 +82,9 @@ def test_pipeline_warns_only_when_material_is_missing_not_when_the_cap_limits(tm
     opts = SimpleNamespace(highlights_target_s=None, shorts_count=None)
     media = SimpleNamespace(fps=30, total_frames=None)
     publish_settings.save({"shorts_per_meeting": 2})
-    _, _, shorts = pipeline._select(job, tmp_path, js, moments, [], media, 0, js[-1].end, opts,
+    _, _, shorts, spares = pipeline._select(job, tmp_path, js, moments, [], media, 0, js[-1].end, opts,
                                     pipeline.get_settings())
-    assert len(shorts) == 2
+    assert len(shorts) == 2 and len(spares) == 4
     assert not [w for w in job.warnings if "short-worthy" in w]
 
 
@@ -196,7 +196,7 @@ def test_manifest_rows_carry_hook_score_and_text():
     assert rows[0]["screen_hook"] == "two three" and rows[0]["stands_alone"] == 9
     assert rows[0]["text"] == "two three four" and rows[0]["title"] == "T1" and rows[0]["hook"] == "H1"
     assert rows[1]["screen_hook"] is None and rows[1]["stands_alone"] is None
-    assert len(clip_text([Word(word="x" * 3000, start=0, end=1, speaker="A")], 0, 1)) == 2000
+    assert len(clip_text([Word(word="x" * 9000, start=0, end=1, speaker="A")], 0, 1)) == 6000
 
 
 # ------------------------------------------------- re-rank parsing (review fix)

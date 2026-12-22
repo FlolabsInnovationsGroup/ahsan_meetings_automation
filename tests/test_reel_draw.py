@@ -78,9 +78,20 @@ def test_text_that_is_too_long_shrinks_and_loses_no_words():
     ("Grace Hopper", "Alan Turing", False),
     ("Maya", "Mateo", False),
     ("x", "Xavier", False),
+    ("Grace Hoper", "Grace Hopper", True),  # slips of the reader
+    ("B0gdan Ily1n", "Bogdan Ilyin", True),
+    ("José Núñez", "Jose Nunez", True),
+    ("Bartholomew Finn K", "Bartholomew Finn Kestrel", True),  # the dots were not read
+    # two people whose names are alike
+    ("Ali Hussain", "Ali Hassan", False),
+    ("Ali Hassan", "Ali Hussain", False),
+    ("Mana Lindqvist", "Mara Lindqvist", False),
+    ("Johanna Berger", "Johannes Berger", False),
+    ("Viktor Andes", "Viktor Anders", False),
+    ("Maya", "Maya Lopez", False),  # somebody else's whole name
 ])
 def test_names(label, name, same):
-    assert speaker.same_name(label, name) is same
+    assert bool(speaker.match(label, name)) is same
 
 
 def _labels(boxes, names):
@@ -101,6 +112,39 @@ def test_the_speakers_box_is_found_in_any_grid(size, count):
         assert got is not None
         assert abs(got.x - box[0]) < 4 and abs(got.y - box[1]) < 4 and abs(got.w - box[2]) < 4
         assert got.cut < box[3] - 20  # the name itself stays out of the picture
+
+
+def _pair():
+    return next(b for b in speaker.grids(1920, 1080) if len(b) == 2 and b[0][1] == b[1][1])
+
+
+def test_the_exact_name_wins_over_one_like_it_wherever_it_stands():
+    boxes = _pair()
+    for shown in (["Ali Hassan", "Ali Hussain"], ["Ali Hussain", "Ali Hassan"], ["A1i Hassan", "Ali Hassan"]):
+        got = speaker.find_tile(_labels(boxes, shown), "Ali Hassan", ["Ali Hassan"], 1920, 1080)
+        want = boxes[len(shown) - 1 - shown[::-1].index("Ali Hassan")]
+        assert got is not None and abs(got.x - want[0]) < 4
+    # only the other one has a camera, and he never says a word: nobody is shown
+    assert speaker.find_tile(_labels(boxes, ["Ali Hussain", "Maya"]), "Ali Hassan", ["Ali Hassan", "Maya"], 1920,
+                             1080) is None
+
+
+def test_a_name_that_fits_two_boxes_or_two_people_is_nobodys():
+    boxes = _pair()
+    twice = _labels(boxes, ["Ali Hassan", "Ali Hassan"])
+    assert speaker.find_tile(twice, "Ali Hassan", ["Ali Hassan"], 1920, 1080) is None
+    short = _labels(boxes, ["Bartholomew...", "Maya"])
+    both = ["Bartholomew Finn", "Bartholomew Kestrel", "Maya"]
+    assert speaker.find_tile(short, "Bartholomew Finn", both, 1920, 1080) is None
+    assert speaker.find_tile(short, "Bartholomew Finn", ["Bartholomew Finn", "Maya"], 1920, 1080) is not None
+
+
+def test_a_box_too_small_to_enlarge_is_not_used():
+    boxes = next(b for b in speaker.grids(1280, 720) if len(b) == 9)  # 256 pixels wide
+    names = ["Maya", "Amara", "Bogdan", "Chiyoko", "Dmitri", "Esperanza", "Guadalupe", "Huang", "Ingrid"]
+    labels = _labels(boxes, names)
+    assert speaker.find_tile(labels, "Maya", names, 1280, 720, 240) is not None
+    assert speaker.find_tile(labels, "Maya", names, 1280, 720, 270) is None
 
 
 def test_a_small_camera_over_a_shared_screen():
@@ -158,3 +202,13 @@ def test_captions_only_show_what_was_kept_and_break_at_commas():
 def test_a_storyboard_survives_being_saved():
     sb = Storyboard([(1.0, 2.0)], [_board("flow")], "Hook", "End")
     assert Storyboard.from_dict(sb.as_dict()) == sb
+
+
+def test_a_camera_that_is_off_does_not_count_as_seeing_the_speaker():
+    from reel.render import Timeline, seen_share
+
+    on, off = speaker.Tile(0, 0, 320, 180, 150), speaker.Tile(320, 0, 320, 180, 150)
+    people = Cast([(0, 10, "Maya"), (10, 40, "John")], [_Seen(5, {"Maya": on, "John": off})],
+                  {("Maya", on): (0.5, 0.4), ("John", off): (0.5, 0.01)})
+    assert seen_share(people, Timeline([(0, 1000)], Fraction(25))) == pytest.approx(0.25, abs=0.02)
+    assert seen_share(Cast([]), Timeline([(0, 1000)], Fraction(25))) == 0

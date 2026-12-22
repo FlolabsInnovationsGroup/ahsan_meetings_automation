@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import os
 import re
+import unicodedata
 from dataclasses import dataclass
-from difflib import SequenceMatcher
 from functools import lru_cache
 from pathlib import Path
 
@@ -29,7 +29,7 @@ MATTE_W = 512  # the camera box is shrunk to this before cutting out: plenty, th
 THREADS = max(1, min(4, os.cpu_count() or 2))
 
 MAX_COLS = MAX_ROWS = 7
-LABEL_MATCH = 0.78  # how alike a name on screen and one in the transcript must be
+MIN_BOX_W = 180  # a camera box narrower than this is too small to enlarge (setting reel_min_face_px)
 ABSENT = 0.03  # less of the box than this is a person: the camera is off
 EVERYWHERE = 0.88  # more than this: the cut-out saw no edge, show the box as it is
 
@@ -57,19 +57,57 @@ class Tile:
 # ------------------------------------------------------------------ names
 
 
+EXACT, MISREAD, CUT_OFF = 3, 2, 1  # how surely a name on screen is the speaker's; 0 = it isn't
+
+# what the reader mixes up: one letter stands for all of them
+_LOOKALIKES = str.maketrans({"0": "o", "1": "l", "i": "l", "|": "l", "!": "l", "5": "s", "8": "b", "2": "z",
+                             "6": "g", "9": "g", "q": "g"})
+
+
 def _plain(name: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", name.lower())
+    """Letters and digits only, lower case, without accents."""
+    flat = unicodedata.normalize("NFKD", name.replace("ı", "i")).lower()
+    return "".join(c for c in flat if c.isalnum())
 
 
-def same_name(label: str, speaker: str) -> bool:
-    """Zoom shortens long names ("Bartholomew Finn K...") and the reader drops spaces."""
-    cut = label.rstrip().endswith(("...", "…"))
+def _blurred(name: str) -> str:
+    """The same for two names that only differ by what the reader mixes up ("Al1",
+    "Hoper" for "Hopper"). Never for two that differ by a letter: "Mara" and
+    "Mana" are two people."""
+    text = "".join(c for c in name if c.isalnum() or c in "|!").translate(_LOOKALIKES)
+    text = _plain(text).translate(_LOOKALIKES).replace("rn", "m").replace("vv", "w")
+    return re.sub(r"(.)\1+", r"\1", text)
+
+
+def match(label: str, speaker: str) -> int:
+    """How surely the name on a camera is this speaker's: EXACT, MISREAD (the same
+    but for a slip of the reader), CUT_OFF (Zoom shortens long names:
+    "Bartholomew Finn K...") or 0. Two names that are only alike never match."""
     a, b = _plain(label), _plain(speaker)
     if len(a) < 2 or len(b) < 2:
-        return False
-    if a == b or (cut and len(a) >= 4 and b.startswith(a)) or (min(len(a), len(b)) >= 5 and b.startswith(a)):
-        return True
-    return min(len(a), len(b)) >= 4 and SequenceMatcher(None, a, b).ratio() >= LABEL_MATCH
+        return 0
+    if a == b:
+        return EXACT
+    if _blurred(label) == _blurred(speaker):
+        return MISREAD
+    if b.startswith(a):
+        dots = label.rstrip().endswith(("...", "…"))
+        # without dots, a label that ends on a whole word is someone's full name ("Maya" is not "Maya Lopez")
+        whole = any(_plain(" ".join(speaker.split()[:k])) == a for k in range(1, len(speaker.split())))
+        if (dots and len(a) >= 4) or (len(a) >= 5 and not whole):
+            return CUT_OFF
+    return 0
+
+
+def _mine(labels: list[Label], speaker: str, known: list[str]) -> dict[int, int]:
+    """The labels (by position) that may be this speaker's, with how surely. A
+    label that fits someone else of the meeting as well as him is nobody's."""
+    found = {}
+    for i, lb in enumerate(labels):
+        how = match(lb.text, speaker)
+        if how and all(match(lb.text, other) < how for other in known if other != speaker):
+            found[i] = how
+    return found
 
 
 @lru_cache(maxsize=1)
@@ -140,39 +178,43 @@ def _sits_in(label: Label, box) -> bool:
     return -4 <= label.x0 - x <= 0.05 * w + 12 and -6 <= y + h - label.y1 <= 0.07 * h + 12
 
 
-def find_tile(labels: list[Label], speaker: str, known: list[str], width: int, height: int) -> Tile | None:
-    """The speaker's camera box, or None when it isn't on screen."""
-    mine = [lb for lb in labels if same_name(lb.text, speaker)]
-    if not mine:
+def find_tile(labels: list[Label], speaker: str, known: list[str], width: int, height: int,
+              min_w: int = MIN_BOX_W) -> Tile | None:
+    """The speaker's camera box. None when it isn't on screen, when two boxes fit
+    him equally well (rather nobody than the wrong person) or when it is
+    narrower than `min_w`. An exact name anywhere beats an alike one."""
+    fits = _mine(labels, speaker, known)
+    if not fits:
         return None
-    names = {i for i, lb in enumerate(labels) if any(same_name(lb.text, n) for n in known)}
-    best, best_score = None, 0.0
+    surest = max(fits.values())
+    mine = [i for i, how in fits.items() if how == surest]
+    names = {i for i, lb in enumerate(labels) if any(match(lb.text, n) for n in known)}
+    best, best_score = None, 0.0  # the speaker's boxes in the grid that explains the labels best
     for boxes in grids(width, height):
         hit = [next((i for i, lb in enumerate(labels) if _sits_in(lb, b)), None) for b in boxes]
-        my_box = next((b for b, i in zip(boxes, hit, strict=True) if i is not None and labels[i] in mine), None)
-        if my_box is None:
+        my_boxes = [b for b, i in zip(boxes, hit, strict=True) if i in mine]
+        if not my_boxes:
             continue
         score = sum(1.0 if i in names else 0.6 if i is not None else -0.45 for i in hit)
         if score > best_score:
-            best, best_score = my_box, score
+            best, best_score = my_boxes, score
     if best is None:
         # a small camera over a shared screen: 16:9, in a corner of the frame
-        for lb in mine:
-            for x1 in (float(width),):
-                w = x1 - lb.x0 + 6
-                h = w * 9 / 16
-                y0 = lb.y1 + 8 - h
-                if width / 12 <= w <= width / 2.5 and abs(y0) < 0.05 * height:
-                    best = (lb.x0 - 4, 0.0, w, h)
-    if best is None:
+        best = []
+        for lb in (labels[i] for i in mine):
+            w = width - lb.x0 + 6
+            h = w * 9 / 16
+            if width / 12 <= w <= width / 2.5 and abs(lb.y1 + 8 - h) < 0.05 * height:
+                best.append((lb.x0 - 4, 0.0, w, h))
+    if len(best) != 1:
         return None
-    x, y, w, h = (round(v) for v in best)
+    x, y, w, h = (round(v) for v in best[0])
     x, y = max(0, x), max(0, y)
     w, h = min(w, width - x), min(h, height - y)
-    name = min((lb for lb in mine if x - 8 <= lb.x0 <= x + w and y <= lb.y1 <= y + h + 12), key=lambda lb: lb.y0,
+    name = min((lb for lb in (labels[i] for i in mine) if x - 8 <= lb.x0 <= x + w and y <= lb.y1 <= y + h + 12), key=lambda lb: lb.y0,
                default=None)
     cut = int(min(h, name.y0 - y - 3)) if name else int(h * 0.9)
-    return Tile(x, y, w, h, max(int(h * 0.6), cut)) if w >= 100 and h >= 60 else None
+    return Tile(x, y, w, h, max(int(h * 0.6), cut)) if w >= min_w and h >= 60 else None
 
 
 def picture(frame: np.ndarray, tile: Tile) -> Tile:

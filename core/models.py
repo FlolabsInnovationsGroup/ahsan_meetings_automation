@@ -101,7 +101,8 @@ class ShortClip(BaseModel):
     moment_id: int
     start: float
     end: float
-    score: float
+    score: float  # the rank among the meeting's moments, 0-10
+    own_score: float | None = None  # what the AI gave it, 0-10
     category: HighlightCategory = "none"
     title: str = ""
     hook: str = ""
@@ -343,6 +344,14 @@ class JobRecord(BaseModel):
     # Zoom made several recording sessions (UUIDs) of one meeting: the other
     # sessions this job downloads and joins to its own, in time order
     zoom_extra_uuids: list[str] = Field(default_factory=list)
+    # The AI kept nothing, so the final video is the whole recording; and how much
+    # of what was said was cut (percent, pauses don't count; None = not known).
+    # The autopilot holds such a meeting for a person.
+    nothing_kept: bool = False
+    removed_pct: float | None = None
+    # Why there is no Short of this meeting, in one sentence ("" = there is one,
+    # or none was asked for). A normal result, not a warning.
+    no_short_reason: str = ""
     # The day the meeting happened, "YYYY-MM-DD" (Zoom start_time, YouTube
     # upload date, a date in an upload's title, else the job's creation day).
     # Stored once, so the final video's name (Final_<Meeting>_<date>_Youtube.mp4,

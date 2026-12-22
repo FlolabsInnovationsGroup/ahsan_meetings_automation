@@ -286,7 +286,7 @@ def test_looks_are_frozen_snapshots_that_match_current():
                   "hd": p.shorts_hd, "loudness": p.shorts_loudness, "target_lufs": p.loudness_target_lufs,
                   "denoise": p.audio_denoise, "trim_pauses": p.shorts_trim_pauses,
                   "max_pause_s": p.shorts_max_pause_s, "end_card": p.shorts_end_card,
-                  "end_card_seconds": p.shorts_end_card_seconds}
+                  "end_card_seconds": p.shorts_end_card_seconds, "min_face_px": p.reel_min_face_px}
     assert lk.full.as_dict() == {"loudness": p.full_loudness, "target_lufs": p.loudness_target_lufs,
                                  "hd": p.full_hd, "hook_overlay": p.full_hook_overlay}
     assert lk.as_dict() == {"shorts": sd, "full": lk.full.as_dict()}
@@ -351,4 +351,21 @@ def test_how_long_things_are_kept_can_be_changed_within_limits(client):
     assert client.post("/publishing/settings", json={"held_keep_days": 30, "autopilot_history_days": 90,
                                                      "buddy_rejoin_minutes": 15}).status_code == 200
     for name, value in (("held_keep_days", 91), ("autopilot_history_days", 13), ("buddy_rejoin_minutes", 4)):
+        assert client.post("/publishing/settings", json={name: value}).status_code == 400, name
+
+
+def test_how_strict_the_reel_bar_is_starts_with_the_recommended_values_and_can_be_changed(client):
+    d = publishing.DEFAULTS
+    assert (d.shorts_min_own_score, d.second_reel_min_own_score, d.second_reel_max_gap) == (7, 8, 1)
+    assert (d.reel_no_plan, d.reel_max_tries, d.reel_min_face_px) == ("skip", 3, 180)
+    assert (d.reel_min_on_camera_pct, d.reel_low_camera, d.hold_over_removed_pct, d.hold_nothing_kept) == (
+        30, "warn", 85, True)
+    changes = {"shorts_min_own_score": 6, "second_reel_min_own_score": 7, "second_reel_max_gap": 2, "reel_no_plan": "plain",
+               "reel_max_tries": 5, "reel_min_face_px": 240, "reel_min_on_camera_pct": 0, "reel_low_camera": "hold",
+               "hold_over_removed_pct": 60, "hold_nothing_kept": False}
+    assert client.post("/publishing/settings", json=changes).status_code == 200
+    got = client.get("/publishing/settings").json()["settings"]
+    assert {name: got[name] for name in changes} == changes
+    for name, value in (("shorts_min_own_score", 11), ("second_reel_max_gap", -1), ("reel_max_tries", 0),
+                        ("reel_min_face_px", 20), ("hold_over_removed_pct", 101), ("reel_low_camera", "delete")):
         assert client.post("/publishing/settings", json={name: value}).status_code == 400, name
