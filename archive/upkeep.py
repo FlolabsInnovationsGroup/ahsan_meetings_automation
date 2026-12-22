@@ -16,6 +16,20 @@ logger = get_logger(__name__)
 BACKED_UP = "backed_up_at"
 BACKUP_EVERY = timedelta(hours=24)
 _running = threading.Lock()
+_stop = threading.Event()
+
+
+def start() -> None:
+    """One round in a thread of its own."""
+    _stop.clear()
+    threading.Thread(target=run, name="archive", daemon=True).start()
+
+
+def stop(wait_s: float = 10.0) -> None:
+    """The app stops: start no further part, and let the one that runs finish."""
+    _stop.set()
+    if _running.acquire(timeout=wait_s):
+        _running.release()
 
 
 def run() -> None:
@@ -27,6 +41,8 @@ def run() -> None:
     try:
         for part in (keep.catch_up, keep.follow_uploads, _names, watch.check_withdrawn, shelf.fill, shelf.tidy, watch.look_on_youtube,
                      watch.tell_published, _back_up):
+            if _stop.is_set():
+                return
             try:
                 part()
             except Exception:

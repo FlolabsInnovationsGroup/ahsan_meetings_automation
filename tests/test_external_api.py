@@ -307,6 +307,51 @@ def test_files_removed_message_and_links_stay(client):
     assert all(f["available"] is False and f["url"] is None for f in detail["files"])
 
 
+def _posted(job, kind="full", index=None, vid="AbCdEfGhIjK"):
+    from ledger import uploads
+    item = uploads.full_item(job) if kind == "full" else uploads.short_item(job, index)
+    get_ledger().begin(item, title=f"A made up {kind}", privacy="public", by="autopilot")
+    get_ledger().published(item.key, vid)
+
+
+def test_the_youtube_links_stay_for_ever_after_the_job_is_deleted(client):
+    from archive import keep
+    team = _team("Gadget Review")
+    job = _job("Gadget Review")
+    job.youtube_status, job.youtube_url, job.youtube_video_id = "published", "https://youtu.be/AbCdEfGhIjK", "AbCdEfGhIjK"
+    job.youtube_shorts[1] = YoutubeUpload(status="published", url="https://youtube.com/shorts/LmNoPqRsTuV",
+                                          video_id="LmNoPqRsTuV", title="A made up short")
+    _posted(job)
+    _posted(job, "short", 1, "LmNoPqRsTuV")
+    job_store.update(job)
+    keep.uploaded(job, "full", None, "The words it went up with.")
+    raw, _, _ = _key(teams=[team])
+    other, _, _ = _key(teams=[_team("Robot Sync")])
+
+    def ask(path, key=raw):
+        return client.get(f"/api/v1{path}", headers=_auth(key))
+    before, listed = ask(f"/meetings/{job.job_id}").json()["meeting"], ask("/youtube").json()
+    api_main.delete_job_files(job_store, job.job_id)
+
+    after = ask(f"/meetings/{job.job_id}").json()["meeting"]
+    assert after["youtube"] == before["youtube"] and after["youtube"]["full"] == "https://youtu.be/AbCdEfGhIjK"
+    assert after["youtube_videos"] == before["youtube_videos"] and len(after["youtube_videos"]) == 2
+    assert after["title"] == before["title"] and after["team"] == before["team"] and after["counts"] == before["counts"]
+    assert after["youtube_description"] == "The words it went up with."
+    assert after["files_available"] is False and after["files_note"]
+    assert [f["name"] for f in after["files"]] == ["final.mp4", "shorts/short_01.mp4"]
+    assert all(f["available"] is False and f["url"] is None and f["size"] for f in after["files"])
+    assert [m["id"] for m in ask("/meetings").json()["meetings"]] == [job.job_id]
+    assert ask("/youtube").json() == listed and len(listed["videos"]) == 2
+    r = ask(f"/meetings/{job.job_id}/files/final.mp4")
+    assert r.status_code == 404 and r.json()["detail"]["error_code"] == "files_removed"
+    assert ask(f"/meetings/{job.job_id}/transcript").json()["detail"]["error_code"] == "files_removed"
+    # what a key may see is asked now, not when the meeting was edited
+    assert ask(f"/meetings/{job.job_id}", other).status_code == 404 and ask("/meetings", other).json()["meetings"] == []
+    series.set_row(team, tier="never")
+    assert ask(f"/meetings/{job.job_id}").status_code == 404 and ask("/youtube").json()["videos"] == []
+
+
 def test_transcript_formats(client):
     team = _team("Gadget Review")
     job = _job("Gadget Review")

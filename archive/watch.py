@@ -133,6 +133,7 @@ def check_withdrawn() -> int:
     """Look at every Short once more: may it still be used? Returns how many were taken back."""
     known: dict = {}
     taken = 0
+    usable = []
     with db.connect() as con:
         reels = db.rows(con, _REELS)
     for row in reels:
@@ -142,7 +143,7 @@ def check_withdrawn() -> int:
         now = db.now_iso()
         if row["withdrawn_at"] is None:
             if verdict.reason == OK and not row["offered"]:
-                _put(row["reel_id"], offered=1)
+                usable.append(row["reel_id"])
             elif verdict.reason in (NEVER_POST, TEAM_OFF):
                 _put(row["reel_id"], withdrawn_at=now, withdrawn_reason=verdict.reason, updated_at=now, withdrawn_told=0)
                 row |= {"withdrawn_at": now, "withdrawn_reason": verdict.reason, "withdrawn_told": 0}
@@ -153,7 +154,14 @@ def check_withdrawn() -> int:
         if (row["withdrawn_at"] and row["offered"] and not row["withdrawn_told"]
                 and _tell(WITHDRAWN, {"reel_id": row["reel_id"], "reason_code": row["withdrawn_reason"]})):
             _put(row["reel_id"], withdrawn_told=1)
+    offered(usable)
     return taken
+
+
+def offered(reel_ids: list[str]) -> None:
+    """Others may know these from now on, so they must hear when one may not be used any more."""
+    with db.connect() as con:
+        con.executemany("UPDATE reel SET offered=1 WHERE reel_id=?", [(reel_id,) for reel_id in reel_ids])
 
 
 def _put(reel_id: str, **fields) -> None:

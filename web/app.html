@@ -534,6 +534,8 @@
     font-family: 'IBM Plex Sans'; font-size: 12.5px; box-sizing: border-box; max-width: 100%;
   }
   .pub-set input[type="number"] { width: 84px; }
+  .history label, .history input[type="text"], .history select { display: block; margin-bottom: 6px; }
+  .history input[type="text"] { width: 100%; }
   .pub-set textarea { display: block; width: 100%; resize: vertical; }
   .pub-set input:focus, .pub-set select:focus, .pub-set textarea:focus { outline: 2px solid var(--blue); outline-offset: 2px; }
   .pub-check label { display: flex; align-items: center; gap: 6px; }
@@ -780,6 +782,22 @@
       <details class="side-section" id="apSection">
         <summary class="side-sub">Autopilot <span class="side-count" id="apCount"></span></summary>
         <div id="apQueue"></div>
+      </details>
+      <details class="side-section" id="historySection">
+        <summary class="side-sub">All meetings so far</summary>
+        <div class="retention pub-set history">
+          <label for="historyInput">Search by name, team, day or reason</label>
+          <input type="text" id="historyInput" autocomplete="off" aria-describedby="historyNote">
+          <label for="historyState">Show</label>
+          <select id="historyState">
+            <option value="">Posted and skipped</option>
+            <option value="posted">Only posted</option>
+            <option value="skipped">Only skipped</option>
+          </select>
+          <p class="side-empty" id="historyNote" role="status">Open to load.</p>
+          <div id="historyList"></div>
+          <button type="button" class="small-btn" id="historyMore" hidden>Show more</button>
+        </div>
       </details>
       <details class="side-section" id="neverPostSection">
         <summary class="side-sub">Never post <span class="side-count" id="neverPostCount"></span></summary>
@@ -2921,6 +2939,8 @@ const PUB_GROUPS = [
   ]],
   ["How long things are kept", [
     ["held_keep_days", "number", "Keep the videos of a meeting that waits for you (days)", "0-90. Its videos, and Shorts kept back for you, stay on the server this long whatever \"Delete finished jobs after\" says. 0 = no longer than any other finished job. Only a full disk removes them sooner, after everything else."],
+    ["reel_keep_days", "number", "Keep every Short for other apps (days)", "1-120. Each Short, its captions and its version without the YouTube card stay on the server this long after the edit, also when the meeting's own files are deleted. After that the Social buddy can't fetch it any more."],
+    ["reel_shelf_gb", "number", "Most space for kept Shorts (GB)", "1-40. When they need more, the oldest ones another app already fetched go first."],
     ["autopilot_history_days", "number", "Days a finished meeting stays on the autopilot's list", "14-365. After that a posted or skipped meeting moves to a history file on the server."],
   ]],
   ["Words", [
@@ -3037,6 +3057,8 @@ const PUB_GROUPS = [
     ["buddy_stats_days", "number", "Days of daily numbers shared", "1-365. How many days of daily views the Growth buddy can read."],
     ["buddy_stats_limit", "number", "Videos in a stats list", "1-500. How many videos a stats list answers with when the buddy names no number."],
     ["buddy_meeting_topics", "number", "Topics listed per meeting", "1-30. The most topics shared for one meeting."],
+    ["buddy_share_speaker_names", "check", "Share the names of the people who spoke", "Off: other buddies only learn how many people spoke, and no name is kept once the meeting's files are gone. On: the names go along, so the Growth buddy can show results by speaker."],
+    ["buddy_share_archive_reels", "check", "Share the Shorts of Archive teams", "A team set to Archive goes on YouTube unlisted. Off: its Shorts are not given to the Social buddy, which posts in public. On: they are."],
   ]],
 ];
 const pubSection = document.getElementById("pubSection");
@@ -3370,6 +3392,57 @@ function renderAutopilot(ap) {
   });
 }
 
+// ---- every meeting that was posted or skipped, however old, with the reason
+const historySection = document.getElementById("historySection");
+const historyInput = document.getElementById("historyInput");
+const historyState = document.getElementById("historyState");
+const historyNote = document.getElementById("historyNote");
+const historyList = document.getElementById("historyList");
+const historyMore = document.getElementById("historyMore");
+let historyAsked = 0; // the latest search: an answer to an older one is thrown away
+let historyNext = null;
+
+function historyRow(m) {
+  const row = sideEl("div", "side-row");
+  row.appendChild(sideEl("div", "what", m.topic || "(no topic)"));
+  const day = m.start_time ? new Date(m.start_time).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "";
+  row.appendChild(sideEl("div", "when", [day, m.team].filter(Boolean).join(" · ")));
+  row.appendChild(sideEl("div", "state", m.label));
+  if (m.state === "skipped" && m.reason) row.appendChild(reasonBox(m.reason));
+  if (m.videos.length) {
+    const links = sideEl("div", "acts");
+    m.videos.forEach((v) => sideLink(links, v.url,
+      v.kind === "full" ? "Full video" : `${v.kind === "short" ? "Short" : "Topic video"} ${v.index}`));
+    row.appendChild(links);
+  }
+  return row;
+}
+
+async function loadHistory(more) {
+  const asked = ++historyAsked;
+  const query = new URLSearchParams({ q: historyInput.value.trim(), state: historyState.value, skip: more ? historyNext : 0 });
+  if (!more) historyNote.textContent = "Loading…";
+  let body = null;
+  try {
+    const res = await fetch(`/autopilot/history?${query}`);
+    if (res.ok) body = await res.json();
+  } catch (e) { /* said below */ }
+  if (asked !== historyAsked) return;
+  if (!body) { historyNote.textContent = "The meetings could not be loaded. Try again in a moment."; return; }
+  if (!more) historyList.textContent = "";
+  body.meetings.forEach((m) => historyList.appendChild(historyRow(m)));
+  historyNext = body.next;
+  historyMore.hidden = body.next === null;
+  const what = `${body.total} meeting${body.total === 1 ? "" : "s"}`;
+  historyNote.textContent = body.total ? `${what}, newest first.` : "No meeting fits.";
+}
+
+let historyWait = null;
+historyInput.addEventListener("input", () => { clearTimeout(historyWait); historyWait = setTimeout(() => loadHistory(false), 300); });
+historyState.addEventListener("change", () => loadHistory(false));
+historyMore.addEventListener("click", () => loadHistory(true));
+historySection.addEventListener("toggle", () => { if (historySection.open) loadHistory(false); });
+
 // A small "Notes for the AI" box with its own Save (a meeting's or a team's note).
 function noteBox(title, text, path, ids, onSaved) {
   const box = sideEl("details", "ai-note-box");
@@ -3684,6 +3757,10 @@ function renderStorage(s) {
   storageBox.appendChild(sideEl("div", "muted", s.old_jobs
     ? `${s.old_jobs} finished job${s.old_jobs === 1 ? "" : "s"} use ${sizeText(s.old_jobs_bytes)}.`
     : "No finished jobs to clear."));
+  if (s.shelf && s.shelf.reels) {
+    storageBox.appendChild(sideEl("div", "muted", `${s.shelf.reels} Short${s.shelf.reels === 1 ? "" : "s"} kept for other apps use `
+      + `${sizeText(s.shelf.bytes)}. Clearing old jobs leaves them.`));
+  }
   if (storageNote) storageBox.appendChild(sideEl("div", "muted", storageNote));
   if (!s.old_jobs) return;
   const btn = sideEl("button", "small-btn", "Clear old jobs");

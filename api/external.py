@@ -24,9 +24,11 @@ from fastapi.responses import (
 from fastapi.routing import APIRoute
 from pydantic import BaseModel
 
+from archive import keep as archive_keep
 from core.config import get_settings
 from core.logging import get_logger
 from core.models import JobRecord
+from core.timeline import fmt_clock
 from core.version import PIPELINE_VERSION
 from ledger.uploads import get_ledger
 from publish import describe
@@ -182,22 +184,31 @@ def _iso(value) -> str | None:
     return value.isoformat() if value is not None else None
 
 
+def _gone_job(job_id: str) -> JobRecord | None:
+    """A finished meeting whose job folder was cleaned up: what the archive keeps of it, for good."""
+    kept = _safe(archive_keep.known, job_id)
+    return archive_keep.as_job(kept, kept["videos"]) if kept else None
+
+
 def _visible_jobs(rec: dict) -> list[JobRecord]:
     out = []
+    here = set()
     for job_id in job_store.list_ids():
         try:
             job = job_store.get(job_id)
         except Exception as exc:  # noqa: BLE001 — one unreadable job.json must not break the list
             logger.warning("external api: unreadable job %s: %s", job_id, exc)
             continue
+        here.add(job_id)
         if job is not None and keys.can_see(rec, job):
             out.append(job)
+    out += [job for job in _safe(archive_keep.gone_jobs, here) or [] if keys.can_see(rec, job)]
     out.sort(key=lambda j: (_iso(j.created_at) or "", j.job_id), reverse=True)
     return out
 
 
 def _job_for(rec: dict, job_id: str) -> JobRecord:
-    job = job_store.get(job_id) if is_valid_job_id(job_id) else None
+    job = (job_store.get(job_id) or _gone_job(job_id)) if is_valid_job_id(job_id) else None
     if job is None or not keys.can_see(rec, job):
         raise _not_found()
     return job
@@ -384,7 +395,7 @@ def _safe(fn, job):
     try:
         return fn(job)
     except Exception:  # noqa: BLE001 — a missing file must not break the answer
-        logger.warning("external api: %s failed for %s", getattr(fn, "__name__", fn), job.job_id)
+        logger.warning("external api: %s failed for %s", getattr(fn, "__name__", fn), getattr(job, "job_id", "the archive"))
         return None
 
 
@@ -422,6 +433,29 @@ def _index_of(name: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
+def _from_the_archive(job: JobRecord, detail: dict) -> dict:
+    """meeting_detail() of a job whose folder is gone: the words its videos went up with and the
+    clips' hooks and times are read from the archive instead of its files."""
+    kept = _safe(archive_keep.known, job.job_id)
+    if kept is None:
+        return detail
+    videos = {(v["kind"], v["idx"]): v for v in kept["videos"]}
+    reels = {r["idx"]: r for r in kept["reels"]}
+    full = videos.get(("full", 0)) or {}
+    for clip in detail["shorts"]:
+        reel = reels.get(clip["index"]) or {}
+        clip.update(title=clip["title"] or reel.get("title"), hook=clip["hook"] or reel.get("hook"),
+                    screen_hook=clip["screen_hook"] or reel.get("hook"),
+                    clip={"start": reel.get("source_start"), "end": reel.get("source_end")})
+    for cut in detail["topics"]:
+        cut["hook"] = cut["hook"] or (videos.get(("topic", cut["index"])) or {}).get("hook")
+    chapters = [{"t": round(at), "clock": fmt_clock(round(at)), "title": title}
+                for at, title in json.loads(kept["chapters"] or "[]")]
+    return {**detail, "youtube_title": full.get("title") or detail["youtube_title"],
+            "youtube_description": full.get("description"), "chapters": detail["chapters"] or chapters,
+            "hooks": [clip["hook"] for clip in detail["shorts"] if clip["hook"]]}
+
+
 def meeting_detail(job: JobRecord) -> dict:
     d = _job_dir(job)
     manifest = _read_json(d / "manifest.json")
@@ -449,10 +483,11 @@ def meeting_detail(job: JobRecord) -> dict:
                            "youtube_url": (yt_topic.get(i) or {}).get("url")})
     shorts.sort(key=lambda s: s["index"] or 0)
     topics.sort(key=lambda s: s["index"] or 0)
-    return {
+    here = d.is_dir()
+    detail = {
         **meeting_summary(job),
         "youtube_title": _safe(describe.full_title, job),
-        "youtube_description": _safe(describe.full_description, job),
+        "youtube_description": _safe(describe.full_description, job) if here else None,
         "chapters": _chapters(job),
         "summary": manifest.get("summary"),
         "hooks": [s["hook"] for s in shorts if s.get("hook")],
@@ -462,6 +497,7 @@ def meeting_detail(job: JobRecord) -> dict:
         "youtube_videos": _posted_rows(job),
         "files_note": None if _files_available(job) else GONE.replace("{id}", job.job_id),
     }
+    return detail if here else _from_the_archive(job, detail)
 
 
 # ------------------------------------------------------------------ routes
@@ -566,7 +602,7 @@ def list_youtube(rec: Rec, since: str | None = None, kind: str | None = Query(
         if not u.url or (kind and u.kind != kind) or not _since_ok(u.posted_at, since):
             continue
         if u.job_id not in cache:
-            job = job_store.get(u.job_id) if is_valid_job_id(u.job_id) else None
+            job = (job_store.get(u.job_id) or _gone_job(u.job_id)) if is_valid_job_id(u.job_id) else None
             cache[u.job_id] = job if job is not None and keys.can_see(rec, job) else None
         job = cache[u.job_id]
         if job is None or (wanted and keys.job_team_key(job) != wanted):

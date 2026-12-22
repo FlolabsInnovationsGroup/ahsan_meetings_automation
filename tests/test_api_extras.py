@@ -82,3 +82,58 @@ def test_the_page_shows_follow_up_text_only_as_text():
     start = script.index("function addFollowUpLines")
     block = script[start:start + 1200]
     assert "innerHTML" not in block and "textContent" in script[script.index("function sideEl"):][:200]
+
+
+# ---- every meeting so far (GET /autopilot/history) ----
+
+def _finished_meetings():
+    """30 meetings: 25 on the list, 5 long ago in the history file; every third one was skipped."""
+    from datetime import UTC, datetime, timedelta
+
+    from autopilot.store import Meeting, store
+    now = datetime.now(UTC)
+    with store.editing() as state:
+        for n in range(30):
+            when = (now - timedelta(days=n if n < 25 else 100 + n)).isoformat(timespec="seconds")
+            skipped = n % 3 == 0
+            state.meetings[f"u{n}"] = Meeting(
+                uuid=f"u{n}", topic=f"{'Robot' if n % 2 else 'Gadget'} Lab Meeting {n}", start_time=when, updated_at=when,
+                posted_at=None if skipped else when, state="skipped" if skipped else "posted",
+                error=f"No meeting in it: nothing to post. (case {n})" if skipped else None)
+        state.meetings["open"] = Meeting(uuid="open", topic="Still to come", state="ready")
+    assert store.archive_finished(now, 60) == 5
+
+
+def test_the_history_reaches_beyond_the_newest_20_and_says_why_each_was_skipped(client):
+    from ledger.uploads import Item, get_ledger
+    _finished_meetings()
+    item = Item("zoom:u29|full", "zoom:u29", "full", "j29", "Robot Lab Meeting 29")
+    get_ledger().begin(item, title="t", privacy="public", by="autopilot")
+    get_ledger().published(item.key, "AbCdEfGhIjK")
+    seen, skip = [], 0
+    while skip is not None:
+        body = client.get(f"/autopilot/history?skip={skip}").json()
+        seen += body["meetings"]
+        skip = body["next"]
+    assert body["total"] == 30 and [m["uuid"] for m in seen] == [f"u{n}" for n in range(30)]
+    assert all(m["reason"] for m in seen if m["state"] == "skipped")
+    assert seen[29]["videos"] == [{"kind": "full", "index": None, "title": "t", "url": "https://youtu.be/AbCdEfGhIjK"}]
+
+
+def test_the_history_can_be_searched(client):
+    _finished_meetings()
+
+    def ask(**query):
+        return [m["uuid"] for m in client.get("/autopilot/history", params={"limit": 100, **query}).json()["meetings"]]
+    assert ask(q="robot 27") == ["u27"]  # out of the history file
+    assert ask(q="CASE 24") == ["u24"]  # words of the reason
+    assert len(ask(state="skipped")) == 10 and len(ask(state="posted")) == 20
+    assert ask(q="nothing like this") == []
+    assert client.get("/autopilot/history?state=ready").status_code == 422
+
+
+def test_the_page_has_the_history_and_shows_it_only_as_text():
+    html, script = PAGE.read_text(encoding="utf-8"), _script()
+    assert 'id="historyInput"' in html and "/autopilot/history" in script
+    block = script[script.index("function historyRow"):script.index("let historyWait")]
+    assert "innerHTML" not in block and "reasonBox(m.reason)" in block

@@ -36,6 +36,7 @@ import buddy.routes as buddy_routes
 import costs
 import publish
 from archive import keep as archive_keep
+from archive import upkeep as archive_upkeep
 from autopilot import emails as zoom_emails
 from autopilot import loop as autopilot_loop
 from autopilot import never_post
@@ -103,12 +104,13 @@ async def lifespan(_app: FastAPI):
     buddy_runtime.start_background()  # the buddy hub: best-effort, logged, never blocks startup
     autopilot_loop.start(autopilot_engine)  # it does nothing until switched on in the side panel
     _sweep_stop.clear()
-    _keep_archive()
+    archive_upkeep.start()
     threading.Thread(target=_sweep_loop, name="retention", daemon=True).start()
     yield
     autopilot_loop.stop()
     buddy_runtime.stop_background()
     _sweep_stop.set()
+    archive_upkeep.stop()
 
 
 # No /docs, /redoc or /openapi.json: they map every route for anyone who can
@@ -850,6 +852,38 @@ def get_autopilot() -> dict:
             for m in open_rows + done_rows
         ],
     }
+
+
+@app.get("/autopilot/history")
+def get_autopilot_history(q: str = "", state: str = Query("", pattern="^(posted|skipped)?$"),
+                          skip: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100)) -> dict:
+    """Every meeting that was posted or skipped, newest first, however old, with
+    the reason it was skipped and its links. `q`: words to look for in its
+    name, its team, its day or the reason; all of them must be there."""
+    from publish import series as team_series
+
+    ledger = get_ledger()
+    words = q.casefold().split()
+    teams: dict[str, str] = {}
+
+    def team_of(m) -> str:
+        key = m.series_key or team_series.series_key(m.topic)
+        if key not in teams:
+            row = team_series.lookup_key(key) if key else None
+            teams[key] = row.label if row else ""
+        return teams[key]
+
+    found = []
+    for m in autopilot_store.finished():
+        text = " ".join((m.topic, team_of(m), (m.start_time or "")[:10], m.error or "")).casefold()
+        if (not state or m.state == state) and all(word in text for word in words):
+            found.append(m)
+    page = [{"uuid": m.uuid, "topic": m.topic, "team": team_of(m), "start_time": m.start_time, "state": m.state,
+             "label": _STATE_LABELS.get(m.state, m.state), "reason": m.error, "posted_at": m.posted_at,
+             "videos": [{"kind": u.kind, "index": u.index, "title": u.title, "url": u.url}
+                        for u in ledger.for_source(f"zoom:{m.uuid}") if u.state == "published" and u.url]}
+            for m in found[skip: skip + limit]]
+    return {"meetings": page, "total": len(found), "next": skip + limit if len(found) > skip + limit else None}
 
 
 def _from_our_page(request: Request) -> bool:
@@ -1889,17 +1923,6 @@ def _fill_archive() -> None:
         logger.exception("the archive could not be filled")
 
 
-def _keep_archive() -> None:
-    """Runs the archive's round in its own thread (archive/upkeep.py): what was missed,
-    the shelf, what turned public, what may not be used any more. Never raises."""
-    try:
-        from archive import upkeep
-
-        threading.Thread(target=upkeep.run, name="archive", daemon=True).start()
-    except Exception:
-        logger.exception("the archive's round could not start")
-
-
 def _run_follow_ups() -> None:
     """Runs the follow-up queue in its own thread (a second run while one is
     going returns at once). Never raises and never holds the loop."""
@@ -1942,7 +1965,7 @@ def _sweep_loop() -> None:
             sweep_old_jobs()
         except Exception:  # the next round tries again
             logger.exception("retention sweep failed")
-        _keep_archive()
+        archive_upkeep.start()  # what was missed, the shelf, what is public or may not be used any more
         _run_follow_ups()  # thumbnails, caption tracks, playlist adds (publish/extras.py)
         _pull_forward()  # scheduled videos into earlier free slots (publish/repack.py)
         _daily_channel_check()  # starts its own thread, at most once a day

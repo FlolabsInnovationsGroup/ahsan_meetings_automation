@@ -108,14 +108,8 @@ def list_reels(since: str | None = None, limit: int | None = None, *, changed_si
     by = "created_at" if changed_after is None else "updated_at"
     found, more = page(rows, lambda r: (r[by], r["reel_id"]), cap, cursor, newest_first=changed_after is None)
     names: dict = {}
-    _offered([row["reel_id"] for row in found if not row["offered"]])
+    watch.offered([row["reel_id"] for row in found if not row["offered"]])
     return [_summary(row, names) for row in found], more
-
-
-def _offered(reel_ids: list[str]) -> None:
-    """Others know these now, so they must hear when one may not be used any more."""
-    with db.connect() as con:
-        con.executemany("UPDATE reel SET offered=1 WHERE reel_id=?", [(reel_id,) for reel_id in reel_ids])
 
 
 def _find(reel_id: str) -> dict | None:

@@ -301,6 +301,20 @@ class Store:
         except ValueError:
             return None
 
+    def finished(self) -> list[Meeting]:
+        """Every posted or skipped meeting there ever was, on the list or in the
+        history, newest first."""
+        with self._lock:
+            found = {uuid: m.model_copy(deep=True) for uuid, m in self._ensure().meetings.items() if m.state in FINISHED}
+            old = [row for uuid, row in self._archived().items() if uuid not in self._ensure().meetings]
+        for row in old:
+            try:
+                meeting = Meeting.model_validate(row)
+            except ValueError:
+                continue
+            found[meeting.uuid] = meeting
+        return sorted(found.values(), key=lambda m: (m.start_time or m.first_seen_at, m.uuid), reverse=True)
+
     def archive_finished(self, now: datetime, days: int) -> int:
         """Move the meetings that were finished more than `days` days ago to the
         history. The history line is written first, so a crash in between only

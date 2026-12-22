@@ -207,3 +207,155 @@ def test_the_owner_can_delete_a_buddy_note(client, hub):
     assert r.status_code == 200 and r.json()["buddy_notes"] == []
     assert "Keep it short." not in notes_store.for_meeting("Anything")
     assert client.delete(f"/ai-notes/buddy/{note_id}").status_code == 404
+
+
+# ---- a call that arrives twice, notes with a key, taking a note back ----
+
+def test_the_same_call_sent_twice_is_done_once(client, hub):
+    body = {"scope": "general", "text": "Focus on pricing.", "days": 7}
+    first = _call(client, hub, "add_ai_note", body, request_id="r-1")
+    again = _call(client, hub, "add_ai_note", body, request_id="r-1")
+    assert again.status_code == 200 and again.json() == first.json()
+    assert len(notes_store.buddy_list()) == 1
+    other = _call(client, hub, "add_ai_note", {**body, "text": "Focus on people."}, request_id="r-1")
+    assert other.status_code == 409 and other.json()["error_code"] == "CONFLICT"
+    assert _call(client, hub, "add_ai_note", body, request_id="r-1", sub="buddy:growth").status_code == 200  # another caller
+    assert _call(client, hub, "add_ai_note", body, request_id="r-2").status_code == 200
+    assert len(notes_store.buddy_list()) == 3
+    note_id = first.json()["result"]["note_id"]
+    for _ in range(2):  # the repeat says what the first call did, not "there is no such note"
+        assert _call(client, hub, "remove_ai_note", {"note_id": note_id}, request_id="r-3").json()["result"]["removed"] is True
+
+
+def test_a_call_that_failed_may_be_sent_again_and_an_old_answer_is_forgotten(client, hub, monkeypatch):
+    from buddy import repeats
+    body = {"scope": "general", "text": "Focus on pricing.", "days": 7}
+    pub_settings.save({"buddy_accept_notes": False})
+    assert _call(client, hub, "add_ai_note", body, request_id="r-1").status_code == 403
+    pub_settings.save({"buddy_accept_notes": True})
+    assert _call(client, hub, "add_ai_note", body, request_id="r-1").status_code == 200
+    monkeypatch.setattr(repeats, "KEPT", timedelta(0))
+    assert _call(client, hub, "add_ai_note", {**body, "days": 8}, request_id="r-1").status_code == 200
+
+
+def test_a_note_with_the_same_key_is_replaced(client, hub):
+    def note(text, sub="buddy:growth", key="weekly-focus"):
+        return _call(client, hub, "add_ai_note", {"scope": "general", "text": text, "days": 7, "note_key": key},
+                     sub=sub).json()["result"]
+    first, second = note("One."), note("Two.")
+    assert first["replaced"] is False and second["replaced"] is True and second["note_id"] == first["note_id"]
+    assert note("Mine.", sub="buddy:social")["replaced"] is False  # another caller's key is another note
+    assert note("Three.", key="other")["replaced"] is False
+    got = _call(client, hub, "list_ai_notes").json()["result"]["notes"]
+    assert [(n["text"], n["note_key"], n["source"]) for n in got] == [
+        ("Two.", "weekly-focus", "growth"), ("Mine.", "weekly-focus", "social"), ("Three.", "other", "growth")]
+    assert _note(client, hub, note_key="x" * 65).status_code == 400
+    assert _note(client, hub, source="x" * 65).status_code == 400
+
+
+def test_a_buddy_takes_back_only_its_own_notes(client, hub):
+    out = _call(client, hub, "add_ai_note", {"scope": "general", "text": "One.", "days": 7, "source": "social"},
+                sub="buddy:growth").json()["result"]  # the source is free text; the token says who it was
+
+    def remove(sub):
+        return _call(client, hub, "remove_ai_note", {"note_id": out["note_id"]}, sub=sub).json()["result"]["removed"]
+    assert remove("buddy:social") is False and len(notes_store.buddy_list()) == 1
+    pub_settings.save({"buddy_accept_notes": False})  # taking one back is always allowed
+    assert remove("buddy:growth") is True and notes_store.buddy_list() == []
+    assert remove("buddy:growth") is False
+    assert _call(client, hub, "remove_ai_note", {}).status_code == 400
+
+
+# ---- the numbers and notes that travel with a video ----
+
+def test_a_video_tells_how_it_was_made(client, hub):
+    job = _job("pub-1")
+    _shorts_on_channel(job)
+    folder = get_settings().jobs_dir / "pub-1"
+    manifest = json.loads((folder / "manifest.json").read_text())
+    manifest["shorts"][0].update(style="reel", layout="reel", own_score=8.4, on_camera=0.75, screen_hook_shown="Made up hook")
+    (folder / "manifest.json").write_text(json.dumps(manifest))
+    _seed("vs1", "pub-1", title_style="topic_first", thumb_arm="B", privacy="public")
+    (video,) = _call(client, hub, "list_video_stats").json()["result"]["videos"]
+    assert {k: video[k] for k in ("hook", "title_style", "short_style", "layout", "thumb_arm", "own_score",
+                                  "on_camera_share", "engaged_views", "public", "quality_state", "experiment_id", "arm")} == {
+        "hook": "Made up hook", "title_style": "topic_first", "short_style": "reel", "layout": "reel", "thumb_arm": "B",
+        "own_score": 8.4, "on_camera_share": 0.75, "engaged_views": 100, "public": True, "quality_state": "unchecked",
+        "experiment_id": None, "arm": None}
+    assert video["source_at"] == video["updated_at"]
+    (reel,) = [r for r in _call(client, hub, "list_reels").json()["result"]["reels"] if r["reel_id"] == "pub-1:short_01"]
+    assert reel["own_score"] == 8.4 and reel["style"] == "reel" and reel["hook"] == "Made up hook"
+    with db.connect() as con:  # YouTube would not say which views were engaged: plain views are no stand-in
+        con.execute("INSERT INTO meta (key, value) VALUES ('yta_plain_views', '1')")
+    assert _call(client, hub, "list_video_stats").json()["result"]["videos"][0]["engaged_views"] is None
+
+
+def test_video_stats_changed_since_and_pages(client, hub):
+    _job("pub-1")
+    for n in range(5):
+        _seed(f"v{n}", "pub-1", days_ago=n + 1)
+    first = _call(client, hub, "list_video_stats", {"limit": 3}).json()["result"]
+    rest = _call(client, hub, "list_video_stats", {"limit": 3, "cursor": first["next_cursor"]}).json()["result"]
+    assert [v["video_id"] for v in first["videos"] + rest["videos"]] == ["v0", "v1", "v2", "v3", "v4"]
+    assert rest["next_cursor"] is None
+    read = (datetime.now(UTC) - timedelta(days=2)).isoformat(timespec="seconds")
+    with db.connect() as con:
+        con.execute("UPDATE snapshots SET at=? WHERE video_id != 'v3'", (read,))
+    since = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+    changed = _call(client, hub, "list_video_stats", {"changed_since": since}).json()["result"]["videos"]
+    assert [v["video_id"] for v in changed] == ["v3"]
+
+
+def test_channel_stats_have_the_subscribers_and_how_fresh_they_are(client, hub):
+    from analytics import pull
+    from tests.test_views_pull import FakeService
+    empty = _call(client, hub, "get_channel_stats").json()["result"]
+    assert empty["subscribers"] is None and empty["last_ok_at"] is None and empty["connected_since"] is None
+    assert empty["derived_numbers_allowed"] is False
+
+    about = {"subscriberCount": "120", "hiddenSubscriberCount": False}
+
+    class Service(FakeService):
+        def _channels_list(self, part, mine):
+            if part != "statistics":
+                return super()._channels_list(part, mine)
+            from types import SimpleNamespace
+            return SimpleNamespace(execute=lambda: {"items": [{"statistics": about}]})
+    pull.purge_if_stale(True)
+    assert pull.pull_stats(Service())["ok"]
+    out = _call(client, hub, "get_channel_stats").json()["result"]
+    assert out["subscribers"] == 120 and out["last_ok_at"] and out["connected_since"]
+    about["hiddenSubscriberCount"] = True  # the owner hides the number
+    pull.pull_stats(Service())
+    assert _call(client, hub, "get_channel_stats").json()["result"]["subscribers"] is None
+    pub_settings.save({"views_rankings": True})
+    assert _call(client, hub, "get_channel_stats").json()["result"]["derived_numbers_allowed"] is True
+
+
+def test_the_detail_tools_say_that_there_is_nothing_yet_and_why(client, hub):
+    job = _job("pub-1")
+    _shorts_on_channel(job)
+    days = _call(client, hub, "get_video_days", {"video_ids": ["vs1"], "since": "2026-12-01"}).json()["result"]
+    detail = _call(client, hub, "get_video_detail", {"video_id": "vs1"}).json()["result"]
+    terms = _call(client, hub, "list_search_terms", {"limit": 10, "cursor": ""}).json()["result"]
+    assert days["days"] == [] and detail["curve"] is None and terms["terms"] == []
+    assert all(answer["unavailable"] for answer in (days, detail, terms))
+    assert _call(client, hub, "get_video_detail", {"video_id": "nobody's"}).status_code == 404
+    for tool, bad in (("get_video_days", {}), ("get_video_days", {"video_ids": []}), ("get_video_days", {"video_ids": ["a"] * 51}),
+                      ("get_video_days", {"video_ids": ["a"], "since": "yesterday"}), ("list_search_terms", {"limit": 101}),
+                      ("get_video_detail", {})):
+        assert _call(client, hub, tool, bad).status_code == 400, (tool, bad)
+
+
+def test_the_manifest_offers_every_tool_of_the_contract(client, hub):
+    from buddy.registration import load_manifest
+    from buddy.routes import TOOLS
+    from tests.contract_check import tools_of
+    manifest = load_manifest()
+    offered = {t["name"]: t["kind"] for t in manifest["tools"]}
+    assert set(offered) == set(TOOLS)
+    agreed = {name: t["kind"] for i in manifest["provides"] for name, t in tools_of(i).items()}
+    assert offered == {name: agreed[name] for name in offered}
+    later = {"list_settings", "apply_setting", "start_experiment", "stop_experiment", "list_experiments"}
+    assert set(agreed) - set(offered) == later
+    assert manifest["events"]["publishes"] == ["media.reel.published.v1", "media.reel.withdrawn.v1"]

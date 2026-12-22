@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 
 from core.config import get_settings
 from core.logging import get_logger
-from core.models import JobRecord, JobStatus
+from core.models import ArtifactInfo, JobRecord, JobStatus, YoutubeUpload
 
 from . import db
 
@@ -430,6 +430,51 @@ def _from_the_lists() -> None:
                         title_style=row["title_style"], short_style=note["short_style"] or row["short_style"],
                         layout=note["layout"] or row["layout"], thumb_arm=row["thumb_arm"],
                         duration_s=note["duration_s"] or row["duration_s"])
+
+
+# ------------------------------------------------------------------ reading back
+
+
+def as_job(row: dict, videos: list[dict]) -> JobRecord:
+    """The record of a job whose folder is gone, as far as the archive knows it: its
+    names, dates, what was made (no file is there any more) and its links."""
+    made = json.loads(row["files"] or "{}")
+    job = JobRecord(
+        job_id=row["job_id"], status=JobStatus.DONE, title=row["title"] or "", meeting_date=row["date"],
+        zoom_meeting={"topic": row["topic"], "meeting_id": row["meeting_id"]},
+        artifacts={name: ArtifactInfo(path=name, on_disk=False, **about) for name, about in made.items()},
+        created_at=datetime.fromisoformat(row["created_at"]), updated_at=datetime.fromisoformat(row["finished_at"]),
+        files_deleted=True)
+    for video in videos:
+        if not video["url"]:
+            continue
+        if video["kind"] == "full":
+            job.youtube_status, job.youtube_url, job.youtube_video_id = "published", video["url"], video["video_id"]
+        else:
+            where = job.youtube_shorts if video["kind"] == "short" else job.youtube_topics
+            where[video["idx"]] = YoutubeUpload(status="published", title=video["title"] or "", url=video["url"],
+                                                video_id=video["video_id"], publish_at=db.shown(video["publish_at"]))
+    return job
+
+
+def gone_jobs(here: set[str]) -> list[JobRecord]:
+    """as_job() of every archived meeting whose job is not in `here` (and was not edited again)."""
+    with db.connect() as con:
+        videos: dict[str, list[dict]] = {}
+        for video in db.rows(con, "SELECT * FROM video WHERE url IS NOT NULL"):
+            videos.setdefault(video["job_id"], []).append(video)
+        return [as_job(row, videos.get(row["job_id"], []))
+                for row in db.rows(con, "SELECT * FROM meeting WHERE replaced_at IS NULL") if row["job_id"] not in here]
+
+
+def known(job_id: str) -> dict | None:
+    """Everything kept about one meeting: its row, with "videos" and "reels"; None when unknown."""
+    with db.connect() as con:
+        row = db.get(con, "meeting", job_id)
+        if row is None or row["replaced_at"]:
+            return None
+        return {**row, "videos": db.rows(con, "SELECT * FROM video WHERE job_id=? ORDER BY kind, idx", job_id),
+                "reels": db.rows(con, "SELECT * FROM reel WHERE job_id=? ORDER BY idx", job_id)}
 
 
 def forget_names() -> None:
