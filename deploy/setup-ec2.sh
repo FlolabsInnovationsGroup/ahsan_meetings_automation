@@ -59,10 +59,10 @@ mkdir -p "$DATA_DIR"
 # The container runs as uid 1000 ("app"), so it must own the data folder.
 chown -R 1000:1000 "$DATA_DIR"
 
-echo "==> Daily cleanup of jobs older than ${RETENTION_DAYS} days"
+echo "==> Daily cleanup of loose uploads older than ${RETENTION_DAYS} days"
 chmod +x "$REPO_DIR/deploy/cleanup.sh"
 cat > /etc/cron.d/highlight-cutter-cleanup <<EOF
-# Prune old Highlight Cutter uploads and job outputs.
+# Prune old Highlight Cutter uploads (the app deletes its jobs itself).
 30 3 * * * root DATA_DIR=$DATA_DIR RETENTION_DAYS=$RETENTION_DAYS $REPO_DIR/deploy/cleanup.sh >> /var/log/highlight-cutter-cleanup.log 2>&1
 EOF
 chmod 644 /etc/cron.d/highlight-cutter-cleanup

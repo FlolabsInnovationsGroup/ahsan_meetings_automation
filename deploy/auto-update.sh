@@ -120,9 +120,26 @@ main() {
     fi
     sleep 5
   done
-  echo "The app didn't become healthy within 5 minutes. Recent logs:"
-  docker compose logs --tail 40 app
+  # This script's output is a public CI log: only why the container is not
+  # healthy goes there. The app's own lines (meeting names, people) stay here.
+  docker compose logs --no-color --tail 200 app > "$repo_dir/auto-update.app.log" 2>&1 || true
+  chmod 600 "$repo_dir/auto-update.app.log" || true
+  echo "The app didn't become healthy within 5 minutes: $(exit_reason)."
+  echo "Its log lines are on the server, in auto-update.app.log."
   exit 1
+}
+
+# Why the app's container is not healthy, in a few words that name nothing private.
+exit_reason() {
+  local id
+  id="$(docker compose ps -aq app 2>/dev/null | head -n 1)"
+  if [[ -z "$id" ]]; then
+    echo "there is no container"
+    return 0
+  fi
+  docker inspect --format \
+    '{{.State.Status}}, exit code {{.State.ExitCode}}, out of memory {{.State.OOMKilled}}, restarts {{.RestartCount}}' \
+    "$id" 2>/dev/null || echo "its state can't be read"
 }
 
 # The Claude key GitHub sent: one line on stdin, ANTHROPIC_API_KEY=<key>.

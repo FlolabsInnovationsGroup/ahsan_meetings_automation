@@ -35,6 +35,7 @@ cookies.txt
 data/
 deploy/caddy.env
 auto-update.log
+auto-update.app.log
 .auto-update.lock
 .env.*
 !.env.example

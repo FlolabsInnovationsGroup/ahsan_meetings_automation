@@ -17,6 +17,7 @@ MUST_BE_IGNORED = [
     "deploy/caddy.env",
     "data/youtube_token.json",
     "auto-update.log",
+    "auto-update.app.log",
 ]
 
 

@@ -12,7 +12,7 @@ services:
       STORAGE_DIR: /data
     volumes:
       # Uploaded videos, job state, outputs. A host folder (not a named volume)
-      # so deploy/cleanup.sh can prune old jobs from the host.
+      # so deploy/cleanup.sh and the backup can reach it from the host.
       - ${DATA_DIR:-./data}:/data
       # Downloaded model weights (1-2 GB). Survives rebuilds.
       - model-cache:/home/app/.cache
