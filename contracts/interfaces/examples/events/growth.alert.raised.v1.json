@@ -1,0 +1,18 @@
+{
+ "normal": {
+  "data": {
+   "alert_id": "al-1",
+   "kind": "collector_failing",
+   "title": "Numbers are not coming in",
+   "severity": "warning"
+  }
+ },
+ "small": {
+  "data": {
+   "alert_id": "al-1",
+   "kind": "collector_failing",
+   "title": "Numbers are not coming in",
+   "severity": "warning"
+  }
+ }
+}

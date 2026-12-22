@@ -1,0 +1,81 @@
+{
+ "normal": {
+  "input": {
+   "key": "posts_per_day",
+   "value": 2,
+   "expected_old": 1,
+   "preview": true,
+   "reason": "asked in chat"
+  },
+  "output": {
+   "key": "posts_per_day",
+   "old": 1,
+   "new": 2,
+   "effect_text": "Up to 2 posts will go out in one day instead of 1.",
+   "risk": 2,
+   "state_token": "token-from-the-preview",
+   "saved": false,
+   "undo_until": null
+  }
+ },
+ "small": {
+  "input": {
+   "key": "caption_shape",
+   "value": "statement",
+   "expected_old": "question",
+   "preview": false
+  },
+  "output": {
+   "key": "caption_shape",
+   "old": "question",
+   "new": "statement",
+   "effect_text": "Captions will open with a statement.",
+   "risk": 1,
+   "state_token": null,
+   "saved": true,
+   "undo_until": null
+  }
+ },
+ "confirmed": {
+  "input": {
+   "key": "posts_per_day",
+   "value": 2,
+   "expected_old": 1,
+   "preview": false,
+   "confirmation": {
+    "state_token": "token-from-the-preview",
+    "confirmed_by": "user:owner",
+    "confirmed_at": "2026-12-02T09:30:00+00:00"
+   }
+  },
+  "output": {
+   "key": "posts_per_day",
+   "old": 1,
+   "new": 2,
+   "effect_text": "Up to 2 posts will go out in one day instead of 1.",
+   "risk": 2,
+   "state_token": null,
+   "saved": true,
+   "undo_until": "2026-12-08T09:30:00+00:00"
+  }
+ },
+ "one_team": {
+  "input": {
+   "key": "teams",
+   "value": false,
+   "map_key": "Gadgets",
+   "expected_old": true,
+   "preview": true
+  },
+  "output": {
+   "key": "teams",
+   "old": true,
+   "new": false,
+   "effect_text": "Gadgets will no longer be posted.",
+   "risk": 2,
+   "state_token": "token-from-the-preview",
+   "saved": false,
+   "undo_until": null
+  }
+ }
+}

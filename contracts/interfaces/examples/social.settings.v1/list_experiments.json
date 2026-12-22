@@ -1,0 +1,65 @@
+{
+ "normal": {
+  "input": {},
+  "output": {
+   "experiments": [
+    {
+     "experiment_id": "7d3f9a10-2b4c-4d5e-8f61-0a1b2c3d4e5f",
+     "key": "caption_shape",
+     "arms": [
+      {
+       "arm": "A",
+       "value": "question"
+      },
+      {
+       "arm": "B",
+       "value": "statement"
+      }
+     ],
+     "design": "alternate",
+     "platforms": [
+      "linkedin"
+     ],
+     "format": "short",
+     "state": "running",
+     "started_at": "2026-12-02T09:30:00+00:00",
+     "ends_at": "2026-12-08T09:30:00+00:00",
+     "items_a": 2,
+     "items_b": 1,
+     "stopped_reason": null
+    },
+    {
+     "experiment_id": "1c8e5b27-9a3d-4f60-b2e4-6d7f8a9b0c1d",
+     "key": "caption_shape",
+     "arms": [
+      {
+       "arm": "A",
+       "value": "question"
+      },
+      {
+       "arm": "B",
+       "value": "statement"
+      }
+     ],
+     "design": "alternate",
+     "platforms": [
+      "linkedin"
+     ],
+     "format": null,
+     "state": "stopped",
+     "started_at": "2026-12-02T09:30:00+00:00",
+     "ends_at": "2026-12-08T09:30:00+00:00",
+     "items_a": 2,
+     "items_b": 1,
+     "stopped_reason": "setting_changed"
+    }
+   ]
+  }
+ },
+ "small": {
+  "input": {},
+  "output": {
+   "experiments": []
+  }
+ }
+}

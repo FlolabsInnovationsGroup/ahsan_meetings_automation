@@ -1,0 +1,55 @@
+{
+ "normal": {
+  "input": {
+   "since": "2026-12-01T10:00:00+00:00",
+   "limit": 100,
+   "cursor": ""
+  },
+  "output": {
+   "meetings": [
+    {
+     "job_id": "job-0001",
+     "title": "Weekly Sync",
+     "team": "Gadgets",
+     "date": "2026-12-01",
+     "duration_s": 3120.0,
+     "topics": [
+      "Postgres move"
+     ],
+     "speaker_count": 2,
+     "speakers": [
+      "Alex",
+      "Sam"
+     ],
+     "reel_ids": [
+      "job-0001:short_01"
+     ],
+     "video_ids": [
+      "example0001"
+     ]
+    }
+   ],
+   "next_cursor": "page-2"
+  }
+ },
+ "small": {
+  "input": {},
+  "output": {
+   "meetings": [
+    {
+     "job_id": "job-0001",
+     "title": "Weekly Sync",
+     "team": null,
+     "date": "2026-12-01",
+     "duration_s": null,
+     "topics": [],
+     "speaker_count": null,
+     "speakers": [],
+     "reel_ids": [],
+     "video_ids": []
+    }
+   ],
+   "next_cursor": null
+  }
+ }
+}

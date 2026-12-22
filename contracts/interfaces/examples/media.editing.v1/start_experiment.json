@@ -1,0 +1,63 @@
+{
+ "normal": {
+  "input": {
+   "experiment_id": "7d3f9a10-2b4c-4d5e-8f61-0a1b2c3d4e5f",
+   "key": "reel_caption_position",
+   "arms": [
+    {
+     "arm": "A",
+     "value": "top"
+    },
+    {
+     "arm": "B",
+     "value": "bottom"
+    }
+   ],
+   "design": "alternate",
+   "platforms": [
+    "youtube"
+   ],
+   "seed": 7,
+   "max_items": 20,
+   "ends_at": "2026-12-08T09:30:00+00:00",
+   "reason": "See which is watched longer.",
+   "source": "analysis",
+   "format": "short"
+  },
+  "output": {
+   "experiment_id": "7d3f9a10-2b4c-4d5e-8f61-0a1b2c3d4e5f",
+   "state": "running",
+   "started_at": "2026-12-02T09:30:00+00:00"
+  }
+ },
+ "small": {
+  "input": {
+   "experiment_id": "7d3f9a10-2b4c-4d5e-8f61-0a1b2c3d4e5f",
+   "key": "reel_caption_position",
+   "arms": [
+    {
+     "arm": "A",
+     "value": "top"
+    },
+    {
+     "arm": "B",
+     "value": "bottom"
+    }
+   ],
+   "design": "alternate",
+   "platforms": [
+    "youtube"
+   ],
+   "seed": 7,
+   "max_items": 20,
+   "ends_at": "2026-12-08T09:30:00+00:00",
+   "reason": "See which is watched longer.",
+   "source": "analysis"
+  },
+  "output": {
+   "experiment_id": "7d3f9a10-2b4c-4d5e-8f61-0a1b2c3d4e5f",
+   "state": "running",
+   "started_at": "2026-12-02T09:30:00+00:00"
+  }
+ }
+}

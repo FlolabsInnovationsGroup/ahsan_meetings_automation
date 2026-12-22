@@ -1,0 +1,197 @@
+schema: flobrain.interface/v1
+id: media.editing.v1
+summary: Notes and settings that steer how the Editor edits, used by other buddies or people.
+tools:
+  - name: add_ai_note
+    kind: action
+    input:
+      type: object
+      required: [scope, text, days]
+      properties:
+        scope: {type: string, enum: [general, team]}
+        team: {type: string}
+        text: {type: string, maxLength: 1500}
+        days: {type: integer, minimum: 1, maximum: 100}
+        source: {type: string, maxLength: 64}
+        note_key: {type: string, maxLength: 64, description: "A note with the same note_key from the same caller is replaced, not added."}
+    output:
+      type: object
+      required: [note_id, expires_at]
+      properties:
+        note_id: {type: string}
+        expires_at: {type: string}
+        replaced: {type: boolean}
+  - name: remove_ai_note
+    kind: action
+    optional: true
+    description: "Only notes this caller made."
+    input:
+      type: object
+      required: [note_id]
+      properties:
+        note_id: {type: string}
+    output:
+      type: object
+      required: [removed]
+      properties:
+        removed: {type: boolean}
+  - name: list_ai_notes
+    kind: lookup
+    input:
+      type: object
+      properties: {}
+    output:
+      type: object
+      required: [notes]
+      properties:
+        notes:
+          type: array
+          items:
+            type: object
+            required: [note_id, scope, text, expires_at]
+            properties:
+              note_id: {type: string}
+              scope: {type: string}
+              team: {type: [string, "null"]}
+              text: {type: string}
+              expires_at: {type: string}
+              source: {type: [string, "null"]}
+              note_key: {type: [string, "null"]}
+  - name: list_settings
+    kind: lookup
+    optional: true
+    input:
+      type: object
+      properties:
+        cursor: {type: string, maxLength: 200}
+        limit: {type: integer, minimum: 1, maximum: 100}
+        changeable_only: {type: boolean}
+    output:
+      type: object
+      required: [settings]
+      properties:
+        settings:
+          type: array
+          items:
+            type: object
+            required: [key, type, value, default, description, label, group, choices, min, max, scope, platform, caller_may_change, testable, test_values]
+            properties:
+              key: {type: string}
+              type: {type: string}
+              value: {}
+              default: {}
+              description: {type: string}
+              label: {type: string}
+              group: {type: string}
+              choices: {type: [array, "null"]}
+              min: {type: [number, "null"]}
+              max: {type: [number, "null"]}
+              scope: {type: string}
+              platform: {type: [string, "null"]}
+              caller_may_change: {type: boolean}
+              testable: {type: boolean}
+              test_values: {type: [array, "null"]}
+        next_cursor: {type: [string, "null"], maxLength: 200}
+  - name: apply_setting
+    kind: action
+    optional: true
+    description: "ACCESS_DENIED for a key that is not on the owner's list. An outside caller may switch a team off, never on. CONFLICT when expected_old no longer fits, with the present value in the message."
+    input:
+      type: object
+      required: [key, value, reason, source]
+      properties:
+        key: {type: string}
+        value: {}
+        map_key: {type: string, description: "Changes one entry of an on/off map."}
+        expected_old: {}
+        reason: {type: string, maxLength: 500}
+        source: {type: string, maxLength: 64}
+    output:
+      type: object
+      required: [key, old, new, map_key]
+      properties:
+        key: {type: string}
+        old: {}
+        new: {}
+        map_key: {type: [string, "null"]}
+  - name: start_experiment
+    kind: action
+    optional: true
+    description: "Test one setting with two values. The provider picks the arm of each item, stores it and reports it back. Repeating the same id gives the same answer; a second test on a platform and format gives CONFLICT; ACCESS_DENIED until the provider's owner switches outside tests on."
+    input:
+      type: object
+      required: [experiment_id, key, arms, design, platforms, seed, max_items, ends_at, reason, source]
+      properties:
+        experiment_id: {type: string, format: uuid, pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"}
+        key: {type: string, description: "The setting without its platform."}
+        arms:
+          type: array
+          minItems: 2
+          items: false
+          prefixItems:
+            - {type: object, required: [arm, value], properties: {arm: {const: A}, value: {}}}
+            - {type: object, required: [arm, value], properties: {arm: {const: B}, value: {}}}
+        design: {type: string, enum: [alternate, crossed]}
+        platforms: {type: array, items: {type: string}}
+        format: {type: string, enum: [short, topic, full]}
+        seed: {type: integer}
+        max_items: {type: integer, minimum: 2, maximum: 200}
+        ends_at: {type: string, format: date-time}
+        reason: {type: string, maxLength: 500}
+        source: {type: string, maxLength: 64}
+    output:
+      type: object
+      required: [experiment_id, state, started_at]
+      properties:
+        experiment_id: {type: string}
+        state: {const: running}
+        started_at: {type: string, format: date-time}
+  - name: stop_experiment
+    kind: action
+    optional: true
+    input:
+      type: object
+      required: [experiment_id, keep, reason]
+      properties:
+        experiment_id: {type: string}
+        keep: {enum: [A, B, null], description: "The winner to write, through the same permission check as apply_setting, or null."}
+        reason: {type: string, maxLength: 500}
+    output:
+      type: object
+      required: [experiment_id, state, items_a, items_b, kept]
+      properties:
+        experiment_id: {type: string}
+        state: {const: stopped}
+        items_a: {type: integer, minimum: 0}
+        items_b: {type: integer, minimum: 0}
+        kept: {}
+  - name: list_experiments
+    kind: lookup
+    optional: true
+    input:
+      type: object
+      properties: {}
+    output:
+      type: object
+      required: [experiments]
+      properties:
+        experiments:
+          type: array
+          items:
+            type: object
+            required: [experiment_id, key, arms, design, platforms, format, state, started_at, ends_at, items_a, items_b, stopped_reason]
+            properties:
+              experiment_id: {type: string}
+              key: {type: string}
+              arms:
+                type: array
+                items: {type: object, required: [arm, value], properties: {arm: {enum: [A, B]}, value: {}}}
+              design: {type: string, enum: [alternate, crossed]}
+              platforms: {type: array, items: {type: string}}
+              format: {enum: [short, topic, full, null]}
+              state: {type: string, enum: [running, stopped, full, ended]}
+              started_at: {type: string, format: date-time}
+              ends_at: {type: string, format: date-time}
+              items_a: {type: integer, minimum: 0}
+              items_b: {type: integer, minimum: 0}
+              stopped_reason: {type: [string, "null"], description: "setting_changed when a person changed the tested setting."}

@@ -1,0 +1,78 @@
+{
+ "normal": {
+  "input": {
+   "action": "approve",
+   "input": {
+    "id": "post-1"
+   },
+   "preview": true
+  },
+  "output": {
+   "effect_text": "The reel goes out on LinkedIn at 10:00 tomorrow.",
+   "risk": 2,
+   "state_token": "token-from-the-preview",
+   "done": false,
+   "result_text": null,
+   "undo": null,
+   "job_id": null
+  }
+ },
+ "small": {
+  "input": {
+   "action": "disconnect",
+   "input": {},
+   "preview": true
+  },
+  "output": {
+   "effect_text": "This is done on the buddy's own page: https://buddy.example/ui/",
+   "risk": 3,
+   "state_token": null,
+   "done": false,
+   "result_text": null,
+   "undo": null,
+   "job_id": null
+  }
+ },
+ "confirmed": {
+  "input": {
+   "action": "approve",
+   "input": {
+    "id": "post-1"
+   },
+   "preview": false,
+   "confirmation": {
+    "state_token": "token-from-the-preview",
+    "confirmed_by": "user:owner",
+    "confirmed_at": "2026-12-02T09:30:00+00:00"
+   }
+  },
+  "output": {
+   "effect_text": "The reel goes out on LinkedIn at 10:00 tomorrow.",
+   "risk": 2,
+   "state_token": null,
+   "done": true,
+   "result_text": "Approved.",
+   "undo": null,
+   "job_id": null
+  }
+ },
+ "undoable": {
+  "input": {
+   "action": "pause",
+   "input": {},
+   "preview": false
+  },
+  "output": {
+   "effect_text": "Nothing will be posted until you resume.",
+   "risk": 1,
+   "state_token": null,
+   "done": true,
+   "result_text": "Paused.",
+   "undo": {
+    "action": "resume",
+    "input": {}
+   },
+   "job_id": null
+  }
+ }
+}

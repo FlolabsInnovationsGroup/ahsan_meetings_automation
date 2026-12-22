@@ -1,0 +1,32 @@
+{
+ "normal": {
+  "input": {
+   "key": "teams",
+   "value": false,
+   "map_key": "Gadgets",
+   "expected_old": true,
+   "reason": "Its reels were not watched.",
+   "source": "analysis"
+  },
+  "output": {
+   "key": "teams",
+   "old": true,
+   "new": false,
+   "map_key": "Gadgets"
+  }
+ },
+ "small": {
+  "input": {
+   "key": "caption_shape",
+   "value": "question",
+   "reason": "Try it.",
+   "source": "analysis"
+  },
+  "output": {
+   "key": "caption_shape",
+   "old": "statement",
+   "new": "question",
+   "map_key": null
+  }
+ }
+}

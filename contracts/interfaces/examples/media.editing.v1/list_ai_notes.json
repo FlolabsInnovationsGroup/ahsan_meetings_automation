@@ -1,0 +1,24 @@
+{
+ "normal": {
+  "input": {},
+  "output": {
+   "notes": [
+    {
+     "note_id": "note-0001",
+     "scope": "team",
+     "team": "Gadgets",
+     "text": "Open each reel with the question.",
+     "expires_at": "2026-12-08T09:30:00+00:00",
+     "source": "analysis",
+     "note_key": "reel-openings"
+    }
+   ]
+  }
+ },
+ "small": {
+  "input": {},
+  "output": {
+   "notes": []
+  }
+ }
+}

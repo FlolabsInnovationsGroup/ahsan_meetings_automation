@@ -1,0 +1,16 @@
+{
+ "normal": {
+  "data": {
+   "reel_id": "job-0001:short_01",
+   "platform": "linkedin",
+   "reason_code": "withdrawn"
+  }
+ },
+ "small": {
+  "data": {
+   "reel_id": "job-0001:short_01",
+   "platform": "linkedin",
+   "reason_code": "withdrawn"
+  }
+ }
+}

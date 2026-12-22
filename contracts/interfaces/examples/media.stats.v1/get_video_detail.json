@@ -1,0 +1,76 @@
+{
+ "normal": {
+  "input": {
+   "video_id": "example0001"
+  },
+  "output": {
+   "video_id": "example0001",
+   "curve": [
+    {
+     "at": 0.0,
+     "watch_ratio": 1.0,
+     "relative": 0.55
+    },
+    {
+     "at": 0.5,
+     "watch_ratio": 0.62,
+     "relative": null
+    }
+   ],
+   "curve_age_days": 3,
+   "traffic": [
+    {
+     "source": "Shorts feed",
+     "views": 300
+    }
+   ],
+   "search_terms": [
+    {
+     "term": "move to postgres",
+     "views": 12
+    }
+   ],
+   "edit_map": [
+    {
+     "kind": "hook_card",
+     "start_s": 0.0,
+     "end_s": 2.0,
+     "label": "Three reasons"
+    },
+    {
+     "kind": "body",
+     "start_s": 2.0,
+     "end_s": 42.5,
+     "label": null
+    }
+   ],
+   "marks": {
+    "watched_at_3s": 0.81,
+    "watched_at_30s": 0.44,
+    "biggest_loss_at_s": 7.5
+   },
+   "unavailable": {}
+  }
+ },
+ "small": {
+  "input": {
+   "video_id": "example0002"
+  },
+  "output": {
+   "video_id": "example0002",
+   "curve": null,
+   "curve_age_days": null,
+   "traffic": [],
+   "search_terms": [],
+   "edit_map": [],
+   "marks": {
+    "watched_at_3s": null,
+    "watched_at_30s": null,
+    "biggest_loss_at_s": null
+   },
+   "unavailable": {
+    "curve": "Not collected yet."
+   }
+  }
+ }
+}

@@ -1,0 +1,29 @@
+{
+ "normal": {
+  "input": {
+   "scope": "team",
+   "team": "Gadgets",
+   "text": "Open each reel with the question.",
+   "days": 14,
+   "source": "analysis",
+   "note_key": "reel-openings"
+  },
+  "output": {
+   "note_id": "note-0001",
+   "expires_at": "2026-12-08T09:30:00+00:00",
+   "replaced": true
+  }
+ },
+ "small": {
+  "input": {
+   "scope": "general",
+   "text": "Keep reels short.",
+   "days": 7
+  },
+  "output": {
+   "note_id": "note-0002",
+   "expires_at": "2026-12-08T09:30:00+00:00",
+   "replaced": false
+  }
+ }
+}

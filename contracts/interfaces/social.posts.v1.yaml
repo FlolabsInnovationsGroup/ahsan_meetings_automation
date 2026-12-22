@@ -1,0 +1,166 @@
+schema: flobrain.interface/v1
+id: social.posts.v1
+summary: Posts of reels on LinkedIn, Facebook, Instagram and TikTok.
+tools:
+  - name: get_posts
+    kind: lookup
+    input:
+      type: object
+      properties:
+        reel_id: {type: string}
+        platform: {type: string}
+        since: {type: string}
+        limit: {type: integer, minimum: 1, maximum: 100}
+        cursor: {type: string, maxLength: 200}
+    output:
+      type: object
+      required: [posts]
+      properties:
+        posts:
+          type: array
+          items:
+            type: object
+            required: [reel_id, platform, state]
+            properties:
+              reel_id: {type: string}
+              platform: {type: string}
+              state: {type: string, enum: [queued, awaiting, posting, processing, posted, failed, blocked, cancelled, by_hand, removed]}
+              post_url: {type: [string, "null"]}
+              posted_at: {type: [string, "null"]}
+              error: {type: [string, "null"], maxLength: 300, description: "The provider cuts a longer message to 300 characters before it answers."}
+        next_cursor: {type: [string, "null"], maxLength: 200}
+  - name: post_reel
+    kind: job
+    description: "Passes every filter a normal reel passes, except which reels to take. The result below is the job's result."
+    input:
+      type: object
+      required: [reel_id]
+      properties:
+        reel_id: {type: string}
+        platforms: {type: array, items: {type: string}}
+        not_before: {type: string, format: date-time}
+        note: {type: string, maxLength: 300}
+    output:
+      type: object
+      required: [reel_id, planned, refused]
+      properties:
+        reel_id: {type: string}
+        planned: {type: array, items: {type: string}}
+        refused:
+          type: array
+          items:
+            type: object
+            required: [platform, reason]
+            properties:
+              platform: {type: string}
+              reason: {type: string}
+  - name: get_post_metrics
+    kind: lookup
+    input:
+      type: object
+      properties:
+        since: {type: string}
+        limit: {type: integer, minimum: 1, maximum: 500, description: "At most 100 rows come back when cursor is sent."}
+        cursor: {type: string, maxLength: 200}
+    output:
+      type: object
+      required: [posts]
+      properties:
+        posts:
+          type: array
+          items:
+            type: object
+            required: [reel_id, platform, platform_post_id, posted_at, updated_at]
+            properties:
+              reel_id: {type: string}
+              platform: {type: string}
+              platform_post_id: {type: string}
+              url: {type: [string, "null"]}
+              posted_at: {type: string}
+              caption: {type: [string, "null"]}
+              views: {type: [integer, "null"], description: "Real views only; LinkedIn impressions go into impressions."}
+              likes: {type: [integer, "null"]}
+              comments: {type: [integer, "null"]}
+              shares: {type: [integer, "null"]}
+              saves: {type: [integer, "null"]}
+              reach: {type: [integer, "null"]}
+              avg_watch_s: {type: [number, "null"]}
+              updated_at: {type: string}
+              impressions: {type: [number, "null"]}
+              skip_rate: {type: [number, "null"]}
+              watch_time_s: {type: [number, "null"]}
+              duration_s: {type: [number, "null"]}
+              followers_gained: {type: [number, "null"]}
+              views_kind: {type: string, enum: [plays, views_3s, impressions, unknown]}
+              variant:
+                type: [object, "null"]
+                required: [caption_shape, hashtags, cover_at_s, slot, links]
+                properties:
+                  caption_shape: {type: [string, "null"]}
+                  hashtags: {}
+                  cover_at_s: {type: [number, "null"]}
+                  slot: {type: [string, "null"]}
+                  links: {}
+              experiment_id: {type: [string, "null"]}
+              arm: {type: [string, "null"]}
+              source_at: {type: string, format: date-time}
+              unavailable: {type: object, additionalProperties: {type: string}}
+        next_cursor: {type: [string, "null"], maxLength: 200}
+  - name: get_account_days
+    kind: lookup
+    optional: true
+    input:
+      type: object
+      properties:
+        platform: {type: string}
+        since: {type: string, format: date}
+        limit: {type: integer, minimum: 1, maximum: 100}
+        cursor: {type: string, maxLength: 200}
+    output:
+      type: object
+      required: [days, next_cursor]
+      properties:
+        days:
+          type: array
+          items:
+            type: object
+            required: [platform, date, followers, followers_gained, followers_lost, reach, views, profile_visits, link_clicks]
+            properties:
+              platform: {type: string}
+              date: {type: string, format: date}
+              followers: {type: [integer, "null"]}
+              followers_gained: {type: [integer, "null"]}
+              followers_lost: {type: [integer, "null"]}
+              reach: {type: [integer, "null"]}
+              views: {type: [integer, "null"]}
+              profile_visits: {type: [integer, "null"]}
+              link_clicks: {type: [integer, "null"]}
+        next_cursor: {type: [string, "null"], maxLength: 200}
+events:
+  - type: social.post.published.v1
+    summary: A reel was posted on a platform.
+    data:
+      type: object
+      required: [reel_id, platform, post_url]
+      properties:
+        reel_id: {type: string}
+        platform: {type: string}
+        post_url: {type: string}
+  - type: social.post.failed.v1
+    summary: A post failed.
+    data:
+      type: object
+      required: [reel_id, platform]
+      properties:
+        reel_id: {type: string}
+        platform: {type: string}
+        error: {type: string, maxLength: 300}
+  - type: social.post.removed.v1
+    summary: A post is gone.
+    data:
+      type: object
+      required: [reel_id, platform, reason_code]
+      properties:
+        reel_id: {type: string}
+        platform: {type: string}
+        reason_code: {type: string, enum: [owner, platform, withdrawn]}

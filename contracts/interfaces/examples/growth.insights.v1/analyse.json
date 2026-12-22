@@ -1,0 +1,22 @@
+{
+ "normal": {
+  "input": {
+   "period": "2026-12"
+  },
+  "output": {
+   "analysis_id": "a-1",
+   "findings": 3,
+   "suggestions": 1
+  }
+ },
+ "small": {
+  "input": {
+   "period": "7d"
+  },
+  "output": {
+   "analysis_id": "a-2",
+   "findings": 0,
+   "suggestions": 0
+  }
+ }
+}

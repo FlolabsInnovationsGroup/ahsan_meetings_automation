@@ -1,0 +1,132 @@
+{
+ "normal": {
+  "input": {
+   "kind": "",
+   "platform": "",
+   "cursor": "",
+   "limit": 50
+  },
+  "output": {
+   "items": [
+    {
+     "id": "post-1",
+     "kind": "post_approval",
+     "group_key": "linkedin",
+     "title": "Why we moved to Postgres",
+     "why": "LinkedIn posts wait for your yes.",
+     "if_nothing_text": "It stays waiting; nothing is posted.",
+     "deadline": "2026-12-08T09:30:00+00:00",
+     "platform": "linkedin",
+     "risk": 2,
+     "private_title": false,
+     "preview": {
+      "type": "video",
+      "video_url": "https://buddy.example/files/reel.mp4",
+      "poster_url": "https://buddy.example/files/reel.jpg",
+      "text": "Why did we move to Postgres?",
+      "editable": true
+     },
+     "version": "1",
+     "choices": [
+      {
+       "label": "Approve",
+       "action": "approve",
+       "input": {
+        "id": "post-1"
+       },
+       "style": "good"
+      },
+      {
+       "label": "Reject",
+       "action": "reject",
+       "input": {
+        "id": "post-1"
+       },
+       "style": "plain"
+      }
+     ]
+    },
+    {
+     "id": "sug-1",
+     "kind": "suggestion",
+     "group_key": null,
+     "title": "Post on Tuesdays",
+     "why": "A hint from three posts.",
+     "if_nothing_text": "Nothing changes.",
+     "deadline": null,
+     "platform": null,
+     "risk": 2,
+     "private_title": false,
+     "preview": {
+      "type": "change",
+      "before": "Monday 11:00",
+      "after": "Tuesday 10:00"
+     },
+     "version": "1",
+     "choices": [
+      {
+       "label": "Use it",
+       "action": "apply",
+       "input": {
+        "id": "sug-1"
+       },
+       "style": "main"
+      },
+      {
+       "label": "Not now",
+       "action": "dismiss",
+       "input": {
+        "id": "sug-1"
+       },
+       "style": "plain"
+      }
+     ]
+    },
+    {
+     "id": "team-1",
+     "kind": "team_undecided",
+     "group_key": null,
+     "title": "Space team",
+     "why": "A new team: nothing of it is published until you decide.",
+     "if_nothing_text": "It stays private.",
+     "deadline": null,
+     "platform": null,
+     "risk": 2,
+     "private_title": true,
+     "preview": {
+      "type": "none"
+     },
+     "version": "1",
+     "choices": [
+      {
+       "label": "Publish",
+       "action": "team_public",
+       "input": {
+        "id": "team-1"
+       },
+       "style": "main"
+      },
+      {
+       "label": "Never publish",
+       "action": "team_never",
+       "input": {
+        "id": "team-1"
+       },
+       "style": "plain"
+      }
+     ]
+    }
+   ],
+   "total": 3,
+   "next_cursor": null
+  }
+ },
+ "small": {
+  "input": {},
+  "output": {
+   "items": [],
+   "total": 0,
+   "next_cursor": null
+  }
+ }
+}

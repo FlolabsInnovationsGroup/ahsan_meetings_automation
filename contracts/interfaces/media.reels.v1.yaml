@@ -1,0 +1,135 @@
+schema: flobrain.interface/v1
+id: media.reels.v1
+summary: Meeting reels made by the Editor and where they are published.
+tools:
+  - name: list_reels
+    kind: lookup
+    input:
+      type: object
+      properties:
+        since: {type: string}
+        changed_since: {type: string, format: date-time, description: "Only reels whose updated_at is later than this."}
+        limit: {type: integer, minimum: 1, maximum: 100}
+        cursor: {type: string, maxLength: 200}
+    output:
+      type: object
+      required: [reels]
+      properties:
+        reels:
+          type: array
+          items:
+            type: object
+            required: [reel_id]
+            properties:
+              reel_id: {type: string}
+              meeting_id: {type: string}
+              team: {type: string}
+              title: {type: string}
+              duration_s: {type: number}
+              youtube_url: {type: [string, "null"]}
+              youtube_published_at: {type: [string, "null"]}
+              created_at: {type: string}
+              job_id: {type: string}
+              width: {type: [integer, "null"]}
+              height: {type: [integer, "null"]}
+              youtube_public: {type: boolean}
+              updated_at: {type: string, format: date-time, description: "Moves when the reel becomes public, changes or is withdrawn."}
+              hook: {type: [string, "null"]}
+              style: {type: [string, "null"]}
+              own_score: {type: [number, "null"], minimum: 0, maximum: 10}
+              quality:
+                type: object
+                required: [state, notes]
+                properties:
+                  state: {type: string, enum: [pass, warn, unchecked]}
+                  notes: {type: array, items: {type: string}}
+              experiment_id: {type: [string, "null"]}
+              arm: {type: [string, "null"]}
+        next_cursor: {type: [string, "null"], maxLength: 200}
+  - name: get_reel
+    kind: lookup
+    input:
+      type: object
+      required: [reel_id]
+      properties:
+        reel_id: {type: string}
+        variant:
+          type: string
+          enum: [youtube, clean]
+          description: "Default youtube. clean has no closing card and no line about the full meeting; UNSUPPORTED_OPERATION with the reason when it cannot be made."
+    output:
+      type: object
+      required: [reel_id, download_url]
+      properties:
+        reel_id: {type: string}
+        meeting_id: {type: string}
+        team: {type: string}
+        title: {type: string}
+        duration_s: {type: number, description: "Of the file that is served: the clean one has its own length."}
+        youtube_url: {type: [string, "null"]}
+        youtube_published_at: {type: [string, "null"]}
+        created_at: {type: string}
+        job_id: {type: string}
+        width: {type: [integer, "null"]}
+        height: {type: [integer, "null"]}
+        youtube_public: {type: boolean}
+        updated_at: {type: string, format: date-time}
+        hook: {type: [string, "null"]}
+        style: {type: [string, "null"]}
+        own_score: {type: [number, "null"], minimum: 0, maximum: 10}
+        quality:
+          type: object
+          required: [state, notes]
+          properties:
+            state: {type: string, enum: [pass, warn, unchecked]}
+            notes: {type: array, items: {type: string}}
+        experiment_id: {type: [string, "null"]}
+        arm: {type: [string, "null"]}
+        variant: {type: string, enum: [youtube, clean]}
+        download_url: {type: string}
+        download_expires_at: {type: string}
+        sha256: {type: string}
+        size_bytes: {type: integer}
+        captions_srt_url: {type: [string, "null"]}
+        transcript_excerpt: {type: [string, "null"], description: "Only text that passed the privacy pass."}
+        description: {type: [string, "null"]}
+        cover_at_s: {type: [number, "null"]}
+  - name: check_reel
+    kind: lookup
+    optional: true
+    description: "May this reel be published now? A caller must not publish unless allowed is true, and must treat no answer as not now. Works after the job's files are gone."
+    input:
+      type: object
+      required: [reel_id]
+      properties:
+        reel_id: {type: string}
+    output:
+      type: object
+      additionalProperties: false
+      required: [reel_id, allowed, available, reason_code, youtube_public]
+      properties:
+        reel_id: {type: string}
+        allowed: {type: boolean, description: "True only for reason_code ok and expired."}
+        available: {type: boolean}
+        reason_code: {type: string, enum: [ok, never_post, team_off, undecided, withdrawn, expired, unknown]}
+        youtube_public: {type: boolean}
+events:
+  - type: media.reel.published.v1
+    summary: A reel is public on YouTube (sent when YouTube says so, not at upload).
+    data:
+      type: object
+      required: [reel_id, meeting_id, youtube_url]
+      properties:
+        reel_id: {type: string}
+        meeting_id: {type: string}
+        youtube_url: {type: string}
+        job_id: {type: string}
+        published_at: {type: string, format: date-time}
+  - type: media.reel.withdrawn.v1
+    summary: A reel must not be used any more.
+    data:
+      type: object
+      required: [reel_id, reason_code]
+      properties:
+        reel_id: {type: string}
+        reason_code: {type: string, enum: [never_post, team_off, owner]}

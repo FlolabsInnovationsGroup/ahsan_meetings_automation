@@ -1,0 +1,26 @@
+{
+ "normal": {
+  "input": {
+   "reel_id": "job-0001:short_01"
+  },
+  "output": {
+   "reel_id": "job-0001:short_01",
+   "allowed": true,
+   "available": true,
+   "reason_code": "ok",
+   "youtube_public": true
+  }
+ },
+ "small": {
+  "input": {
+   "reel_id": "no-such-reel"
+  },
+  "output": {
+   "reel_id": "no-such-reel",
+   "allowed": false,
+   "available": false,
+   "reason_code": "unknown",
+   "youtube_public": false
+  }
+ }
+}

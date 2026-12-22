@@ -1,0 +1,61 @@
+{
+ "normal": {
+  "input": {
+   "cursor": "",
+   "limit": 100,
+   "changeable_only": false
+  },
+  "output": {
+   "settings": [
+    {
+     "key": "caption_shape",
+     "type": "choice",
+     "value": "question",
+     "default": "statement",
+     "description": "Where the captions sit on a reel.",
+     "label": "Caption shape",
+     "group": "Captions",
+     "choices": [
+      "question",
+      "statement"
+     ],
+     "min": null,
+     "max": null,
+     "scope": "platform",
+     "platform": "linkedin",
+     "caller_may_change": true,
+     "testable": true,
+     "test_values": [
+      "question",
+      "statement"
+     ]
+    },
+    {
+     "key": "max_per_day",
+     "type": "int",
+     "value": 2,
+     "default": 1,
+     "description": "Most per day.",
+     "label": "Most per day",
+     "group": "Captions",
+     "choices": null,
+     "min": 0,
+     "max": 5,
+     "scope": "global",
+     "platform": null,
+     "caller_may_change": false,
+     "testable": false,
+     "test_values": null
+    }
+   ],
+   "next_cursor": "page-2"
+  }
+ },
+ "small": {
+  "input": {},
+  "output": {
+   "settings": [],
+   "next_cursor": null
+  }
+ }
+}

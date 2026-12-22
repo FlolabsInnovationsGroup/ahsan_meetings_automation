@@ -1,0 +1,18 @@
+{
+ "normal": {
+  "input": {
+   "note_id": "note-0001"
+  },
+  "output": {
+   "removed": true
+  }
+ },
+ "small": {
+  "input": {
+   "note_id": "no-such-note"
+  },
+  "output": {
+   "removed": false
+  }
+ }
+}

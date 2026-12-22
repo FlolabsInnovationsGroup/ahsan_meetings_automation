@@ -1,0 +1,155 @@
+{
+ "normal": {
+  "input": {
+   "q": "",
+   "group": "",
+   "platform": "",
+   "changed_only": false,
+   "keys": [
+    "posts_per_day",
+    "review_before_posting",
+    "teams",
+    "caption_shape",
+    "account_address"
+   ],
+   "cursor": "",
+   "limit": 50
+  },
+  "output": {
+   "settings": [
+    {
+     "key": "posts_per_day",
+     "label": "Posts per day",
+     "help": "The most posts in one day.",
+     "group": "Posting",
+     "platform": null,
+     "type": "int",
+     "value": 1,
+     "default": 1,
+     "choices": null,
+     "min": 0,
+     "max": 5,
+     "unit": "posts",
+     "advanced": false,
+     "aliases": [
+      "how often",
+      "daily maximum"
+     ],
+     "risk": 2,
+     "testable": false,
+     "changed": null,
+     "owner_choice": true,
+     "chosen": false
+    },
+    {
+     "key": "review_before_posting",
+     "label": "Ask me before posting",
+     "help": "Nothing goes out until you approve it.",
+     "group": "Posting",
+     "platform": null,
+     "type": "bool",
+     "value": true,
+     "default": true,
+     "choices": null,
+     "min": null,
+     "max": null,
+     "unit": null,
+     "advanced": false,
+     "aliases": [
+      "approval"
+     ],
+     "risk": 2,
+     "testable": false,
+     "changed": {
+      "at": "2026-12-01T10:00:00+00:00",
+      "by": "person",
+      "old": false
+     },
+     "owner_choice": true,
+     "chosen": true
+    },
+    {
+     "key": "teams",
+     "label": "Teams to post",
+     "help": "Switch each team on or off.",
+     "group": "Posting",
+     "platform": null,
+     "type": "bool_map",
+     "value": {
+      "Gadgets": true,
+      "Weekly Sync": false
+     },
+     "default": {},
+     "choices": null,
+     "min": null,
+     "max": null,
+     "unit": null,
+     "advanced": false,
+     "aliases": [],
+     "risk": 2,
+     "testable": false,
+     "changed": null,
+     "owner_choice": true,
+     "chosen": false
+    },
+    {
+     "key": "caption_shape",
+     "label": "Caption shape",
+     "help": "How a caption opens.",
+     "group": "Captions",
+     "platform": "linkedin",
+     "type": "choice",
+     "value": "question",
+     "default": "question",
+     "choices": [
+      {
+       "value": "question",
+       "label": "A question"
+      },
+      {
+       "value": "statement",
+       "label": "A statement"
+      }
+     ],
+     "min": null,
+     "max": null,
+     "unit": null,
+     "advanced": false,
+     "aliases": [],
+     "risk": 1,
+     "testable": true,
+     "changed": null
+    },
+    {
+     "key": "account_address",
+     "label": "Account address",
+     "help": "Where the login is kept. Change it on the buddy's own page.",
+     "group": "Accounts",
+     "platform": null,
+     "type": "str",
+     "value": "company",
+     "default": "company",
+     "choices": null,
+     "min": null,
+     "max": null,
+     "unit": null,
+     "advanced": true,
+     "aliases": [],
+     "risk": 3,
+     "testable": false,
+     "changed": null
+    }
+   ],
+   "total": 5,
+   "next_cursor": null
+  }
+ },
+ "small": {
+  "input": {},
+  "output": {
+   "settings": [],
+   "total": 0,
+   "next_cursor": null
+  }
+ }
+}

@@ -1,0 +1,16 @@
+{
+ "normal": {
+  "data": {
+   "reel_id": "job-0001:short_01",
+   "platform": "linkedin",
+   "post_url": "https://linkedin.example/p/1"
+  }
+ },
+ "small": {
+  "data": {
+   "reel_id": "job-0001:short_01",
+   "platform": "tiktok",
+   "post_url": ""
+  }
+ }
+}

@@ -1,0 +1,78 @@
+schema: flobrain.interface/v1
+id: growth.insights.v1
+summary: Cross-platform analysis and recommendations.
+tools:
+  - name: get_insights
+    kind: lookup
+    input:
+      type: object
+      properties:
+        period: {type: string, description: "7d, 28d, 90d or a month as YYYY-MM."}
+    output:
+      type: object
+      required: [summary, metrics, recommendations]
+      properties:
+        summary: {type: string}
+        metrics: {type: array}
+        recommendations:
+          type: array
+          items:
+            type: object
+            required: [id, kind, text]
+            properties:
+              id: {type: string}
+              kind: {type: string}
+              text: {type: string}
+              evidence:
+                description: "Points at finding, experiment or lesson ids."
+              confidence: {type: string, enum: [too_early, hint, likely, tested, no_clear_difference]}
+        goals: {type: array, items: {type: object}}
+        experiments: {type: array, items: {type: object}}
+        lessons: {type: array, items: {type: object}}
+        review: {type: [object, "null"]}
+  - name: analyse
+    kind: job
+    description: "The result below is the job's result."
+    input:
+      type: object
+      required: [period]
+      properties:
+        period: {type: string, description: "7d, 28d, 90d or a month as YYYY-MM."}
+    output:
+      type: object
+      required: [analysis_id, findings, suggestions]
+      properties:
+        analysis_id: {type: string}
+        findings: {type: integer, minimum: 0}
+        suggestions: {type: integer, minimum: 0}
+events:
+  - type: growth.recommendation.ready.v1
+    summary: A new suggestion is ready.
+    data:
+      type: object
+      required: [suggestion_id, kind, title]
+      properties:
+        suggestion_id: {type: string}
+        kind: {type: string}
+        title: {type: string}
+  - type: growth.alert.raised.v1
+    summary: Something needs attention.
+    data:
+      type: object
+      required: [alert_id, kind, title, severity]
+      properties:
+        alert_id: {type: string}
+        kind: {type: string}
+        title: {type: string}
+        severity: {type: string}
+  - type: growth.alert.v1
+    summary: Old name of growth.alert.raised.v1.
+    deprecated: true
+    data:
+      type: object
+      required: [alert_id, kind, title, severity]
+      properties:
+        alert_id: {type: string}
+        kind: {type: string}
+        title: {type: string}
+        severity: {type: string}

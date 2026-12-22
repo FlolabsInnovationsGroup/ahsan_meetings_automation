@@ -1,0 +1,89 @@
+{
+ "normal": {
+  "input": {
+   "since": "2026-12-01T10:00:00+00:00",
+   "changed_since": "2026-12-01T10:00:00+00:00",
+   "limit": 100,
+   "cursor": ""
+  },
+  "output": {
+   "videos": [
+    {
+     "video_id": "example0001",
+     "kind": "short",
+     "job_id": "job-0001",
+     "reel_id": "job-0001:short_01",
+     "title": "Why we moved to Postgres",
+     "team": "Gadgets",
+     "published_at": "2026-12-02T09:30:00+00:00",
+     "duration_s": 42.5,
+     "views": 400,
+     "likes": 12,
+     "comments": 3,
+     "watch_time_min": 20.0,
+     "avg_view_duration_s": 30.0,
+     "avg_view_pct": 71.0,
+     "subscribers_gained": 2,
+     "impressions": 2100,
+     "ctr": 4.2,
+     "updated_at": "2026-12-08T09:30:00+00:00",
+     "engaged_views": 310,
+     "public": true,
+     "hook": "Three reasons we moved",
+     "title_style": "question",
+     "short_style": "captions_top",
+     "layout": "speaker",
+     "thumb_arm": "A",
+     "own_score": 8.5,
+     "on_camera_share": 0.8,
+     "quality_state": "pass",
+     "experiment_id": "7d3f9a10-2b4c-4d5e-8f61-0a1b2c3d4e5f",
+     "arm": "A",
+     "source_at": "2026-12-08T09:30:00+00:00"
+    }
+   ],
+   "next_cursor": "page-2"
+  }
+ },
+ "small": {
+  "input": {},
+  "output": {
+   "videos": [
+    {
+     "video_id": "example0001",
+     "kind": "full",
+     "job_id": "job-0001",
+     "reel_id": null,
+     "title": "Why we moved to Postgres",
+     "team": null,
+     "published_at": "2026-12-02T09:30:00+00:00",
+     "duration_s": null,
+     "views": 400,
+     "likes": null,
+     "comments": null,
+     "watch_time_min": null,
+     "avg_view_duration_s": null,
+     "avg_view_pct": null,
+     "subscribers_gained": null,
+     "impressions": null,
+     "ctr": null,
+     "updated_at": "2026-12-08T09:30:00+00:00",
+     "engaged_views": null,
+     "public": false,
+     "hook": null,
+     "title_style": null,
+     "short_style": null,
+     "layout": null,
+     "thumb_arm": null,
+     "own_score": null,
+     "on_camera_share": null,
+     "quality_state": "unchecked",
+     "experiment_id": null,
+     "arm": null,
+     "source_at": "2026-12-08T09:30:00+00:00"
+    }
+   ],
+   "next_cursor": null
+  }
+ }
+}

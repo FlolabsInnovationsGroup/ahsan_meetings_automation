@@ -1,0 +1,61 @@
+{
+ "normal": {
+  "input": {
+   "cursor": "",
+   "limit": 100,
+   "changeable_only": false
+  },
+  "output": {
+   "settings": [
+    {
+     "key": "reel_caption_position",
+     "type": "choice",
+     "value": "top",
+     "default": "bottom",
+     "description": "Where the captions sit on a reel.",
+     "label": "Caption position",
+     "group": "Reels",
+     "choices": [
+      "top",
+      "bottom"
+     ],
+     "min": null,
+     "max": null,
+     "scope": "global",
+     "platform": null,
+     "caller_may_change": true,
+     "testable": true,
+     "test_values": [
+      "top",
+      "bottom"
+     ]
+    },
+    {
+     "key": "max_per_day",
+     "type": "int",
+     "value": 2,
+     "default": 1,
+     "description": "Most per day.",
+     "label": "Most per day",
+     "group": "Reels",
+     "choices": null,
+     "min": 0,
+     "max": 5,
+     "scope": "global",
+     "platform": null,
+     "caller_may_change": false,
+     "testable": false,
+     "test_values": null
+    }
+   ],
+   "next_cursor": "page-2"
+  }
+ },
+ "small": {
+  "input": {},
+  "output": {
+   "settings": [],
+   "next_cursor": null
+  }
+ }
+}

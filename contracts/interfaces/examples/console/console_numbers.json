@@ -1,0 +1,90 @@
+{
+ "normal": {
+  "input": {
+   "report": "posts",
+   "days": 28,
+   "platform": "linkedin"
+  },
+  "output": {
+   "title": "Posts",
+   "sentence": "4 posts went out in the last 28 days.",
+   "period": "the last 28 days",
+   "as_of": "2026-12-02T09:30:00+00:00",
+   "cards": [
+    {
+     "type": "metric",
+     "label": "Posts",
+     "value": 4,
+     "unit": "posts",
+     "delta": 1
+    },
+    {
+     "type": "table",
+     "columns": [
+      "Title",
+      "Views"
+     ],
+     "rows": [
+      [
+       "Why we moved to Postgres",
+       250
+      ]
+     ]
+    },
+    {
+     "type": "chart",
+     "kind": "line",
+     "x_label": "Week",
+     "y_label": "Views",
+     "series": [
+      {
+       "name": "LinkedIn",
+       "points": [
+        [
+         "2026-11-30",
+         180
+        ],
+        [
+         "2026-12-07",
+         250
+        ]
+       ]
+      }
+     ]
+    }
+   ],
+   "enough_data": true,
+   "note": "Views on their own say little with this few posts."
+  }
+ },
+ "small": {
+  "input": {
+   "report": "posts"
+  },
+  "output": {
+   "title": "Posts",
+   "sentence": "Nothing has been posted yet.",
+   "period": "the last 28 days",
+   "as_of": "2026-12-02T09:30:00+00:00",
+   "cards": [],
+   "enough_data": false,
+   "note": null
+  }
+ },
+ "list": {
+  "input": {},
+  "output": {
+   "reports": [
+    {
+     "id": "posts",
+     "label": "Posts",
+     "help": "What went out and what is waiting.",
+     "params": [
+      "days",
+      "platform"
+     ]
+    }
+   ]
+  }
+ }
+}

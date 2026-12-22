@@ -1,0 +1,58 @@
+{
+ "normal": {
+  "input": {
+   "period": "28d"
+  },
+  "output": {
+   "summary": "Tracking 3 items on 2 platforms.",
+   "metrics": [
+    {
+     "platform": "youtube",
+     "items": 2,
+     "views": 1300
+    }
+   ],
+   "recommendations": [
+    {
+     "id": "s-1",
+     "kind": "reel_openings",
+     "text": "Open reels with the question.",
+     "evidence": [
+      "buddy://growth/finding/f-1"
+     ],
+     "confidence": "hint"
+    }
+   ],
+   "goals": [
+    {
+     "id": "g-1"
+    }
+   ],
+   "experiments": [
+    {
+     "id": "7d3f9a10-2b4c-4d5e-8f61-0a1b2c3d4e5f"
+    }
+   ],
+   "lessons": [
+    {
+     "id": "l-1"
+    }
+   ],
+   "review": {
+    "week": "2026-12-07"
+   }
+  }
+ },
+ "small": {
+  "input": {},
+  "output": {
+   "summary": "Nothing collected yet.",
+   "metrics": [],
+   "recommendations": [],
+   "goals": [],
+   "experiments": [],
+   "lessons": [],
+   "review": null
+  }
+ }
+}

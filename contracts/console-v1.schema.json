@@ -1,0 +1,1480 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "schema": "flobrain.console/v1",
+ "title": "Console tools: the hub, acting for the signed-in person, to each buddy",
+ "description": "POST {base_url}/tools/console_*, the normal envelope; these schemas describe input and result. Manifest block: console: {version: 1}. Not an interface: no buddy reaches these through the gateway.",
+ "x-rules": {
+  "token": "actor_type user, sub user:<login>, purpose console, tool = the route, scopes tool:<name> and console:manage. Anything else is refused with ACCESS_DENIED. The hub never gives console:manage to a buddy.",
+  "timeouts_s": {
+   "lookup": 5,
+   "action": 15
+  },
+  "pages": "At most 50 rows a page, with an opaque next_cursor of at most 200 characters.",
+  "text": "Text at most 500 characters, captions 5000.",
+  "repeats": "For console_set_setting and console_run the buddy keeps the answer for 24 h under (caller, tool, X-Request-Id). Same input: same answer. Other input: CONFLICT.",
+  "risk": {
+   "0": "reads",
+   "1": "makes things quieter or can be fully undone: runs at once",
+   "2": "becomes public, starts something automatic, sends something out, costs money or cannot be undone: needs a yes",
+   "3": "secrets, logins, loosening the never-post list, deleting for good: only on the buddy's own page",
+   "none given": "means 2"
+  },
+  "two_steps": "preview true changes nothing and answers effect_text, risk and state_token (HMAC over tool, input, present state and person; valid 10 minutes; one use). The person clicks; the hub calls again with confirmation. State changed: CONFLICT. Risk 2 without a valid confirmation: ACCESS_DENIED. Risk 3: always ACCESS_DENIED with the page link. The buddy enforces this, not the hub.",
+  "private_titles": "Never-post meetings are given only as private_count. A meeting of an undecided team has private_title true."
+ },
+ "tools": {
+  "console_overview": {
+   "kind": "lookup",
+   "input": {
+    "type": "object",
+    "required": [],
+    "properties": {}
+   },
+   "output": {
+    "type": "object",
+    "required": [
+     "state",
+     "state_text",
+     "busy_with",
+     "last_done",
+     "paused",
+     "warnings",
+     "cost",
+     "connections",
+     "inbox_count",
+     "private_count",
+     "page_url",
+     "version"
+    ],
+    "properties": {
+     "state": {
+      "type": "string",
+      "enum": [
+       "running",
+       "paused",
+       "off",
+       "problem"
+      ]
+     },
+     "state_text": {
+      "type": "string",
+      "maxLength": 500
+     },
+     "busy_with": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "maxLength": 500
+     },
+     "last_done": {
+      "anyOf": [
+       {
+        "type": "null"
+       },
+       {
+        "type": "object",
+        "required": [
+         "at",
+         "text"
+        ],
+        "properties": {
+         "at": {
+          "type": "string",
+          "format": "date-time"
+         },
+         "text": {
+          "type": "string",
+          "maxLength": 500
+         }
+        }
+       }
+      ]
+     },
+     "paused": {
+      "anyOf": [
+       {
+        "type": "null"
+       },
+       {
+        "type": "object",
+        "required": [
+         "by",
+         "at",
+         "reason"
+        ],
+        "properties": {
+         "by": {
+          "type": "string",
+          "maxLength": 500
+         },
+         "at": {
+          "type": "string",
+          "format": "date-time"
+         },
+         "reason": {
+          "type": "string",
+          "maxLength": 500
+         }
+        }
+       }
+      ]
+     },
+     "warnings": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+       "type": "object",
+       "required": [
+        "id",
+        "severity",
+        "text",
+        "fix_text",
+        "link"
+       ],
+       "properties": {
+        "id": {
+         "type": "string",
+         "maxLength": 500
+        },
+        "severity": {
+         "type": "string",
+         "enum": [
+          "info",
+          "warning",
+          "urgent"
+         ]
+        },
+        "text": {
+         "type": "string",
+         "maxLength": 500
+        },
+        "fix_text": {
+         "type": "string",
+         "maxLength": 500
+        },
+        "link": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "maxLength": 2000
+        }
+       }
+      }
+     },
+     "cost": {
+      "type": "object",
+      "required": [
+       "month_usd",
+       "day_usd",
+       "limit_usd",
+       "day_limit_usd"
+      ],
+      "properties": {
+       "month_usd": {
+        "type": "number"
+       },
+       "day_usd": {
+        "type": "number"
+       },
+       "limit_usd": {
+        "type": [
+         "number",
+         "null"
+        ],
+        "description": "null: the cap is switched off (no limit)."
+       },
+       "day_limit_usd": {
+        "type": [
+         "number",
+         "null"
+        ],
+        "description": "null: the cap is switched off (no limit)."
+       }
+      }
+     },
+     "connections": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+       "type": "object",
+       "required": [
+        "platform",
+        "connected",
+        "account_name",
+        "expires_at",
+        "needs_person",
+        "link"
+       ],
+       "properties": {
+        "platform": {
+         "type": "string",
+         "maxLength": 500
+        },
+        "connected": {
+         "type": "boolean"
+        },
+        "account_name": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "maxLength": 500
+        },
+        "expires_at": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "format": "date-time"
+        },
+        "needs_person": {
+         "type": "boolean"
+        },
+        "link": {
+         "type": "string",
+         "maxLength": 2000
+        }
+       }
+      }
+     },
+     "inbox_count": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "private_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Never-post meetings are given only as this number."
+     },
+     "page_url": {
+      "type": "string",
+      "maxLength": 2000
+     },
+     "version": {
+      "type": "string",
+      "maxLength": 500
+     }
+    }
+   }
+  },
+  "console_settings": {
+   "kind": "lookup",
+   "input": {
+    "type": "object",
+    "required": [],
+    "properties": {
+     "q": {
+      "type": "string",
+      "maxLength": 500
+     },
+     "group": {
+      "type": "string",
+      "maxLength": 500
+     },
+     "platform": {
+      "type": "string",
+      "maxLength": 500
+     },
+     "changed_only": {
+      "type": "boolean"
+     },
+     "keys": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "maxLength": 500
+      }
+     },
+     "cursor": {
+      "type": "string",
+      "maxLength": 200
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50
+     }
+    }
+   },
+   "output": {
+    "type": "object",
+    "required": [
+     "settings",
+     "total",
+     "next_cursor"
+    ],
+    "properties": {
+     "settings": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+       "type": "object",
+       "required": [
+        "key",
+        "label",
+        "help",
+        "group",
+        "platform",
+        "type",
+        "value",
+        "default",
+        "choices",
+        "min",
+        "max",
+        "unit",
+        "advanced",
+        "aliases",
+        "risk",
+        "testable",
+        "changed"
+       ],
+       "properties": {
+        "key": {
+         "type": "string",
+         "maxLength": 500
+        },
+        "label": {
+         "type": "string",
+         "maxLength": 500
+        },
+        "help": {
+         "type": "string",
+         "maxLength": 500
+        },
+        "group": {
+         "type": "string",
+         "maxLength": 500
+        },
+        "platform": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "maxLength": 500
+        },
+        "type": {
+         "type": "string",
+         "maxLength": 500
+        },
+        "value": {},
+        "default": {},
+        "choices": {
+         "type": [
+          "array",
+          "null"
+         ],
+         "items": {
+          "type": "object",
+          "required": [
+           "value",
+           "label"
+          ],
+          "properties": {
+           "value": {},
+           "label": {
+            "type": "string",
+            "maxLength": 500
+           }
+          }
+         }
+        },
+        "min": {
+         "type": [
+          "number",
+          "null"
+         ]
+        },
+        "max": {
+         "type": [
+          "number",
+          "null"
+         ]
+        },
+        "unit": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "maxLength": 500
+        },
+        "advanced": {
+         "type": "boolean"
+        },
+        "aliases": {
+         "type": "array",
+         "items": {
+          "type": "string",
+          "maxLength": 500
+         }
+        },
+        "risk": {
+         "type": "integer",
+         "minimum": 0,
+         "maximum": 3
+        },
+        "testable": {
+         "type": "boolean"
+        },
+        "changed": {
+         "anyOf": [
+          {
+           "type": "null"
+          },
+          {
+           "type": "object",
+           "required": [
+            "at",
+            "by",
+            "old"
+           ],
+           "properties": {
+            "at": {
+             "type": "string",
+             "format": "date-time"
+            },
+            "by": {
+             "type": "string",
+             "maxLength": 500
+            },
+            "old": {}
+           }
+          }
+         ]
+        },
+        "owner_choice": {
+         "type": "boolean",
+         "description": "A choice that is the owner's to make; listed under Your choices."
+        },
+        "chosen": {
+         "type": "boolean",
+         "description": "False until the owner saves or keeps it once."
+        }
+       }
+      }
+     },
+     "total": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "next_cursor": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "maxLength": 200
+     }
+    }
+   }
+  },
+  "console_set_setting": {
+   "kind": "action",
+   "input": {
+    "type": "object",
+    "required": [
+     "key",
+     "value",
+     "expected_old",
+     "preview"
+    ],
+    "properties": {
+     "key": {
+      "type": "string",
+      "maxLength": 500
+     },
+     "value": {},
+     "map_key": {
+      "type": "string",
+      "maxLength": 500,
+      "description": "Changes one entry of an on/off map."
+     },
+     "expected_old": {},
+     "preview": {
+      "type": "boolean"
+     },
+     "confirmation": {
+      "type": "object",
+      "required": [
+       "state_token",
+       "confirmed_by",
+       "confirmed_at"
+      ],
+      "properties": {
+       "state_token": {
+        "type": "string",
+        "maxLength": 2000
+       },
+       "confirmed_by": {
+        "type": "string",
+        "maxLength": 500
+       },
+       "confirmed_at": {
+        "type": "string",
+        "format": "date-time"
+       }
+      }
+     },
+     "reason": {
+      "type": "string",
+      "maxLength": 500
+     }
+    }
+   },
+   "output": {
+    "type": "object",
+    "required": [
+     "key",
+     "old",
+     "new",
+     "effect_text",
+     "risk",
+     "state_token",
+     "saved",
+     "undo_until"
+    ],
+    "properties": {
+     "key": {
+      "type": "string",
+      "maxLength": 500
+     },
+     "old": {},
+     "new": {},
+     "effect_text": {
+      "type": "string",
+      "maxLength": 500
+     },
+     "risk": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3
+     },
+     "state_token": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "maxLength": 2000
+     },
+     "saved": {
+      "type": "boolean"
+     },
+     "undo_until": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "format": "date-time"
+     }
+    }
+   }
+  },
+  "console_actions": {
+   "kind": "lookup",
+   "input": {
+    "type": "object",
+    "required": [],
+    "properties": {
+     "q": {
+      "type": "string",
+      "maxLength": 500
+     },
+     "target_kind": {
+      "type": "string",
+      "maxLength": 500
+     }
+    }
+   },
+   "output": {
+    "type": "object",
+    "required": [
+     "actions"
+    ],
+    "properties": {
+     "actions": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+       "type": "object",
+       "required": [
+        "id",
+        "label",
+        "help",
+        "aliases",
+        "input_schema",
+        "target_kind",
+        "risk",
+        "undoable",
+        "job"
+       ],
+       "properties": {
+        "id": {
+         "type": "string",
+         "maxLength": 500
+        },
+        "label": {
+         "type": "string",
+         "maxLength": 500
+        },
+        "help": {
+         "type": "string",
+         "maxLength": 500
+        },
+        "aliases": {
+         "type": "array",
+         "items": {
+          "type": "string",
+          "maxLength": 500
+         }
+        },
+        "input_schema": {
+         "type": "object"
+        },
+        "target_kind": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "maxLength": 500
+        },
+        "risk": {
+         "type": "integer",
+         "minimum": 0,
+         "maximum": 3
+        },
+        "undoable": {
+         "type": "boolean"
+        },
+        "job": {
+         "type": "boolean"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "console_run": {
+   "kind": "action",
+   "input": {
+    "type": "object",
+    "required": [
+     "action",
+     "input",
+     "preview"
+    ],
+    "properties": {
+     "action": {
+      "type": "string",
+      "maxLength": 500
+     },
+     "input": {
+      "type": "object"
+     },
+     "preview": {
+      "type": "boolean"
+     },
+     "confirmation": {
+      "type": "object",
+      "required": [
+       "state_token",
+       "confirmed_by",
+       "confirmed_at"
+      ],
+      "properties": {
+       "state_token": {
+        "type": "string",
+        "maxLength": 2000
+       },
+       "confirmed_by": {
+        "type": "string",
+        "maxLength": 500
+       },
+       "confirmed_at": {
+        "type": "string",
+        "format": "date-time"
+       }
+      }
+     }
+    }
+   },
+   "output": {
+    "type": "object",
+    "required": [
+     "effect_text",
+     "risk",
+     "state_token",
+     "done",
+     "result_text",
+     "undo",
+     "job_id"
+    ],
+    "properties": {
+     "effect_text": {
+      "type": "string",
+      "maxLength": 500
+     },
+     "risk": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3
+     },
+     "state_token": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "maxLength": 2000
+     },
+     "done": {
+      "type": "boolean"
+     },
+     "result_text": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "maxLength": 500
+     },
+     "undo": {
+      "anyOf": [
+       {
+        "type": "null"
+       },
+       {
+        "type": "object",
+        "required": [
+         "action",
+         "input"
+        ],
+        "properties": {
+         "action": {
+          "type": "string",
+          "maxLength": 500
+         },
+         "input": {
+          "type": "object"
+         }
+        }
+       }
+      ]
+     },
+     "job_id": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "maxLength": 500
+     }
+    }
+   }
+  },
+  "console_inbox": {
+   "kind": "lookup",
+   "input": {
+    "type": "object",
+    "required": [],
+    "properties": {
+     "kind": {
+      "type": "string",
+      "maxLength": 500
+     },
+     "platform": {
+      "type": "string",
+      "maxLength": 500
+     },
+     "cursor": {
+      "type": "string",
+      "maxLength": 200
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50
+     }
+    }
+   },
+   "output": {
+    "type": "object",
+    "required": [
+     "items",
+     "total",
+     "next_cursor"
+    ],
+    "properties": {
+     "items": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+       "type": "object",
+       "required": [
+        "id",
+        "kind",
+        "group_key",
+        "title",
+        "why",
+        "if_nothing_text",
+        "deadline",
+        "platform",
+        "risk",
+        "private_title",
+        "preview",
+        "version",
+        "choices"
+       ],
+       "properties": {
+        "id": {
+         "type": "string",
+         "maxLength": 500
+        },
+        "kind": {
+         "type": "string",
+         "enum": [
+          "meeting_held",
+          "meeting_failed",
+          "team_undecided",
+          "pull_back_failed",
+          "post_approval",
+          "post_in_hold",
+          "post_failed",
+          "post_maybe_live",
+          "post_withdrawn",
+          "by_hand",
+          "comment",
+          "login",
+          "suggestion",
+          "test_result",
+          "goal_at_risk",
+          "topic_idea"
+         ]
+        },
+        "group_key": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "maxLength": 500
+        },
+        "title": {
+         "type": "string",
+         "maxLength": 500
+        },
+        "why": {
+         "type": "string",
+         "maxLength": 500
+        },
+        "if_nothing_text": {
+         "type": "string",
+         "maxLength": 500
+        },
+        "deadline": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "format": "date-time"
+        },
+        "platform": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "maxLength": 500
+        },
+        "risk": {
+         "type": "integer",
+         "minimum": 0,
+         "maximum": 3
+        },
+        "private_title": {
+         "type": "boolean",
+         "description": "The hub shows the title to the person and does not store, log or send it to a model."
+        },
+        "preview": {
+         "type": "object",
+         "required": [
+          "type"
+         ],
+         "properties": {
+          "type": {
+           "type": "string",
+           "enum": [
+            "video",
+            "text",
+            "change",
+            "none"
+           ]
+          },
+          "video_url": {
+           "type": "string",
+           "maxLength": 2000
+          },
+          "poster_url": {
+           "type": "string",
+           "maxLength": 2000
+          },
+          "text": {
+           "type": "string",
+           "maxLength": 5000
+          },
+          "before": {
+           "type": "string",
+           "maxLength": 5000
+          },
+          "after": {
+           "type": "string",
+           "maxLength": 5000
+          },
+          "editable": {
+           "type": "boolean"
+          }
+         }
+        },
+        "version": {
+         "type": "string",
+         "maxLength": 500
+        },
+        "choices": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "required": [
+           "label",
+           "action",
+           "input",
+           "style"
+          ],
+          "properties": {
+           "label": {
+            "type": "string",
+            "maxLength": 500
+           },
+           "action": {
+            "type": "string",
+            "maxLength": 500
+           },
+           "input": {
+            "type": "object"
+           },
+           "style": {
+            "type": "string",
+            "enum": [
+             "main",
+             "good",
+             "plain"
+            ]
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "total": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "next_cursor": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "maxLength": 200
+     }
+    }
+   }
+  },
+  "console_activity": {
+   "kind": "lookup",
+   "input": {
+    "type": "object",
+    "required": [],
+    "properties": {
+     "since": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "platform": {
+      "type": "string",
+      "maxLength": 500
+     },
+     "kind": {
+      "type": "string",
+      "maxLength": 500
+     },
+     "cursor": {
+      "type": "string",
+      "maxLength": 200
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50
+     }
+    }
+   },
+   "output": {
+    "type": "object",
+    "required": [
+     "entries",
+     "next_cursor"
+    ],
+    "properties": {
+     "entries": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+       "type": "object",
+       "required": [
+        "id",
+        "at",
+        "text",
+        "kind",
+        "by",
+        "by_name",
+        "platform",
+        "link",
+        "detail",
+        "undo"
+       ],
+       "properties": {
+        "id": {
+         "type": "string",
+         "maxLength": 500
+        },
+        "at": {
+         "type": "string",
+         "format": "date-time"
+        },
+        "text": {
+         "type": "string",
+         "maxLength": 500
+        },
+        "kind": {
+         "type": "string",
+         "enum": [
+          "public",
+          "change",
+          "work",
+          "failed",
+          "technical"
+         ]
+        },
+        "by": {
+         "type": "string",
+         "enum": [
+          "person",
+          "self",
+          "buddy",
+          "chat"
+         ]
+        },
+        "by_name": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "maxLength": 500
+        },
+        "platform": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "maxLength": 500
+        },
+        "link": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "maxLength": 2000
+        },
+        "detail": {
+         "type": [
+          "string",
+          "null"
+         ],
+         "maxLength": 500
+        },
+        "undo": {
+         "anyOf": [
+          {
+           "type": "null"
+          },
+          {
+           "type": "object",
+           "required": [
+            "action",
+            "input"
+           ],
+           "properties": {
+            "action": {
+             "type": "string",
+             "maxLength": 500
+            },
+            "input": {
+             "type": "object"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "next_cursor": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "maxLength": 200
+     }
+    }
+   }
+  },
+  "console_numbers": {
+   "kind": "lookup",
+   "input": {
+    "type": "object",
+    "required": [],
+    "properties": {
+     "report": {
+      "type": "string",
+      "maxLength": 500
+     },
+     "days": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 365
+     },
+     "platform": {
+      "type": "string",
+      "maxLength": 500
+     }
+    }
+   },
+   "output": {
+    "type": "object",
+    "oneOf": [
+     {
+      "type": "object",
+      "required": [
+       "reports"
+      ],
+      "properties": {
+       "reports": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "required": [
+          "id",
+          "label",
+          "help",
+          "params"
+         ],
+         "properties": {
+          "id": {
+           "type": "string",
+           "maxLength": 500
+          },
+          "label": {
+           "type": "string",
+           "maxLength": 500
+          },
+          "help": {
+           "type": "string",
+           "maxLength": 500
+          },
+          "params": {
+           "type": "array",
+           "items": {
+            "type": "string",
+            "maxLength": 500
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     {
+      "type": "object",
+      "required": [
+       "title",
+       "sentence",
+       "period",
+       "as_of",
+       "cards",
+       "enough_data",
+       "note"
+      ],
+      "properties": {
+       "title": {
+        "type": "string",
+        "maxLength": 500
+       },
+       "sentence": {
+        "type": "string",
+        "maxLength": 500
+       },
+       "period": {
+        "type": "string",
+        "maxLength": 500
+       },
+       "as_of": {
+        "type": "string",
+        "format": "date-time"
+       },
+       "cards": {
+        "type": "array",
+        "items": {
+         "oneOf": [
+          {
+           "type": "object",
+           "required": [
+            "type",
+            "label",
+            "value"
+           ],
+           "properties": {
+            "type": {
+             "const": "metric"
+            },
+            "label": {
+             "type": "string",
+             "maxLength": 500
+            },
+            "value": {
+             "type": [
+              "number",
+              "string",
+              "null"
+             ]
+            },
+            "unit": {
+             "type": [
+              "string",
+              "null"
+             ],
+             "maxLength": 500
+            },
+            "delta": {
+             "type": [
+              "number",
+              "null"
+             ]
+            }
+           }
+          },
+          {
+           "type": "object",
+           "required": [
+            "type",
+            "columns",
+            "rows"
+           ],
+           "properties": {
+            "type": {
+             "const": "table"
+            },
+            "columns": {
+             "type": "array",
+             "items": {
+              "type": "string",
+              "maxLength": 500
+             }
+            },
+            "rows": {
+             "type": "array",
+             "maxItems": 50,
+             "items": {
+              "type": "array"
+             }
+            }
+           }
+          },
+          {
+           "type": "object",
+           "required": [
+            "type",
+            "kind",
+            "x_label",
+            "y_label",
+            "series"
+           ],
+           "properties": {
+            "type": {
+             "const": "chart"
+            },
+            "kind": {
+             "type": "string",
+             "enum": [
+              "line",
+              "bar",
+              "scatter"
+             ]
+            },
+            "x_label": {
+             "type": "string",
+             "maxLength": 500
+            },
+            "y_label": {
+             "type": "string",
+             "maxLength": 500
+            },
+            "series": {
+             "type": "array",
+             "items": {
+              "type": "object",
+              "required": [
+               "name",
+               "points"
+              ],
+              "properties": {
+               "name": {
+                "type": "string",
+                "maxLength": 500
+               },
+               "points": {
+                "type": "array",
+                "items": {
+                 "type": "array",
+                 "minItems": 2,
+                 "maxItems": 2
+                }
+               }
+              }
+             }
+            }
+           }
+          }
+         ]
+        }
+       },
+       "enough_data": {
+        "type": "boolean"
+       },
+       "note": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "maxLength": 500
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ "x-buddies": {
+  "video-editing": {
+   "reports": [
+    "made",
+    "upcoming",
+    "videos",
+    "quality",
+    "ai_cost"
+   ],
+   "inbox_kinds": [
+    "meeting_held",
+    "meeting_failed",
+    "team_undecided",
+    "pull_back_failed"
+   ],
+   "actions": {
+    "pause": 1,
+    "resume": 2,
+    "retry_meeting": 2,
+    "skip_meeting": 1,
+    "post_after_all": 2,
+    "edit_again": 2,
+    "team_public": 2,
+    "team_archive": 1,
+    "team_never": 1,
+    "add_never_word": 1,
+    "add_note": 1,
+    "clear_note": 1,
+    "fix_reel": 2,
+    "pull_views": 1,
+    "check_channel": 1,
+    "stop_all": 2
+   }
+  },
+  "social": {
+   "reports": [
+    "posts",
+    "upcoming",
+    "accounts",
+    "ai_cost"
+   ],
+   "inbox_kinds": [
+    "post_approval",
+    "post_in_hold",
+    "post_failed",
+    "post_maybe_live",
+    "post_withdrawn",
+    "by_hand",
+    "comment",
+    "login"
+   ],
+   "actions": {
+    "pause": 1,
+    "resume": 2,
+    "approve": 2,
+    "reject": 1,
+    "edit_caption": 1,
+    "rewrite_caption": 1,
+    "move": [
+     1,
+     2
+    ],
+    "cancel": 1,
+    "restore": 2,
+    "post_now": 2,
+    "retry": 2,
+    "mark_live": 1,
+    "mark_not_live": 2,
+    "post_reel": 2,
+    "mark_posted_by_hand": 1,
+    "take_down": 2,
+    "edit_live": 2,
+    "answer_comment": 2,
+    "hide_comment": 2
+   }
+  },
+  "growth": {
+   "reports": [
+    "views_gained",
+    "top_items",
+    "what_works",
+    "tests",
+    "lessons",
+    "goals",
+    "ai_cost"
+   ],
+   "inbox_kinds": [
+    "suggestion",
+    "test_result",
+    "goal_at_risk",
+    "topic_idea"
+   ],
+   "actions": {
+    "pause": 1,
+    "resume": 2,
+    "collect": 1,
+    "analyse": 2,
+    "apply": 2,
+    "dismiss": 1,
+    "undo": 2,
+    "start_test": 2,
+    "stop_test": 1,
+    "set_goal": 1,
+    "delete_lesson": 1,
+    "seen": 1,
+    "send_review": 2
+   }
+  }
+ }
+}

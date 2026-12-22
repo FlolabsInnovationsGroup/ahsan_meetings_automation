@@ -1,0 +1,46 @@
+{
+ "normal": {
+  "input": {
+   "since": "2026-12-01T10:00:00+00:00",
+   "changed_since": "2026-12-01T10:00:00+00:00",
+   "limit": 50,
+   "cursor": ""
+  },
+  "output": {
+   "reels": [
+    {
+     "reel_id": "job-0001:short_01",
+     "meeting_id": "111222333",
+     "team": "Gadgets",
+     "title": "Why we moved to Postgres",
+     "duration_s": 42.5,
+     "youtube_url": "https://youtu.be/example0001",
+     "youtube_published_at": "2026-12-02T09:30:00+00:00",
+     "created_at": "2026-12-01T10:00:00+00:00",
+     "job_id": "job-0001",
+     "width": 1080,
+     "height": 1920,
+     "youtube_public": true,
+     "updated_at": "2026-12-02T09:30:00+00:00",
+     "hook": "Three reasons we moved",
+     "style": "captions_top",
+     "own_score": 8.5,
+     "quality": {
+      "state": "pass",
+      "notes": []
+     },
+     "experiment_id": "7d3f9a10-2b4c-4d5e-8f61-0a1b2c3d4e5f",
+     "arm": "A"
+    }
+   ],
+   "next_cursor": "page-2"
+  }
+ },
+ "small": {
+  "input": {},
+  "output": {
+   "reels": [],
+   "next_cursor": null
+  }
+ }
+}

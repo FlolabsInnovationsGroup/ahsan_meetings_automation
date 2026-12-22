@@ -1,0 +1,35 @@
+{
+ "normal": {
+  "input": {
+   "reel_id": "job-0001:short_01",
+   "platforms": [
+    "linkedin",
+    "tiktok"
+   ],
+   "not_before": "2026-12-08T09:30:00+00:00",
+   "note": "Asked for again."
+  },
+  "output": {
+   "reel_id": "job-0001:short_01",
+   "planned": [
+    "linkedin"
+   ],
+   "refused": [
+    {
+     "platform": "tiktok",
+     "reason": "TikTok is switched off."
+    }
+   ]
+  }
+ },
+ "small": {
+  "input": {
+   "reel_id": "job-0001:short_01"
+  },
+  "output": {
+   "reel_id": "job-0001:short_01",
+   "planned": [],
+   "refused": []
+  }
+ }
+}

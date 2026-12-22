@@ -1,0 +1,41 @@
+{
+ "normal": {
+  "input": {
+   "video_ids": [
+    "example0001"
+   ],
+   "since": "2026-12-01"
+  },
+  "output": {
+   "days": [
+    {
+     "video_id": "example0001",
+     "date": "2026-12-07",
+     "views": 60,
+     "engaged_views": 41,
+     "watch_time_min": 9.5,
+     "avg_view_pct": 68.0,
+     "subscribers_gained": 1,
+     "likes": 4,
+     "comments": 1
+    }
+   ],
+   "unavailable": {
+    "engaged_views": "Not given for the last two days."
+   }
+  }
+ },
+ "small": {
+  "input": {
+   "video_ids": [
+    "example0002"
+   ]
+  },
+  "output": {
+   "days": [],
+   "unavailable": {
+    "days": "Not collected yet."
+   }
+  }
+ }
+}

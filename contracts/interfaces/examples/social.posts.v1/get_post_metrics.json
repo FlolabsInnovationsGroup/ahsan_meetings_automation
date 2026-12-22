@@ -1,0 +1,84 @@
+{
+ "normal": {
+  "input": {
+   "since": "2026-12-01T10:00:00+00:00",
+   "limit": 100,
+   "cursor": ""
+  },
+  "output": {
+   "posts": [
+    {
+     "reel_id": "job-0001:short_01",
+     "platform": "instagram",
+     "platform_post_id": "p-1",
+     "url": "https://instagram.example/p/1",
+     "posted_at": "2026-12-02T09:30:00+00:00",
+     "caption": "Why we moved to Postgres",
+     "views": 250,
+     "likes": 20,
+     "comments": 4,
+     "shares": 2,
+     "saves": 1,
+     "reach": 300,
+     "avg_watch_s": 18.0,
+     "updated_at": "2026-12-08T09:30:00+00:00",
+     "impressions": 410,
+     "skip_rate": 0.35,
+     "watch_time_s": 4500.0,
+     "duration_s": 42.5,
+     "followers_gained": 1,
+     "views_kind": "plays",
+     "variant": {
+      "caption_shape": "question",
+      "hashtags": 3,
+      "cover_at_s": 2.5,
+      "slot": "tue 10:00",
+      "links": false
+     },
+     "experiment_id": "7d3f9a10-2b4c-4d5e-8f61-0a1b2c3d4e5f",
+     "arm": "A",
+     "source_at": "2026-12-08T09:30:00+00:00",
+     "unavailable": {}
+    }
+   ],
+   "next_cursor": "page-2"
+  }
+ },
+ "small": {
+  "input": {},
+  "output": {
+   "posts": [
+    {
+     "reel_id": "job-0001:short_01",
+     "platform": "instagram",
+     "platform_post_id": "p-1",
+     "url": null,
+     "posted_at": "2026-12-02T09:30:00+00:00",
+     "caption": null,
+     "views": null,
+     "likes": null,
+     "comments": null,
+     "shares": null,
+     "saves": null,
+     "reach": null,
+     "avg_watch_s": null,
+     "updated_at": "2026-12-08T09:30:00+00:00",
+     "impressions": null,
+     "skip_rate": null,
+     "watch_time_s": null,
+     "duration_s": null,
+     "followers_gained": null,
+     "views_kind": "unknown",
+     "variant": null,
+     "experiment_id": null,
+     "arm": null,
+     "source_at": "2026-12-08T09:30:00+00:00",
+     "unavailable": {
+      "views": "This platform does not give it."
+     }
+    }
+   ],
+   "next_cursor": null
+  }
+ }
+}

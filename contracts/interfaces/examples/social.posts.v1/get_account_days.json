@@ -1,0 +1,45 @@
+{
+ "normal": {
+  "input": {
+   "platform": "linkedin",
+   "since": "2026-12-01",
+   "limit": 100,
+   "cursor": ""
+  },
+  "output": {
+   "days": [
+    {
+     "platform": "linkedin",
+     "date": "2026-12-07",
+     "followers": 340,
+     "followers_gained": 4,
+     "followers_lost": 1,
+     "reach": 900,
+     "views": 260,
+     "profile_visits": 12,
+     "link_clicks": 3
+    }
+   ],
+   "next_cursor": "page-2"
+  }
+ },
+ "small": {
+  "input": {},
+  "output": {
+   "days": [
+    {
+     "platform": "linkedin",
+     "date": "2026-12-07",
+     "followers": null,
+     "followers_gained": null,
+     "followers_lost": null,
+     "reach": null,
+     "views": null,
+     "profile_visits": null,
+     "link_clicks": null
+    }
+   ],
+   "next_cursor": null
+  }
+ }
+}

@@ -1,0 +1,66 @@
+{
+ "normal": {
+  "input": {},
+  "output": {
+   "state": "running",
+   "state_text": "Working normally.",
+   "busy_with": "Preparing tomorrow's post.",
+   "last_done": {
+    "at": "2026-12-02T09:30:00+00:00",
+    "text": "Posted a reel to LinkedIn."
+   },
+   "paused": null,
+   "warnings": [
+    {
+     "id": "w-1",
+     "severity": "warning",
+     "text": "The Instagram login ends in 5 days.",
+     "fix_text": "Connect it again.",
+     "link": "https://buddy.example/ui/"
+    }
+   ],
+   "cost": {
+    "month_usd": 1.2,
+    "day_usd": 0.1,
+    "limit_usd": 10.0,
+    "day_limit_usd": 1.5
+   },
+   "connections": [
+    {
+     "platform": "linkedin",
+     "connected": true,
+     "account_name": "Example Company",
+     "expires_at": "2026-12-08T09:30:00+00:00",
+     "needs_person": false,
+     "link": "https://buddy.example/ui/"
+    }
+   ],
+   "inbox_count": 3,
+   "private_count": 4,
+   "page_url": "https://buddy.example/ui/",
+   "version": "0.4.0"
+  }
+ },
+ "small": {
+  "input": {},
+  "output": {
+   "state": "off",
+   "state_text": "Not set up yet.",
+   "busy_with": null,
+   "last_done": null,
+   "paused": null,
+   "warnings": [],
+   "cost": {
+    "month_usd": 0,
+    "day_usd": 0,
+    "limit_usd": null,
+    "day_limit_usd": null
+   },
+   "connections": [],
+   "inbox_count": 0,
+   "private_count": 0,
+   "page_url": "https://buddy.example/ui/",
+   "version": "0.4.0"
+  }
+ }
+}

@@ -1,0 +1,62 @@
+{
+ "normal": {
+  "input": {
+   "since": "2026-12-01T10:00:00+00:00",
+   "platform": "",
+   "kind": "",
+   "cursor": "",
+   "limit": 50
+  },
+  "output": {
+   "entries": [
+    {
+     "id": "a-3",
+     "at": "2026-12-02T18:00:00+00:00",
+     "text": "Paused.",
+     "kind": "change",
+     "by": "person",
+     "by_name": "owner",
+     "platform": null,
+     "link": null,
+     "detail": null,
+     "undo": {
+      "action": "resume",
+      "input": {}
+     }
+    },
+    {
+     "id": "a-2",
+     "at": "2026-12-02T09:30:00+00:00",
+     "text": "Posted a reel to LinkedIn.",
+     "kind": "public",
+     "by": "self",
+     "by_name": null,
+     "platform": "linkedin",
+     "link": "https://linkedin.example/p/1",
+     "detail": null,
+     "undo": null
+    },
+    {
+     "id": "a-1",
+     "at": "2026-12-01T10:00:00+00:00",
+     "text": "Ask me before posting was switched on.",
+     "kind": "change",
+     "by": "person",
+     "by_name": "owner",
+     "platform": null,
+     "link": null,
+     "detail": "It was off.",
+     "undo": null
+    }
+   ],
+   "next_cursor": null
+  }
+ },
+ "small": {
+  "input": {},
+  "output": {
+   "entries": [],
+   "next_cursor": null
+  }
+ }
+}

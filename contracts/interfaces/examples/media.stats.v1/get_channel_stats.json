@@ -1,0 +1,35 @@
+{
+ "normal": {
+  "input": {},
+  "output": {
+   "subscribers": 120,
+   "views": 2600,
+   "videos": 14,
+   "updated_at": "2026-12-08T09:30:00+00:00",
+   "daily": [
+    {
+     "date": "2026-12-07",
+     "views": 180,
+     "watch_time_min": 41.5,
+     "subscribers_gained": 2
+    }
+   ],
+   "derived_numbers_allowed": false,
+   "connected_since": "2026-12-01T10:00:00+00:00",
+   "last_ok_at": "2026-12-08T09:30:00+00:00"
+  }
+ },
+ "small": {
+  "input": {},
+  "output": {
+   "subscribers": null,
+   "views": null,
+   "videos": null,
+   "updated_at": "2026-12-08T09:30:00+00:00",
+   "daily": [],
+   "derived_numbers_allowed": false,
+   "connected_since": null,
+   "last_ok_at": null
+  }
+ }
+}

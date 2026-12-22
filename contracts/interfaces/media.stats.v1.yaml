@@ -1,0 +1,224 @@
+schema: flobrain.interface/v1
+id: media.stats.v1
+summary: YouTube and meeting statistics held by the Editor.
+tools:
+  - name: list_video_stats
+    kind: lookup
+    input:
+      type: object
+      properties:
+        since: {type: string}
+        changed_since: {type: string, format: date-time}
+        limit: {type: integer, minimum: 1, maximum: 500, description: "At most 100 rows come back when cursor is sent."}
+        cursor: {type: string, maxLength: 200}
+    output:
+      type: object
+      required: [videos]
+      properties:
+        videos:
+          type: array
+          items:
+            type: object
+            required: [video_id, kind, job_id, title, published_at, views, updated_at]
+            properties:
+              video_id: {type: string}
+              kind: {type: string, enum: [full, topic, short]}
+              job_id: {type: string}
+              reel_id: {type: [string, "null"]}
+              title: {type: string}
+              team: {type: [string, "null"]}
+              published_at: {type: string}
+              duration_s: {type: [number, "null"]}
+              views: {type: integer}
+              likes: {type: [integer, "null"]}
+              comments: {type: [integer, "null"]}
+              watch_time_min: {type: [number, "null"]}
+              avg_view_duration_s: {type: [number, "null"]}
+              avg_view_pct: {type: [number, "null"]}
+              subscribers_gained: {type: [integer, "null"]}
+              impressions: {type: [integer, "null"]}
+              ctr: {type: [number, "null"]}
+              updated_at: {type: string}
+              engaged_views: {type: [integer, "null"]}
+              public: {type: boolean}
+              hook: {type: [string, "null"]}
+              title_style: {type: [string, "null"]}
+              short_style: {type: [string, "null"]}
+              layout: {type: [string, "null"]}
+              thumb_arm: {type: [string, "null"]}
+              own_score: {type: [number, "null"], minimum: 0, maximum: 10}
+              on_camera_share: {type: [number, "null"]}
+              quality_state: {type: string, enum: [pass, warn, unchecked]}
+              experiment_id: {type: [string, "null"]}
+              arm: {type: [string, "null"]}
+              source_at: {type: string, format: date-time, description: "When YouTube was read. updated_at stays equal to it."}
+        next_cursor: {type: [string, "null"], maxLength: 200}
+  - name: get_channel_stats
+    kind: lookup
+    input:
+      type: object
+      properties: {}
+    output:
+      type: object
+      required: [updated_at, daily]
+      properties:
+        subscribers: {type: [integer, "null"]}
+        views: {type: [integer, "null"]}
+        videos: {type: [integer, "null"]}
+        updated_at: {type: string}
+        daily:
+          type: array
+          items:
+            type: object
+            required: [date, views]
+            properties:
+              date: {type: string}
+              views: {type: integer}
+              watch_time_min: {type: [number, "null"]}
+              subscribers_gained: {type: [integer, "null"]}
+        derived_numbers_allowed: {type: boolean}
+        connected_since: {type: [string, "null"], format: date-time}
+        last_ok_at: {type: [string, "null"], format: date-time}
+  - name: list_meetings
+    kind: lookup
+    input:
+      type: object
+      properties:
+        since: {type: string}
+        limit: {type: integer, minimum: 1, maximum: 200, description: "At most 100 rows come back when cursor is sent."}
+        cursor: {type: string, maxLength: 200}
+    output:
+      type: object
+      required: [meetings]
+      properties:
+        meetings:
+          type: array
+          items:
+            type: object
+            required: [job_id, title, date, topics, reel_ids, video_ids]
+            properties:
+              job_id: {type: string}
+              title: {type: string}
+              team: {type: [string, "null"]}
+              date: {type: string}
+              duration_s: {type: [number, "null"]}
+              topics: {type: array, items: {type: string}}
+              speaker_count: {type: [integer, "null"], minimum: 0}
+              speakers:
+                type: array
+                items: {type: string}
+                description: "Empty or left out unless the provider's owner switched name sharing on. A caller stores names only while they are sent and never puts one into a model request."
+              reel_ids: {type: array, items: {type: string}}
+              video_ids: {type: array, items: {type: string}}
+        next_cursor: {type: [string, "null"], maxLength: 200}
+  - name: get_video_days
+    kind: lookup
+    optional: true
+    input:
+      type: object
+      required: [video_ids]
+      properties:
+        video_ids: {type: array, items: {type: string}, minItems: 1, maxItems: 50}
+        since: {type: string, format: date}
+    output:
+      type: object
+      required: [days]
+      properties:
+        days:
+          type: array
+          items:
+            type: object
+            required: [video_id, date, views, engaged_views, watch_time_min, avg_view_pct, subscribers_gained, likes, comments]
+            properties:
+              video_id: {type: string}
+              date: {type: string, format: date}
+              views: {type: [integer, "null"]}
+              engaged_views: {type: [integer, "null"]}
+              watch_time_min: {type: [number, "null"]}
+              avg_view_pct: {type: [number, "null"]}
+              subscribers_gained: {type: [integer, "null"]}
+              likes: {type: [integer, "null"]}
+              comments: {type: [integer, "null"]}
+        unavailable: {type: object, additionalProperties: {type: string}}
+  - name: get_video_detail
+    kind: lookup
+    optional: true
+    input:
+      type: object
+      required: [video_id]
+      properties:
+        video_id: {type: string}
+    output:
+      type: object
+      required: [video_id, curve, curve_age_days, traffic, search_terms, edit_map, marks, unavailable]
+      properties:
+        video_id: {type: string}
+        curve:
+          type: [array, "null"]
+          items:
+            type: object
+            required: [at, watch_ratio, relative]
+            properties:
+              at: {type: number, minimum: 0, maximum: 1}
+              watch_ratio: {type: number}
+              relative: {type: [number, "null"]}
+        curve_age_days: {type: [integer, "null"]}
+        traffic:
+          type: array
+          items:
+            type: object
+            required: [source, views]
+            properties:
+              source: {type: string}
+              views: {type: integer}
+        search_terms:
+          type: array
+          items:
+            type: object
+            required: [term, views]
+            properties:
+              term: {type: string}
+              views: {type: integer}
+        edit_map:
+          type: array
+          items:
+            type: object
+            required: [kind, start_s, end_s, label]
+            properties:
+              kind: {type: string, enum: [intro, opening, card, body, chapter, cut, hook_card, drawing, end_card]}
+              start_s: {type: number}
+              end_s: {type: number}
+              label: {type: [string, "null"]}
+        marks:
+          type: object
+          required: [watched_at_3s, watched_at_30s, biggest_loss_at_s]
+          properties:
+            watched_at_3s: {type: [number, "null"]}
+            watched_at_30s: {type: [number, "null"]}
+            biggest_loss_at_s: {type: [number, "null"]}
+        unavailable: {type: object, additionalProperties: {type: string}}
+  - name: list_search_terms
+    kind: lookup
+    optional: true
+    input:
+      type: object
+      properties:
+        since: {type: string, format: date}
+        limit: {type: integer, minimum: 1, maximum: 100}
+        cursor: {type: string, maxLength: 200}
+    output:
+      type: object
+      required: [terms, as_of, next_cursor]
+      properties:
+        terms:
+          type: array
+          items:
+            type: object
+            required: [term, views, video_ids]
+            properties:
+              term: {type: string}
+              views: {type: integer}
+              video_ids: {type: array, items: {type: string}}
+        as_of: {type: [string, "null"], format: date-time}
+        next_cursor: {type: [string, "null"], maxLength: 200}
+        unavailable: {type: object, additionalProperties: {type: string}}

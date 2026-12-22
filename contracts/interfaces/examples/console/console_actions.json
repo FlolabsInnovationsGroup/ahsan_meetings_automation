@@ -1,0 +1,204 @@
+{
+ "normal": {
+  "input": {
+   "q": "",
+   "target_kind": ""
+  },
+  "output": {
+   "actions": [
+    {
+     "id": "pause",
+     "label": "Pause",
+     "help": "Stop all automatic work.",
+     "aliases": [
+      "stop for now"
+     ],
+     "input_schema": {
+      "type": "object",
+      "properties": {}
+     },
+     "target_kind": null,
+     "risk": 1,
+     "undoable": true,
+     "job": false
+    },
+    {
+     "id": "resume",
+     "label": "Resume",
+     "help": "Start automatic work again.",
+     "aliases": [
+      "carry on"
+     ],
+     "input_schema": {
+      "type": "object",
+      "properties": {}
+     },
+     "target_kind": null,
+     "risk": 2,
+     "undoable": false,
+     "job": false
+    },
+    {
+     "id": "approve",
+     "label": "Approve",
+     "help": "Let this post go out.",
+     "aliases": [],
+     "input_schema": {
+      "type": "object",
+      "required": [
+       "id"
+      ],
+      "properties": {
+       "id": {
+        "type": "string"
+       }
+      }
+     },
+     "target_kind": "post",
+     "risk": 2,
+     "undoable": false,
+     "job": false
+    },
+    {
+     "id": "reject",
+     "label": "Reject",
+     "help": "Do not post this one.",
+     "aliases": [],
+     "input_schema": {
+      "type": "object",
+      "required": [
+       "id"
+      ],
+      "properties": {
+       "id": {
+        "type": "string"
+       }
+      }
+     },
+     "target_kind": "post",
+     "risk": 1,
+     "undoable": true,
+     "job": false
+    },
+    {
+     "id": "apply",
+     "label": "Use it",
+     "help": "Use the suggested change.",
+     "aliases": [],
+     "input_schema": {
+      "type": "object",
+      "required": [
+       "id"
+      ],
+      "properties": {
+       "id": {
+        "type": "string"
+       }
+      }
+     },
+     "target_kind": "suggestion",
+     "risk": 2,
+     "undoable": false,
+     "job": false
+    },
+    {
+     "id": "dismiss",
+     "label": "Not now",
+     "help": "Set the suggestion aside.",
+     "aliases": [],
+     "input_schema": {
+      "type": "object",
+      "required": [
+       "id"
+      ],
+      "properties": {
+       "id": {
+        "type": "string"
+       }
+      }
+     },
+     "target_kind": "suggestion",
+     "risk": 1,
+     "undoable": false,
+     "job": false
+    },
+    {
+     "id": "team_public",
+     "label": "Publish this team",
+     "help": "Its videos may be public.",
+     "aliases": [],
+     "input_schema": {
+      "type": "object",
+      "required": [
+       "id"
+      ],
+      "properties": {
+       "id": {
+        "type": "string"
+       }
+      }
+     },
+     "target_kind": "team",
+     "risk": 2,
+     "undoable": false,
+     "job": false
+    },
+    {
+     "id": "team_never",
+     "label": "Never publish this team",
+     "help": "Its meetings stay private.",
+     "aliases": [],
+     "input_schema": {
+      "type": "object",
+      "required": [
+       "id"
+      ],
+      "properties": {
+       "id": {
+        "type": "string"
+       }
+      }
+     },
+     "target_kind": "team",
+     "risk": 1,
+     "undoable": false,
+     "job": false
+    },
+    {
+     "id": "collect",
+     "label": "Collect numbers",
+     "help": "Read the latest numbers.",
+     "aliases": [],
+     "input_schema": {
+      "type": "object",
+      "properties": {}
+     },
+     "target_kind": null,
+     "risk": 1,
+     "undoable": false,
+     "job": true
+    },
+    {
+     "id": "disconnect",
+     "label": "Disconnect",
+     "help": "Forget a login. Done on the buddy's own page.",
+     "aliases": [],
+     "input_schema": {
+      "type": "object",
+      "properties": {}
+     },
+     "target_kind": null,
+     "risk": 3,
+     "undoable": false,
+     "job": false
+    }
+   ]
+  }
+ },
+ "small": {
+  "input": {},
+  "output": {
+   "actions": []
+  }
+ }
+}

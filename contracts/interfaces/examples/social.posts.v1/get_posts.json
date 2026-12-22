@@ -1,0 +1,39 @@
+{
+ "normal": {
+  "input": {
+   "reel_id": "job-0001:short_01",
+   "platform": "linkedin",
+   "since": "2026-12-01T10:00:00+00:00",
+   "limit": 100,
+   "cursor": ""
+  },
+  "output": {
+   "posts": [
+    {
+     "reel_id": "job-0001:short_01",
+     "platform": "linkedin",
+     "state": "posted",
+     "post_url": "https://linkedin.example/p/1",
+     "posted_at": "2026-12-02T09:30:00+00:00",
+     "error": null
+    },
+    {
+     "reel_id": "job-0001:short_01",
+     "platform": "tiktok",
+     "state": "failed",
+     "post_url": null,
+     "posted_at": null,
+     "error": "The login has run out."
+    }
+   ],
+   "next_cursor": "page-2"
+  }
+ },
+ "small": {
+  "input": {},
+  "output": {
+   "posts": [],
+   "next_cursor": null
+  }
+ }
+}
