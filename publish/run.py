@@ -50,9 +50,11 @@ from datetime import UTC, datetime, timedelta
 from archive import keep as archive_keep
 from autopilot import never_post
 from core import naming
+from core.config import get_settings
 from core.logging import get_logger
 from core.models import JobRecord, YoutubePrivacy, YoutubeUpload
 from core.timeline import fmt_clock
+from decide import privacy
 from ledger import uploads
 from ledger.uploads import get_ledger
 
@@ -159,6 +161,8 @@ def build_plan(
         raise PublishRefused(409, "The files were already removed from the server.")
     if job.youtube_busy:
         raise PublishRefused(409, "An upload for this job is already running.")
+    if (why := private_stop(job)) is not None:
+        raise PublishRefused(409, why)
     if not youtube.youtube_status()["connected"]:
         raise PublishRefused(409, "No YouTube channel connected yet.")
     if title is None and not shorts and not topics:
@@ -230,6 +234,20 @@ def build_plan(
 
     return PublishPlan(privacy, tuple(plans[i] for i in sorted(plans)), full, delete_after, by, right_away,
                        tuple(cut_plans[i] for i in sorted(cut_plans)))
+
+
+def private_stop(job: JobRecord) -> str | None:
+    """Why nothing of this job may go up: a person called a line private and these videos,
+    made before that, still hold it. None when there is no such line. No "Post it after
+    all" gets past this: only a new render without the line, or taking the answer back."""
+    if job.files_deleted:
+        return None  # there is nothing to upload
+    n = len(privacy.still_in(get_settings().jobs_dir / job.job_id, uploads.source_of(job)))
+    if not n:
+        return None
+    return (f"You marked {'a line' if n == 1 else f'{n} lines'} as private, and these videos still have "
+            f"{'it' if n == 1 else 'them'}. Open the job and press \"Make the videos again with your answers\" under "
+            "Private lines, or take the answer back.")
 
 
 def listed_words(title: str, description: str) -> str | None:
@@ -797,9 +815,10 @@ def _queue_extras(job: JobRecord, item: uploads.Item, posted: uploads.Upload, vi
 
 
 def _listed_now(job: JobRecord) -> str | None:
-    """Why the job's meeting is on the never-post list right now, or None."""
+    """Why nothing more of the job may go up right now, or None: its meeting is on the
+    never-post list, or a person called a line in these videos private."""
     why = never_post.match_job(job)
-    return f"{why}." if why else None
+    return f"{why}." if why else private_stop(job)
 
 
 def _short_item_of(job: JobRecord, short: ShortPlan) -> uploads.Item:
@@ -1121,6 +1140,7 @@ def publish_options(job: JobRecord) -> dict:
         "topic_cuts": {"on": cfg.topic_cuts, "front_door": cfg.topic_front_door and cfg.scheduled},
         "shorts_block": _unlisted_block(job),
         "never_post": never_post.match_job(job),
+        "private_stop": private_stop(job),
         "series": _series_info(job),
     }
 

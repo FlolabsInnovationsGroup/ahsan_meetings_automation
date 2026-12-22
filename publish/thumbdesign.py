@@ -180,7 +180,7 @@ def ask(job, *, title: str, hook: str, team: str, excerpt: str, corpus: str, cos
                     try:
                         from costs.record import model_of_caller, record_call
 
-                        record_call(f"ai:thumbnail:{cost_key}", used, job_id=job_id, meeting=meeting,
+                        record_call(f"ai:thumbnail:{cost_key}", used, job_id=job_id, meeting=meeting, each=True,
                                     **model_of_caller(caller))
                     except Exception as exc:  # noqa: BLE001 - the meter must not break a thumbnail
                         logger.warning("thumbnail design: cost not recorded (%s)", type(exc).__name__)

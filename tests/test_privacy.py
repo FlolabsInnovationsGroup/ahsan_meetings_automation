@@ -22,6 +22,7 @@ from core.models import (
     Moment,
     Segment,
     SegmentJudgment,
+    ShortClip,
     Word,
 )
 from decide import gemini_client, privacy
@@ -65,6 +66,7 @@ def _actions(*texts, **kw):
     "They pay us $4,500 a month.", "It came to 12 thousand dollars in the end.", "That is five hundred euros too much.",
     "We owe them PKR 90,000.", "Write to mira.stone@example.com about it.", "Reach her on +44 20 7946 0958 tomorrow.",
     "The key is sk-test-abcdef123456 for now.", "The password is Tulip42.", "Please don't share this with anyone.",
+    "Rs 500 is what it costs.", "They owe us 5000 pounds.", "It was five thousand pounds in all.", "They want 1,500 pounds.",
     "This is off the record.", "Mail it to mira at example dot com.",
 ])
 def test_the_rules_find_it(text):
@@ -73,7 +75,7 @@ def test_the_rules_find_it(text):
 
 @pytest.mark.parametrize("text", [
     "We store API keys in a vault.", "The password is stored as a hash.", "The access token is expired.",
-    "It runs on the RS485 bus at 9600 baud.", "Pi is 3.14159265358 or so.", "We saw 1,000,000,000 requests.",
+    "It runs on the RS485 bus at 9600 baud.", "The RS 485 bus is fine.", "Pi is 3.14159265358 or so.", "We saw 1,000,000,000 requests.",
     "The release is planned for 2026-12-22.", "It weighs five pounds.", "Share this screen with the team.",
 ])
 def test_the_rules_leave_ordinary_talk_alone(text):
@@ -116,10 +118,21 @@ def test_the_ais_mark_is_read_from_its_answer():
     chunk = [(i, Segment(speaker="A", start=i, end=i + 1, text=f"line {i}.")) for i in range(1, 6)]
     js = gemini_client._parse_judgments("1 r 0 conf:pay -\n2 k 5 conf:client? idea\n3 r 0 conf -\n4 k 6 - arch\n5 r 0 fill", chunk)
     assert [(j.private_kind, j.private_sure, j.removal_category) for j in js] == [
-        ("pay", True, "confidential"), ("client", False, "none"), ("client", True, "confidential"), ("", True, "none"),
+        ("pay", True, "confidential"), ("client", False, "none"), ("other", True, "confidential"), ("", True, "none"),
         ("", True, "filler")]
     pub_settings.save({"privacy_unsure": "hold"})
     assert [j.private for j in privacy.review(js, pub_settings.current()).judgments] == ["cut", "hold", "cut", "", ""]
+
+
+def test_a_private_line_without_a_known_kind_has_no_switch_that_lets_it_through():
+    chunk = [(i, Segment(speaker="A", start=i, end=i + 1, text=f"line {i}.")) for i in range(1, 4)]
+    js = gemini_client._parse_judgments("1 r 0 conf -\n2 r 0 conf:legal -\n3 r 0 conf:client -", chunk)
+    pub_settings.save({"privacy_clients": False})
+    found = privacy.review(js, pub_settings.current())
+    assert [(j.private, j.decision) for j in found.judgments] == [("cut", "remove"), ("cut", "remove"), ("", "keep")]
+    assert [line["why"] for line in found.lines] == ["private", "private"]
+    pub_settings.save({"privacy_mode": "off"})
+    assert privacy.review(js, pub_settings.current()).lines == []
 
 
 def test_a_line_the_ai_would_not_answer_is_unsure():
@@ -169,6 +182,8 @@ def test_a_person_has_the_last_word():
     said = {privacy.line_id("It is $900."): "fine", privacy.line_id("Two."): "private"}
     assert _actions("One.", "It is $900.", "Two.", answers=said) == ["", "", "cut"]
     assert _actions("One.", "Two.", answers=said, privacy_mode="warn") == ["", "cut"]
+    # also with the pass switched off: nobody looks, but what a person said still counts
+    assert _actions("One.", "Two.", "It is $80.", answers=said, privacy_mode="off") == ["", "cut", ""]
 
 
 def test_a_cut_line_is_never_put_back_to_finish_a_sentence():
@@ -357,6 +372,12 @@ def test_a_price_and_an_owner_word_are_in_none_of_the_outputs(studio):
         (PRICE, "money", "cut"), (OWN, "one of your private words", "cut")]
 
 
+def test_a_new_render_frees_the_shorts_for_other_programs(studio):
+    job = _make_job("priv-4", native_transcript_path="t.vtt", title="Cache Weekly", private_in_shorts=1)
+    pipeline_module.run_pipeline(job, lambda j: None)
+    assert job.status == JobStatus.DONE and job.private_in_shorts == 0
+
+
 def test_without_the_pass_the_same_words_are_everywhere(studio):
     """The proof that the test above looks in the right places."""
     pub_settings.save({"privacy_mode": "off"})
@@ -378,6 +399,21 @@ def test_an_unsure_line_is_in_the_full_video_only_and_waits(studio, monkeypatch)
     assert job.private_open == 1 and any("wait for your answer" in w for w in job.warnings)
     inside = {kind for kind, ranges in studio["videos"] for a, b in ranges if a < 15 * 19 + 7 < b}
     assert "cleaned" in inside and not inside & {"highlights", "short"}
+
+
+def test_a_spare_takes_the_place_of_a_moment_with_something_private_in_the_middle(studio, monkeypatch):
+    """Somebody talks over the best moment: its line can't be cut round, so the next best one is made."""
+    clips = [ShortClip(index=k, moment_id=n, start=a, end=b, score=9, own_score=9, category="concept", stands_alone=9)
+             for n, (k, a, b) in enumerate([(1, 100.0, 130.0), (0, 120.0, 150.0), (0, 200.0, 230.0), (0, 300.0, 330.0)])]
+    monkeypatch.setattr(pipeline_module, "ranked_shorts", lambda *a, **k: (clips[:1], clips[1:]))
+    monkeypatch.setattr(pipeline_module, "_off_private",
+                        lambda found, private: [c for c in found if not (c.start < 110 < c.end or c.start < 130 < c.end)])
+    pub_settings.save({"shorts_per_meeting": 1})
+    job = _whole_job()
+    assert [r for kind, r in studio["videos"] if kind == "short"] == [[(200.0, 230.0)]]
+    assert job.no_short_reason == ""
+    monkeypatch.setattr(pipeline_module, "_off_private", lambda found, private: [])
+    assert "private" in _whole_job("priv-3").no_short_reason
 
 
 def test_everything_private_is_no_meeting_to_post(studio, monkeypatch):
@@ -461,6 +497,139 @@ def test_this_was_fine_puts_a_line_back_for_that_meeting(world, monkeypatch):
     assert started == [job.job_id]
     m = world.meeting("m1")
     assert (m.state, m.job_id, m.error) == ("processing", job.job_id, None)
+
+
+# ---- a line marked private is still in the videos that were made before
+
+
+@pytest.fixture
+def page(world, monkeypatch):
+    monkeypatch.setattr(api_main, "autopilot_engine", world.engine)
+    monkeypatch.setattr(api_main, "autopilot_store", world.engine.store)
+    return TestClient(api_main.app)
+
+
+def _finished(world, **settings):
+    """The meeting is edited, and the autopilot has not looked at it yet."""
+    pub_settings.save({"hold_over_minutes": 0, "hold_under_minutes": 0, **settings})
+    world.zoom.meetings["m1"] = _meeting("m1", T0 - timedelta(hours=2), topic="Weekly Sync")
+    world.step()
+    job = world.finish(world.meeting("m1").job_id, "m1")
+    job.title = "Weekly Sync"
+    _judged(job)
+    return job
+
+
+def _judged(job):
+    """The privacy pass of a render, with the answers there are."""
+    js = _lines("One.", "Two.", "He is slow.")
+    js[2] = js[2].model_copy(update={"private_kind": "person", "private_sure": False})
+    found = privacy.review(js, pub_settings.current(), privacy.answers("zoom:m1"))
+    privacy.save(get_settings().jobs_dir / job.job_id, found)
+    job.private_open = found.count("hold")
+    api_main.job_store.update(job)
+
+
+def _say(page, job, answer="private"):
+    r = page.post(f"/jobs/{job.job_id}/private", json={"lines": [privacy.line_id("He is slow.")], "answer": answer})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _nothing_goes_up(world, page, job):
+    for _ in range(3):
+        world.step(minutes=70)
+        m = world.meeting("m1")
+        assert m.state == "needs_attention" and world.channel.videos == {}, m.error
+        assert "marked as private" in m.error and "Make the videos again with your answers" in m.error
+        with pytest.raises(ValueError, match="Make the videos again"):
+            world.engine.retry("m1")
+    r = page.post(f"/jobs/{job.job_id}/publish", json={"title": "A title", "privacy": "public"})
+    assert r.status_code == 409 and "Make the videos again" in r.json()["detail"]
+    assert "Make the videos again" in page.get(f"/jobs/{job.job_id}/publish").json()["private_stop"]
+
+
+def test_an_answer_before_the_hold_check_keeps_the_old_videos_back(world, page):
+    job = _finished(world)
+    assert _say(page, job)["open"] == 0
+    _nothing_goes_up(world, page, job)
+    # only a render without the line lets it go: this one was made with the answer
+    world.engine.hooks = Hooks(**{**world.engine.hooks.__dict__, "render_again": lambda job_id: "started"})
+    job.status = JobStatus.RENDERING_SHORTS
+    assert page.post(f"/jobs/{job.job_id}/private/apply").status_code == 409  # it runs
+    job.status = JobStatus.DONE
+    assert page.post(f"/jobs/{job.job_id}/private/apply").status_code == 200
+    job.status = JobStatus.RENDERING_SHORTS
+    world.step(minutes=1)
+    assert world.channel.videos == {}
+    _judged(job)
+    job.status = JobStatus.DONE
+    world.step(minutes=1)
+    assert world.meeting("m1").state == "posted" and world.channel.videos
+
+
+def test_post_it_after_all_does_not_get_past_the_answer(world, page):
+    job = _finished(world)
+    world.step(minutes=1)
+    assert "may be private" in world.meeting("m1").error
+    world.engine.retry("m1")  # let through, and then answered before it went up
+    assert world.meeting("m1").hold_cleared
+    _say(page, job)
+    _nothing_goes_up(world, page, job)
+    _say(page, job, None)  # taken back: the person's say again
+    world.engine.retry("m1")
+    world.step(minutes=1)
+    assert world.meeting("m1").state == "posted"
+
+
+def test_allowing_the_team_does_not_get_past_the_answer(world, page):
+    job = _finished(world)
+    pub_settings.save({"series_mode": "allow_list"})
+    with world.engine.store.editing() as state:
+        m = state.meetings["m1"]
+        m.topic = "Robotics Weekly Sync"
+    job.title = "Robotics Weekly Sync"
+    world.step(minutes=1)
+    m = world.meeting("m1")
+    assert m.series_hold and m.series_key
+    _say(page, job)
+    world.engine.allow_series(m.series_key)
+    assert world.meeting("m1").state == "posting"
+    _nothing_goes_up(world, page, job)
+
+
+@pytest.mark.parametrize("settings", [{"privacy_mode": "warn"}, {"privacy_unsure": "keep"}])
+def test_a_line_that_was_let_through_is_held_once_it_is_marked(world, page, settings):
+    job = _finished(world, **settings)
+    _say(page, job)
+    assert job.private_in_shorts == 1  # and no other program gets a Short of it (buddy/reels.py)
+    _nothing_goes_up(world, page, job)
+
+
+def test_an_answer_while_videos_go_up_stops_the_rest(world, page, monkeypatch):
+    _finished(world, privacy_unsure="keep")
+    import publish.youtube as yt
+
+    real = yt.upload_video
+
+    def upload(*a, **k):
+        got = real(*a, **k)
+        privacy.answer("zoom:m1", [privacy.line_id("He is slow.")], "private")
+        return got
+
+    monkeypatch.setattr(yt, "upload_video", upload)
+    world.step(minutes=1)
+    assert len(world.channel.videos) == 1
+    world.step(minutes=70)
+    m = world.meeting("m1")
+    assert len(world.channel.videos) == 1 and m.state == "needs_attention" and "nothing more of it" in m.error
+
+
+def test_a_job_without_a_list_counts_every_line_marked_private(tmp_path):
+    privacy.answer("zoom:m1", ["abc"], "private")
+    assert len(privacy.still_in(tmp_path, "zoom:m1")) == 1 and privacy.still_in(tmp_path, "zoom:m2") == []
+    privacy.save(tmp_path, privacy.Review([], "cut", []))
+    assert privacy.still_in(tmp_path, "zoom:m1") == []
 
 
 def test_answers_change_nothing_that_is_on_youtube(world, monkeypatch):

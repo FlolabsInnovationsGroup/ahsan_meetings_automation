@@ -338,7 +338,10 @@ cut, the caption track, the titles and descriptions, and the words other program
 get. The job's page lists each one under "Private lines", with why. "This was fine"
 or "Private: cut it out" counts for that meeting only; "Make the videos again with
 your answers" uses what the AI already said, so it costs next to nothing. It works
-until something of the meeting is on YouTube. Only what is said is checked: a shared
+until something of the meeting is on YouTube. After "Private: cut it out" nothing of
+the meeting is posted, not by "Post it after all" and not by the Publish button,
+until the videos are made again without the line or you take the answer back; what is
+already on YouTube you take down there yourself. Only what is said is checked: a shared
 screen can still show something private. Publishing panel, "Private things said aloud":
 
 | Setting | Default | What it does |

@@ -55,6 +55,7 @@ KINDS: dict[str, tuple[str, str, str]] = {
     "asked": ("privacy_asked", "what somebody asks not to share or record", "somebody asked not to share it"),
 }
 OWN_WORD, UNREAD = "word", "unread"
+OTHER = "other"  # private, says the AI, but about none of the KINDS: no switch turns it off
 _OTHER_LABELS = {OWN_WORD: "one of your private words", UNREAD: "the AI gave no answer for it", "": "private"}
 
 
@@ -75,6 +76,8 @@ _NUMBER_WORD = (r"(?:a|one|two|three|four|five|six|seven|eight|nine|ten|eleven|t
 _CURRENCY = r"(?:dollars?|bucks|euros?|usd|eur|gbp|pkr|inr|aed|sar|rupees?|dirhams?|riyals?|pounds sterling)"
 _MONEY = re.compile(
     r"[$€£₹]\s?\d|\b(?:usd|eur|gbp|pkr|inr|aed|rs\.)\s?\d"
+    r"|\brs\s(?!(?:232|422|485)\b)\d"  # rupees, not the serial buses
+    r"|\b\d{3,}(?:\.\d+)?\s?pounds\b|\b(?:\d+\s?[km]|hundred|thousand|million|billion)\s+pounds\b"  # fewer: a weight
     rf"|\b\d[\d,.]*\s?(?:k|m|bn|thousand|million|billion|hundred|lakh|crore)?\s?{_CURRENCY}\b"
     rf"|\b{_NUMBER_WORD}(?:[\s-]+(?:and\s+|of\s+)?{_NUMBER_WORD})*\s+{_CURRENCY}\b", re.IGNORECASE)
 # keys that look like keys wherever they stand
@@ -200,9 +203,10 @@ def _sentences(judgments: list[SegmentJudgment]) -> list[tuple[list[int], bool]]
 def review(judgments: list[SegmentJudgment], cfg, answers: dict[str, str] | None = None) -> Review:
     """Mark the private lines and do with them what the settings say. `answers`:
     what a person said about a line of this meeting, line_id -> "fine" or "private"."""
-    if cfg.privacy_mode == "off":
-        return Review([_released(j) for j in judgments])
     answers = answers or {}
+    looking = cfg.privacy_mode != "off"
+    if not looking and "private" not in answers.values():
+        return Review([_released(j) for j in judgments])
     on = set(kinds_on(cfg))
     said = [answers.get(line_id(j.text)) for j in judgments]
     marks: dict[int, _Mark] = {}
@@ -214,13 +218,13 @@ def review(judgments: list[SegmentJudgment], cfg, answers: dict[str, str] | None
 
     from .gemini_client import UNJUDGED
 
-    for i, j in enumerate(judgments):
-        if j.private_kind in on:
+    for i, j in enumerate(judgments if looking else ()):  # switched off: only a person's own answers count
+        if j.private_kind in on or j.private_kind == OTHER:
             mark(i, j.private_kind, "ai", j.private_sure)
         elif j.reason == UNJUDGED:
             mark(i, UNREAD, "ai", False)
     sentences = _sentences(judgments)
-    for group, _ in sentences:
+    for group, _ in sentences if looking else ():
         text, starts = "", []
         for i in group:
             starts.append(len(text))
@@ -358,13 +362,17 @@ def save(job_dir: Path, found: Review) -> None:
                                 encoding="utf-8")
 
 
-def load(job_dir: Path) -> dict:
-    """{"mode", "lines"} of a job; no lines when it has none (an older job)."""
+def _read(job_dir: Path) -> dict | None:
     try:
         data = json.loads((job_dir / FILE).read_text(encoding="utf-8"))
         return {"mode": str(data["mode"]), "lines": [r for r in data["lines"] if isinstance(r, dict)]}
     except (OSError, ValueError, KeyError, TypeError):
-        return {"mode": "off", "lines": []}
+        return None
+
+
+def load(job_dir: Path) -> dict:
+    """{"mode", "lines"} of a job; no lines when it has none (an older job)."""
+    return _read(job_dir) or {"mode": "off", "lines": []}
 
 
 def public_rows(job_dir: Path, rows: list) -> list:
@@ -416,6 +424,19 @@ def answer(source: str, lines: list[str], verdict: str | None) -> None:
         if mine:
             data[source] = mine  # the meeting answered last stands last
         files.write_json(_answers_path(), dict(list(data.items())[-MAX_ANSWERED_MEETINGS:]))
+
+
+def still_in(job_dir: Path, source: str) -> list[dict]:
+    """The lines a person called private that are in the videos of this job all the same:
+    they were made before the answer. Nothing of the job may go up while there is one. A
+    job without a readable list was made without the pass: then every such answer counts."""
+    said = {line for line, verdict in answers(source).items() if verdict == "private"}
+    if not said:
+        return []
+    data = _read(job_dir)
+    if data is None:
+        return [{"id": line, "action": "keep"} for line in sorted(said)]
+    return [line for line in data["lines"] if line.get("id") in said and line.get("action") != "cut"]
 
 
 def overview(job_dir: Path, source: str) -> dict:

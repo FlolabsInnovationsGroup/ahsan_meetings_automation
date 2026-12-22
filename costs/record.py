@@ -74,19 +74,22 @@ def _record_job(job: JobRecord) -> None:
 
 
 def record_call(key: str, usage: dict, *, job_id: str = "", meeting: str = "", provider: str = "",
-                model: str = "") -> None:
+                model: str = "", each: bool = False) -> None:
     """Record the AI usage of one extra call that no job's own usage covers
     (translations). `key` is the event's identity ("ai:translate:<item key>"):
-    recording the same key again updates that row, never adds one. `provider`
+    recording the same key again updates that row, never adds one. `each`: every
+    recording is a call of its own that was paid for, so a key that is taken gets a
+    number ("...#2"): a second render or a second video never hides the first cost. `provider`
     and `model` name a call made on another model than the configured one (the
     reel plans); left out, it is the configured one."""
     try:
-        _record_call(key, usage or {}, job_id, meeting, provider, model)
+        _record_call(key, usage or {}, job_id, meeting, provider, model, each)
     except Exception:
         logger.exception("cost meter: could not record %s", key)
 
 
-def _record_call(key: str, usage: dict, job_id: str, meeting: str, provider: str = "", model: str = "") -> None:
+def _record_call(key: str, usage: dict, job_id: str, meeting: str, provider: str = "", model: str = "",
+                 each: bool = False) -> None:
     calls = int(usage.get("calls") or 0)
     if not calls:
         return
@@ -97,6 +100,12 @@ def _record_call(key: str, usage: dict, job_id: str, meeting: str, provider: str
         "cache_read_tokens": int(usage.get("cache_read_tokens") or 0),
         "cache_write_tokens": int(usage.get("cache_write_tokens") or 0)}
     with db.connect() as con:
+        if each:
+            con.execute("BEGIN IMMEDIATE")  # nobody else takes the number meanwhile
+            first, n = key, 1
+            while con.execute("SELECT 1 FROM events WHERE key=?", (key,)).fetchone():
+                n += 1
+                key = f"{first}#{n}"
         if not model:
             provider, model = _llm_now()
         usd = db.usd_for(db.load_prices(con), model, calls=calls, input_tokens=fields["input_tokens"],

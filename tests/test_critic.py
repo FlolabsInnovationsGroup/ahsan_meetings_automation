@@ -179,6 +179,25 @@ def test_decide_turns_down_what_does_not_pass(tmp_path):
         critic.reel(clip, storyboard, words, times, min_s=8, max_s=60)
 
 
+@pytest.mark.parametrize("bad", [
+    {**dict.fromkeys(critic_module.PARTS, 0), "stops": ["changed", "screen"]},
+    dict.fromkeys(critic_module.PARTS, 0), {"stops": ["changed"]}, {"stops": ["orphan", "status"]}, {"alone": 1},
+    {"takeaway": 0, "concrete": 0, "alone": 3},
+])
+def test_a_trim_is_no_way_round_what_a_trim_cannot_cure(tmp_path, bad):
+    clip, storyboard, words, times = reel()
+    settings = {"critic_mode": "decide", "critic_pass_pct": 75}
+    critic, _ = make(tmp_path, said(verdict="fix", start=1, end=16, **bad), **settings)
+    with pytest.raises(NotForReel):
+        critic.reel(clip, storyboard, words, times, min_s=3, max_s=60)
+    # a slow start and a loose end are what it is for
+    critic, _ = make(tmp_path / "b", said(verdict="fix", start=1, end=16, opening=1, payoff=1, stops=["unfinished"]), **settings)
+    assert critic.reel(clip, storyboard, words, times, min_s=3, max_s=60)[1].decided
+    # a topic cut can't be trimmed at all: its marks decide
+    critic, _ = make(tmp_path / "c", said(verdict="fix", start=1, end=16, opening=0), **settings)
+    assert critic.topic(1, "A title", "", "some words").state == "drop"
+
+
 def test_a_shorter_plan_shows_nothing_that_is_no_longer_said():
     clip, words, _, _, _ = meeting(text=["The pump ran at 40 percent.", "We gave it a second valve and a filter.",
                                          "The valve closes and the filter stays clean."])

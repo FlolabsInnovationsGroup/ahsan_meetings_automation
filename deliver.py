@@ -232,6 +232,7 @@ def deliver(job: JobRecord, update: Callable[[JobRecord], None], inp: DeliverInp
 
     archive_keep.finishing(job)  # before the folder is tidied: the Shorts go on the shelf
     _cleanup(job, job_dir, Path(inp.render.source))
+    job.private_in_shorts = 0  # these were made with every answer there was
     job.status = JobStatus.DONE
     job.progress_current = job.progress_total = 0
     update(job)

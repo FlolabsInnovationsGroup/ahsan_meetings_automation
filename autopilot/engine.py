@@ -638,6 +638,10 @@ class Engine:
         from publish import describe
         from publish import settings as publishing
 
+        still_private = publish_run.private_stop(job)
+        if still_private is not None:  # before everything else: no "Post it after all" gets past a person's own answer
+            self._hold_private(uuid, still_private)
+            return True
         seen = self.store.read().meetings.get(uuid)
         if seen is None or seen.hold_cleared:
             # hold_cleared stays set until _finish: a round that goes only partly (quota, one failed
@@ -661,6 +665,20 @@ class Engine:
                               'check the job\'s videos; press "Post it after all" if they should go up, otherwise Skip')
             m.updated_at = iso(self.clock())
             return True
+
+    def _hold_private(self, uuid: str, why: str) -> None:
+        """A line the person called private is still in the videos: they wait for a new render."""
+        with self.store.editing() as state:
+            m = state.meetings.get(uuid)
+            if m is None or m.state != "posting":
+                return
+            logger.warning("autopilot: holding %r (%s): a line marked private is still in its videos", m.topic, uuid)
+            m.state, m.next_try_at, m.hold_cleared = "needs_attention", None, False
+            m.error = explain(m, "Held for a person: lines you marked as private are still in the videos",
+                              why="the videos were made before you answered",
+                              done="nothing more of it is uploaded" if already_on_youtube(f"zoom:{uuid}")
+                              else "the videos are made but nothing was uploaded", todo=why)
+            m.updated_at = iso(self.clock())
 
     def _hold_reason(self, uuid: str, job: JobRecord, cfg, describe) -> str | None:
         if job.private_open:
@@ -1176,6 +1194,8 @@ class Engine:
             if m.state in ("processing", "posted") or uuid in self._posting:
                 raise ValueError(f"This meeting is {m.state.replace('_', ' ')}; there is nothing to retry.")
             job = self.hooks.get_job(m.job_id) if m.job_id else None
+            if job is not None and job.status == JobStatus.DONE and (still := publish_run.private_stop(job)) is not None:
+                raise ValueError(still)
             was_held = (m.error or "").startswith("Held for a person") and not was_series_hold
             m.hold_cleared = False  # a fresh render has not been seen by a person yet
             m.notes_hold_until, m.notes_hold_done = None, True  # a person starting it ends the wait for notes

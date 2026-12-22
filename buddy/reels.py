@@ -64,6 +64,9 @@ def state_of(row: dict, known: dict | None = None) -> str:
         return WITHDRAWN
     if row["quality_state"] == "hold" and not row["url"]:  # a person has not looked at it yet
         return UNDECIDED
+    job = _job(row)
+    if job is not None and job.private_in_shorts:  # the owner called a line in it private: only a new edit may go out
+        return UNDECIDED
     return OK if available(row) else EXPIRED
 
 

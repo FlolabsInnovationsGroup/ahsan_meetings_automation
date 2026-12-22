@@ -236,7 +236,7 @@ def system_prompt(kind: str) -> str:
 
 
 def ask(job, *, kind: str, title: str, team: str, text: str, chapters: list[str], meeting: str = "",
-        caller=None, timeout_s: float = TIMEOUT_S, notes: str = "") -> str:
+        caller=None, timeout_s: float = TIMEOUT_S, notes: str = "", index: int | None = None) -> str:
     """The raw answer of the one AI call ("" on any failure). Cost is recorded
     under "ai:description:<job>:<video>"."""
     try:
@@ -261,7 +261,8 @@ def ask(job, *, kind: str, title: str, team: str, text: str, chapters: list[str]
                     try:
                         from costs.record import model_of_caller, record_call
 
-                        record_call(f"ai:description:{job_id}:{kind}", used, job_id=job_id, meeting=meeting,
+                        record_call(f"ai:description:{job_id}:{cache_key(kind, index)}", used, job_id=job_id,
+                                    meeting=meeting, each=True,
                                     **model_of_caller(caller))
                     except Exception as exc:  # noqa: BLE001 - the meter must not break a description
                         logger.warning("long description: cost not recorded (%s)", type(exc).__name__)
@@ -305,7 +306,7 @@ def body_for(job, *, kind: str, index: int | None = None, title: str, team: str,
         logger.info("long description: no room in the AI budget; %s of job %s gets the template summary", key, _job_id(job))
         return ""
     raw = ask(job, kind=kind, title=title, team=team, text=text, chapters=chapters, meeting=meeting, caller=caller,
-              notes=notes)
+              notes=notes, index=index)
     body = clean_body(raw, kind=kind, title=title, names=names, notes=notes) if raw else ""
     if not body:
         logger.warning("long description: no usable AI body for %s of job %s; using the template summary",

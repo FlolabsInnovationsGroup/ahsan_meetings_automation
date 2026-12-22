@@ -529,7 +529,7 @@ def test_the_design_call_returns_a_checked_design_and_records_its_cost(tmp_path,
     assert sent["title"] == "Moving the session store to Redis" and sent["team"] == "Space"
     assert "redis" in sent["said"] and set(schema["properties"]) >= {"template", "art", "title_lines", "palette"}
     assert [(key, usage["calls"]) for key, usage, _ in costs] == [("ai:thumbnail:vid1", 1)]
-    assert costs[0][2] == {"job_id": "job1", "meeting": "Space team meeting"}
+    assert costs[0][2] == {"job_id": "job1", "meeting": "Space team meeting", "each": True}
 
 
 def test_a_json_fence_around_the_answer_is_fine(tmp_path, costs):

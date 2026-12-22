@@ -43,6 +43,7 @@ from core.models import Decision, Moment, Segment, SegmentJudgment
 
 from .privacy import CATEGORY as PRIVATE
 from .privacy import KINDS as PRIVATE_KINDS
+from .privacy import OTHER as PRIVATE_OTHER
 from .privacy import kinds_on
 from .prompts import (
     HIGHLIGHT_CODES,
@@ -504,7 +505,7 @@ def _parse_judgments(raw: str, chunk: list[tuple[int, Segment]]) -> list[Segment
         removal = REMOVAL_CODES.get(item.get("c", ""), "none") if decision == "remove" else "none"
         kind, sure = item.get("p") or ("", True)
         if item.get("p"):
-            kind = kind if kind in PRIVATE_KINDS else "client"  # a kind it made up: private all the same
+            kind = kind if kind in PRIVATE_KINDS else PRIVATE_OTHER  # none, or made up: private all the same
             if decision == "remove" and removal == "none":
                 removal = PRIVATE  # removed for nothing else: decide/privacy.py has the last word
         out.append(SegmentJudgment(

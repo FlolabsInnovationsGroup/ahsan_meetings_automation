@@ -366,6 +366,9 @@ class JobRecord(BaseModel):
     # private and wait for a person's answer (the autopilot holds the meeting).
     private_cut: int = 0
     private_open: int = 0
+    # Lines a person called private that may be in its Shorts, made before the answer: no
+    # other program gets one of them until the videos are made again.
+    private_in_shorts: int = 0
     # Why there is no Short of this meeting, in one sentence ("" = there is one,
     # or none was asked for). A normal result, not a warning.
     no_short_reason: str = ""

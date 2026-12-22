@@ -55,7 +55,8 @@ def send_new(send: Callable[[dict], None]) -> int:
             "SELECT e.key, e.job_id, e.model, e.calls, e.input_tokens, e.output_tokens, e.usd, r.waiting, "
             "r.calls AS had_calls, r.input_tokens AS had_input_tokens, r.output_tokens AS had_output_tokens, "
             "r.usd AS had_usd FROM events e LEFT JOIN reported r ON r.key = e.key "
-            "WHERE e.kind='ai' AND (r.waiting IS NOT NULL OR e.calls > COALESCE(r.calls, 0)) ORDER BY e.id LIMIT ?",
+            "WHERE e.kind='ai' AND (r.waiting IS NOT NULL OR (e.usd IS NOT NULL AND e.calls > COALESCE(r.calls, 0))) "
+            "ORDER BY e.id LIMIT ?",  # without a price a row waits, and must not stand in the way of the others
             (PER_ROUND,)).fetchall()
         due = [(row["key"], report) for row in rows if (report := _next_report(con, row)) is not None]
     sent = 0

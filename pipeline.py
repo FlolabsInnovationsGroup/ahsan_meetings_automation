@@ -43,6 +43,7 @@ from edl.highlights import (
     calibrate_by_rank,
     candidate_moments,
     ranked_shorts,
+    second_is_as_strong,
     select_highlights,
     why_no_short,
 )
@@ -393,7 +394,7 @@ def _side_calls(job: JobRecord, caller, settings, prior_usage: dict, choose):
                     from costs.record import record_call
 
                     record_call(f"ai:{key}", used, job_id=job.job_id, meeting=job.title, provider="anthropic",
-                                model=rc.model)
+                                model=rc.model, each=True)
 
     return ask
 
@@ -684,7 +685,10 @@ def _select(job, job_dir, judgments, moments, words, media, fade, duration, opts
             min_end=s.end), strict=True)))
             for s in clips] for clips in (shorts, spares))
     if private:
+        found = len(shorts)
         shorts, spares = _off_private(shorts, private), _off_private(spares, private)
+        if len(shorts) < found:
+            shorts, spares = _fill_up(shorts, spares, count)
         shorts = [s.model_copy(update={"index": k}) for k, s in enumerate(shorts, 1)]
         if count > 0 and not shorts and not job.no_short_reason:
             job.no_short_reason = "No reel: something private is said in the middle of the best moment."
@@ -718,6 +722,20 @@ def _off_private(clips: list, private) -> list:
         if window is not None:
             kept.append(clip.model_copy(update={"start": window[0], "end": window[1]}))
     return kept
+
+
+def _fill_up(shorts: list, spares: list, count: int) -> tuple[list, list]:
+    """The next best moments in the place of those that fell out, by the rules of
+    ranked_shorts: no overlap, and a second reel only when it is about as strong."""
+    from publish.settings import current as publishing
+
+    reel = publishing().shorts_style == "reel"
+    shorts, left = list(shorts), []
+    for clip in spares:
+        fits = (len(shorts) < count and not (reel and shorts and not second_is_as_strong(shorts[0], clip))
+                and not any(clip.start < s.end and s.start < clip.end for s in shorts))
+        (shorts if fits else left).append(clip)
+    return shorts, left
 
 
 def _most_shorts(opts) -> int:

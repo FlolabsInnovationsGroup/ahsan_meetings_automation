@@ -222,6 +222,38 @@ def test_a_lost_answer_is_not_counted_twice():
     assert usage.send_new(hub) == 1 and hub.usd == 0.7
 
 
+def test_calls_without_a_price_do_not_stand_in_the_way():
+    for n in range(usage.PER_ROUND + 5):
+        record_call(f"ai:x:{n}", {"calls": 1, "output_tokens": 10}, provider="openai", model="some-new-model")
+    spend(0.5, key="ai:reel:m1:1", job_id="m1")
+    hub = HubMeter()
+    assert usage.send_new(hub) == 1 and hub.usd == 0.5
+
+
+def test_every_paid_description_counts():
+    class Paid:
+        model = MODEL
+        out = 0
+
+        @property
+        def usage(self):
+            return SimpleNamespace(as_dict=lambda: {"calls": self.out // 100_000, "output_tokens": self.out})
+
+        def generate(self, *a):
+            self.out += 100_000  # $1
+            return SimpleNamespace(text="words")
+
+    ai, job = Paid(), JobRecord(job_id="m1", status=JobStatus.DONE, title="Cache Weekly")
+    for index in (1, 2, 2):  # two topic cuts, and one of them once more after a new edit
+        longdesc.ask(job, kind="topic", index=index, title="T", team="", text="said", chapters=[], caller=ai)
+    with db.connect() as con:
+        con.execute("UPDATE events SET model=?", (MODEL,))
+        db.reprice_ai_events(con)
+        keys = [r["key"] for r in con.execute("SELECT key FROM events ORDER BY id")]
+    assert keys == ["ai:description:m1:topic_01", "ai:description:m1:topic_02", "ai:description:m1:topic_02#2"]
+    assert budget.spent("m1")["meeting"] == 3.0
+
+
 def test_an_outage_loses_nothing():
     hub = HubMeter()
     hub.fail_after = "before"

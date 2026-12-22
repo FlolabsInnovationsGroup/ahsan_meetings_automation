@@ -1466,8 +1466,10 @@ def answer_private_lines(job_id: str, body: PrivateAnswer) -> dict:
         raise HTTPException(status_code=404, detail="That line is not on this meeting's list.")
     private_lines.answer(ledger_uploads.source_of(job), body.lines, body.answer)
     view = _private_view(job)
-    if job.status == JobStatus.DONE and job.private_open != view["open"]:
-        job.private_open = view["open"]
+    # a line that waits for an answer is never in a Short; one that was let through may be
+    in_shorts = sum(line["answer"] == "private" and line.get("action") in ("warn", "keep") for line in view["lines"])
+    if job.status == JobStatus.DONE and (job.private_open, job.private_in_shorts) != (view["open"], in_shorts):
+        job.private_open, job.private_in_shorts = view["open"], in_shorts
         job_store.update(job)
     return view
 

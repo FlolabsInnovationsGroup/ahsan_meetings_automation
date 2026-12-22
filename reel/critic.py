@@ -39,6 +39,7 @@ MAX_KEPT = 40
 CUT_WORDS_CHARS = 1500
 
 PARTS = ("opening", "alone", "payoff", "takeaway", "concrete")
+TRIM_STOPS, TRIM_PARTS = ("orphan", "unfinished"), ("opening", "payoff")  # what starting later or ending earlier can cure
 MUST = PARTS[:3]  # these three need critic_min_part, whatever the total is
 # what a stop or a weak part means, as the end of a sentence that starts "The best moment ..."
 STOPS = {
@@ -98,9 +99,10 @@ class Verdict:
     start: int = 0
     end: int = 0
     decided: bool = False  # the verdict was acted on (critic_mode "decide")
+    good: bool = False  # it passes as it is, whatever was asked for
 
     def as_dict(self) -> dict:
-        return {k: v for k, v in self.__dict__.items() if k not in ("start", "end")}
+        return {k: v for k, v in self.__dict__.items() if k not in ("start", "end", "good")}
 
     def note(self) -> str:
         """One line for the reel's quality notes; "" when there is nothing to say. Other
@@ -128,12 +130,19 @@ def judge(data: dict, cfg) -> Verdict:
     raw = data.get("stops")
     stops = [s for s in STOPS if s in {str(x).strip().lower() for x in (raw if isinstance(raw, list) else [])}]
     weights = {part: getattr(cfg, f"critic_weight_{part}") for part in PARTS}
-    percent = round(100 * sum(weights[p] * marks[p] / 4 for p in PARTS) / sum(weights.values()))
+
+    def share(got: dict[str, int]) -> int:
+        return round(100 * sum(weights[p] * got[p] / 4 for p in PARTS) / sum(weights.values()))
+
+    percent = share(marks)
     weak = [p for p in MUST if marks[p] < cfg.critic_min_part]
     good = not stops and not weak and percent >= cfg.critic_pass_pct
     said = str(data.get("verdict") or "").strip().lower()
     start, end = (int(data.get(k) or 0) if isinstance(data.get(k), (int, float)) else 0 for k in ("start", "end"))
-    if said == "fix" and 0 < start < end and "private" not in stops:
+    # a trim makes a better start or end, nothing else: every other mark and stop counts as it is
+    curable = (set(stops) <= set(TRIM_STOPS) and set(weak) <= set(TRIM_PARTS)
+               and share({**marks, **dict.fromkeys(TRIM_PARTS, 4)}) >= cfg.critic_pass_pct)
+    if said == "fix" and 0 < start < end and curable:
         state = "fix"
     elif good and said != "drop":
         state = "pass"
@@ -142,7 +151,7 @@ def judge(data: dict, cfg) -> Verdict:
     worst = weak[0] if weak else min(PARTS, key=lambda p: (marks[p], PARTS.index(p)))
     reason = "" if state == "pass" else STOPS[stops[0]] if stops else WEAK[worst]
     return Verdict(state, reason, percent, marks, stops, _short(data.get("about")), _short(data.get("unclear")),
-                   start, end)
+                   start, end, good=good)
 
 
 def _marked(name: str, text: str) -> str:
@@ -248,6 +257,6 @@ class Critic:
             facts=["there is no preview" if not opening else f"the preview has {len(opening.split())} words",
                    "the shared screen is shown"]))
         if verdict.state == "fix":  # a topic cut starts at its chapter: there is nothing to move
-            verdict.state = "drop" if verdict.stops else "pass"
+            verdict.state = "pass" if verdict.good else "drop"
         verdict.decided = self.cfg.critic_mode == "decide" and verdict.state == "drop"
         return verdict

@@ -253,7 +253,7 @@ def localizations(title: str, description: str, langs: list[str], *, cache_key: 
                 if cache_key and used.get("calls"):
                     try:
                         from costs.record import model_of_caller, record_call
-                        record_call(f"ai:translate:{cache_key}", used, job_id=job_id, meeting=meeting,
+                        record_call(f"ai:translate:{cache_key}", used, job_id=job_id, meeting=meeting, each=True,
                                     **model_of_caller(caller))
                     except Exception as exc:  # noqa: BLE001 - the meter must not break an upload
                         logger.warning("translations: cost not recorded (%s)", type(exc).__name__)

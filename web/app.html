@@ -1863,9 +1863,10 @@ function showPrivate(body) {
   });
   privateApply.style.display = body.changes && body.can_render ? "block" : "none";
   privateApply.disabled = false;
+  const stays = body.lines.some((l) => l.answer === "private" && l.action !== "cut");
   privateNote.textContent = !body.changes ? "" : body.before_render ? "Your answers count when you press Render now." : body.can_render
-    ? "The videos on the server are still the old ones. Making them again reuses what the AI already said."
-    : "Something of this meeting is on YouTube or its files are gone, so the videos can't be made again here.";
+    ? "The videos on the server are still the old ones" + (stays ? ", with what you marked as private in them: nothing is posted until they are made again." : ".") + " Making them again reuses what the AI already said."
+    : "Something of this meeting is on YouTube or its files are gone, so the videos can't be made again here." + (stays ? " Nothing more of it is posted. What is already on YouTube still has the private line: take it down in YouTube Studio." : "");
   privateWrap.classList.toggle("visible", body.lines.length > 0);
 }
 
@@ -1894,8 +1895,11 @@ async function privateSend(path, payload) {
 }
 
 async function answerPrivate(lines, answer) {
+  const jobId = privateJob;
   const body = await privateSend("", { lines, answer });
-  if (body) showPrivate(body);
+  if (!body) return;
+  showPrivate(body);
+  loadPublish(jobId); // what was marked private may not be published
 }
 
 privateApply.addEventListener("click", async () => {
@@ -2317,8 +2321,8 @@ function buildPublish(jobId) {
   renderConnect(jobId);
   // a meeting on the never-post list can't be posted: say so in red (the server refuses it too)
   const ytNever = document.getElementById("ytNever");
-  ytNever.textContent = o.never_post ? `On the never-post list: ${o.never_post}. It can't be posted.` : "";
-  ytNever.style.display = o.never_post ? "block" : "none";
+  ytNever.textContent = o.never_post ? `On the never-post list: ${o.never_post}. It can't be posted.` : o.private_stop || "";
+  ytNever.style.display = ytNever.textContent ? "block" : "none";
   // a new or archive team can still be posted by hand: say what the autopilot would do with it
   const ytSeriesNote = document.getElementById("ytSeriesNote");
   const team = o.series && !o.never_post ? o.series : null;
@@ -2590,7 +2594,7 @@ function updatePublishButton() {
   ytPublishBtn.style.display = canPublish && anyLeft ? "block" : "none";
   ytDelete.closest("label").style.display = canPublish && anyLeft ? "" : "none";
   const n = pickedRows().length;
-  ytPublishBtn.disabled = !!o.busy || n === 0 || !!o.never_post;
+  ytPublishBtn.disabled = !!o.busy || n === 0 || !!o.never_post || !!o.private_stop;
   ytPublishBtn.textContent = o.busy ? "Publishing…" : n === 0 ? "Choose what to publish"
     : `Publish ${n} video${n === 1 ? "" : "s"}`;
   ytPrivacy.disabled = !!o.busy;

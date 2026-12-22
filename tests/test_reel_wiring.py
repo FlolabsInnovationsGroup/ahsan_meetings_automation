@@ -305,12 +305,12 @@ def test_a_second_model_is_costed_under_its_own_model_not_the_jobs(monkeypatch, 
     job = JobRecord(job_id="job9", status=JobStatus.QUEUED, source_path="x.mp4", title="Weekly")
     plan = pipeline_module._reel_planner(job, FakeClaude("gemini-something"), get_settings(), {})
     plan(CLIP, WORDS, {}, 45.0)
-    plan(CLIP, WORDS, {}, 45.0)  # the same clip planned again: the row is updated, never doubled
+    plan(CLIP, WORDS, {}, 45.0)  # planned again (other words in a second render): paid again, so counted again
     assert job.llm_usage == {}  # the job's own usage is not priced at the other model's rate
     assert sonnet.stages == [("reels", 180.0)] * 2
     with db.connect() as con:
-        rows = [dict(r) for r in con.execute("SELECT * FROM events WHERE key='ai:reel:job9:1'")]
-    assert len(rows) == 1 and rows[0]["model"] == "claude-sonnet-5-5" and rows[0]["provider"] == "anthropic"
+        rows = [dict(r) for r in con.execute("SELECT * FROM events WHERE job_id='job9' ORDER BY id")]
+    assert [r["key"] for r in rows] == ["ai:reel:job9:1", "ai:reel:job9:1#2"] and rows[0]["model"] == "claude-sonnet-5-5" and rows[0]["provider"] == "anthropic"
     assert rows[0]["calls"] == 1 and rows[0]["input_tokens"] == 1000 and rows[0]["usd"] is not None
 
 

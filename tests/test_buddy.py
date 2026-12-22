@@ -307,6 +307,18 @@ def test_never_post_is_refused_for_the_reel_and_for_a_link_already_given(client,
     assert client.get(f"{PREFIX}/files/{token}").status_code == 404  # re-checked on every download
 
 
+def test_a_reel_with_a_line_marked_private_waits_for_a_new_edit(client, hub, rt):
+    job = _job("pub-1")
+    assert _call(client, hub, "check_reel", {"reel_id": "pub-1:short_01"}).json()["result"]["allowed"] is True
+    token, _ = signing.sign(rt.file_key, "pub-1", 1, "mp4", ttl_s=600)
+    job.private_in_shorts = 1
+    api_main.job_store.update(job)
+    got = _call(client, hub, "check_reel", {"reel_id": "pub-1:short_01"}).json()["result"]
+    assert got["allowed"] is False and got["reason_code"] == "undecided"
+    assert _call(client, hub, "list_reels").json()["result"]["reels"] == []
+    assert client.get(f"{PREFIX}/files/{token}").status_code == 404
+
+
 def test_get_reel_bad_ids(client, hub):
     _job("pub-1")
     for bad in ("", "pub-1", "pub-1:short_09", "nope:short_01", "../x:short_01"):
