@@ -684,6 +684,8 @@ class Engine:
         if job.private_open:
             lines = "a line" if job.private_open == 1 else f"{job.private_open} lines"
             return f"{lines} of what is said may be private"
+        if job.quality_state == "hold":
+            return f"a check of the final video found a fault: {'; '.join(job.quality_notes) or 'see its job'}"
         if job.nothing_kept and cfg.hold_nothing_kept:
             return "the AI kept nothing of this meeting, so the video is the whole recording"
         # nothing kept = the video is the whole recording: the share says nothing about it

@@ -407,12 +407,12 @@ def test_a_spare_takes_the_place_of_a_moment_with_something_private_in_the_middl
              for n, (k, a, b) in enumerate([(1, 100.0, 130.0), (0, 120.0, 150.0), (0, 200.0, 230.0), (0, 300.0, 330.0)])]
     monkeypatch.setattr(pipeline_module, "ranked_shorts", lambda *a, **k: (clips[:1], clips[1:]))
     monkeypatch.setattr(pipeline_module, "_off_private",
-                        lambda found, private: [c for c in found if not (c.start < 110 < c.end or c.start < 130 < c.end)])
+                        lambda found, private, quiet: [c for c in found if not (c.start < 110 < c.end or c.start < 130 < c.end)])
     pub_settings.save({"shorts_per_meeting": 1})
     job = _whole_job()
     assert [r for kind, r in studio["videos"] if kind == "short"] == [[(200.0, 230.0)]]
     assert job.no_short_reason == ""
-    monkeypatch.setattr(pipeline_module, "_off_private", lambda found, private: [])
+    monkeypatch.setattr(pipeline_module, "_off_private", lambda found, private, quiet: [])
     assert "private" in _whole_job("priv-3").no_short_reason
 
 

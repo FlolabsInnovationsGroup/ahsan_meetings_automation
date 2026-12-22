@@ -372,6 +372,10 @@ class JobRecord(BaseModel):
     # Why there is no Short of this meeting, in one sentence ("" = there is one,
     # or none was asked for). A normal result, not a warning.
     no_short_reason: str = ""
+    # The checks of the final video (quality/): "" (not checked), "pass", "warn", or "hold"
+    # (the autopilot waits for a person), and what they found.
+    quality_state: Literal["", "pass", "warn", "hold"] = ""
+    quality_notes: list[str] = Field(default_factory=list)
     # The day the meeting happened, "YYYY-MM-DD" (Zoom start_time, YouTube
     # upload date, a date in an upload's title, else the job's creation day).
     # Stored once, so the final video's name (Final_<Meeting>_<date>_Youtube.mp4,

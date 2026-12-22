@@ -87,7 +87,9 @@ def _fixture(tmp_path, monkeypatch, *, tier="public", deploying=False, **setting
     job_dir.mkdir(parents=True, exist_ok=True)
     words = [Word(word="Sensors", start=2.0, end=3.0, speaker="A"), Word(word="drift.", start=3.0, end=4.0, speaker="A"),
              Word(word="outside", start=29.0, end=29.5, speaker="A")]
-    inp = deliver.DeliverInputs(render=SimpleNamespace(job_dir=job_dir, words=words, private=[], critic=None), moments=[_moment()], segments=[])
+    inp = deliver.DeliverInputs(render=SimpleNamespace(
+        job_dir=job_dir, words=words, private=[], critic=None, quiet=None, source=Path("meeting.mp4"),
+        media=SimpleNamespace(even_width=640, even_height=360)), moments=[_moment()], segments=[])
     manifest = RenderManifest(kind="full", fps="30", width=640, height=360,
                               pieces=[RenderPiece(src_start_frame=0, src_end_frame=900, out_start_frame=0)])
     out = SimpleNamespace(cleaned=manifest, loudness_gain_db=2.5, full_hd=True)

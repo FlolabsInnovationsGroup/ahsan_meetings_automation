@@ -60,6 +60,8 @@ _TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
         "undecided INTEGER NOT NULL DEFAULT 0",  # its team was not decided when it was last looked at
         "withdrawn_at TEXT", "withdrawn_reason TEXT",
         "withdrawn_told INTEGER NOT NULL DEFAULT 0", "published_told INTEGER NOT NULL DEFAULT 0",
+        # what the owner thinks of it (archive/ratings.py): "good" or "bad", and why it is bad
+        "rating TEXT", "rating_reason TEXT", "rated_at TEXT",
     )),
     "video": ("PRIMARY KEY (job_id, kind, idx)", (
         "job_id TEXT NOT NULL", "kind TEXT NOT NULL", "idx INTEGER NOT NULL",  # idx 0 for the full video
@@ -67,6 +69,11 @@ _TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
         "thumb_arm TEXT", "own_score REAL", "on_camera_share REAL", "duration_s REAL",
         # "warn" or "hold" (a person has to look first) from the checks of the render, and why (JSON list)
         "quality_state TEXT", "quality_notes TEXT", "experiment_id TEXT", "arm TEXT",
+        # how it was made, to learn from later: what the critic gave (JSON: state, percent, marks, stops), the first
+        # line that is said, the drawings (JSON list), the look and why it is not the chosen one, what the checks
+        # measured (JSON), the versions of the prompts (JSON), and seconds of work per second of video
+        "critic TEXT", "first_line TEXT", "boards TEXT", "look TEXT", "fell_back TEXT", "checks TEXT",
+        "prompt_versions TEXT", "render_s_per_s REAL",
         "video_id TEXT", "url TEXT", "publish_at TEXT", "posted_at TEXT", "privacy TEXT",
         "public INTEGER NOT NULL DEFAULT 0", "public_at TEXT", "checked_at TEXT",
         "updated_at TEXT",

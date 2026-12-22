@@ -9,6 +9,7 @@ changed, so it costs next to nothing when there is nothing new.
 from __future__ import annotations
 
 import json
+import re
 import threading
 from datetime import UTC, datetime
 
@@ -25,6 +26,8 @@ FILLED = "filled_at"  # meta: the first fill is done
 MAX_TOPICS = 30
 MAX_EXCERPT = 1500
 EDGE_S = 0.5
+MAX_FIRST_LINE = 200
+ANOTHER_MOMENT_S = 2.0
 _UNNAMED = {"", "speaker", "unknown"}
 _lock = threading.RLock()
 
@@ -189,7 +192,10 @@ def _keep(job: JobRecord, old: bool) -> None:
             for reel in db.rows(con, "SELECT * FROM reel WHERE job_id=? AND withdrawn_at IS NULL", job.job_id):
                 if reel["idx"] not in rendered:
                     db.put(con, "reel", (reel["reel_id"],), withdrawn_at=now, withdrawn_reason="owner", updated_at=now)
-        _keep_videos(con, job, rendered, rows, old, now)
+        if isinstance(manifest, dict) and isinstance(manifest.get("final"), dict):
+            rows["final.mp4"] = manifest["final"]
+        versions = manifest.get("prompt_versions") if isinstance(manifest, dict) else None
+        _keep_videos(con, job, rendered, rows, old, now, private=private, versions=versions)
         if verdict.reason == NEVER_POST:
             _drop_text(con, job.job_id)
 
@@ -198,7 +204,7 @@ def _drop_text(con, job_id: str) -> None:
     """Take out what was said in a meeting of the never-post list."""
     db.put(con, "meeting", (job_id,), topics=None, chapters=None, text_left_out=1)
     con.execute("UPDATE reel SET excerpt=NULL WHERE job_id=?", (job_id,))
-    con.execute("UPDATE video SET description=NULL WHERE job_id=?", (job_id,))
+    con.execute("UPDATE video SET description=NULL, first_line=NULL WHERE job_id=?", (job_id,))
 
 
 def private_text() -> None:
@@ -207,7 +213,8 @@ def private_text() -> None:
     with _lock, db.connect() as con:
         for row in db.rows(con, "SELECT *, (topics IS NOT NULL OR chapters IS NOT NULL "
                                 "OR EXISTS (SELECT 1 FROM reel WHERE reel.job_id=meeting.job_id AND excerpt IS NOT NULL) "
-                                "OR EXISTS (SELECT 1 FROM video WHERE video.job_id=meeting.job_id AND description IS NOT NULL)"
+                                "OR EXISTS (SELECT 1 FROM video WHERE video.job_id=meeting.job_id "
+                                "AND (description IS NOT NULL OR first_line IS NOT NULL))"
                                 ") AS has_text FROM meeting"):
             if not row["has_text"] and not row["text_left_out"]:
                 continue
@@ -238,6 +245,9 @@ def _keep_reel(con, job: JobRecord, index: int, info, row: dict, words, cover: f
     if info is not None and not private:  # a reel cuts words out of its window: only the ones left in it are its words
         window = "" if info.style == "reel" and info.text else _said(words, info.source_start, info.source_end)
         text = window or info.text
+    if before and info is not None and before["source_start"] is not None and before["rating"] \
+            and abs(before["source_start"] - info.source_start) > ANOTHER_MOMENT_S:
+        db.put(con, "reel", (reel_id,), rating=None, rating_reason=None, rated_at=None)  # it was given to another moment
     changed = db.save(
         con, "reel", (reel_id,), job_id=job.job_id, idx=index, title=title or None,
         hook=" ".join(str(row.get("screen_hook_shown") or row.get("screen_hook") or row.get("hook") or "").split()) or None,
@@ -261,7 +271,28 @@ def _made_at(job: JobRecord, index: int) -> str | None:
     return db.stamp(datetime.fromtimestamp(made, UTC))
 
 
-def _keep_videos(con, job: JobRecord, rendered: set[int], rows: dict, old: bool, now: str) -> None:
+def _first_line(row: dict) -> str | None:
+    """The first sentence that is said in a video, as far as it goes on one line."""
+    text = " ".join(str(row.get("text") or "").split())
+    found = re.match(r".+?[.!?…](?=\s|$)", text)
+    return (found[0] if found else text)[:MAX_FIRST_LINE] or None
+
+
+def _how_made(row: dict, private: bool, versions) -> dict:
+    """The columns of a video that say how this rendering was made and what was found in it
+    (archive/db.py)."""
+    critic, checks = row.get("critic"), row.get("checks")
+    marks = {k: critic[k] for k in ("state", "percent", "marks", "stops") if k in critic} if isinstance(critic, dict) else None
+    found = {**(checks.get("measured") or {}), "found": sorted({f["check"] for f in checks.get("findings") or []})} \
+        if isinstance(checks, dict) and checks.get("state") != "unchecked" else None
+    return {"quality_state": row.get("quality_state") or None, "quality_notes": _dump(row.get("quality_notes")),
+            "critic": _dump(marks), "first_line": None if private else _first_line(row), "boards": _dump(row.get("boards")),
+            "look": row.get("style") or None, "fell_back": row.get("fell_back") or None, "checks": _dump(found),
+            "prompt_versions": _dump(versions), "render_s_per_s": _number(row.get("render_s_per_s"))}
+
+
+def _keep_videos(con, job: JobRecord, rendered: set[int], rows: dict, old: bool, now: str, *, private: bool,
+                 versions=None) -> None:
     """One row per video, with what we know of how it was made and where it is."""
     from publish import describe
 
@@ -275,7 +306,6 @@ def _keep_videos(con, job: JobRecord, rendered: set[int], rows: dict, old: bool,
             "hook": " ".join(str(row.get("screen_hook_shown") or row.get("screen_hook") or "").split()) or None,
             "short_style": row.get("style") or None, "layout": row.get("layout") or None,
             "own_score": _score(row.get("own_score")), "on_camera_share": _number(row.get("on_camera")),
-            "quality_state": row.get("quality_state") or None, "quality_notes": _dump(row.get("quality_notes")),
             "duration_s": artifact.duration_s if artifact is not None else None,
         }
         upload = _upload_of(job, kind, index)
@@ -287,7 +317,7 @@ def _keep_videos(con, job: JobRecord, rendered: set[int], rows: dict, old: bool,
             fields["title"] = state.title or None
             if state.status == "published" and state.url:
                 fields |= {"url": state.url, "video_id": state.video_id, "publish_at": db.when(state.publish_at)}
-        _save_video(con, (job.job_id, kind, index), now, **fields)
+        _save_video(con, (job.job_id, kind, index), now, made=_how_made(row, private, versions) if row else None, **fields)
         if old and kind == "short" and fields.get("url"):
             db.put(con, "reel", (reel_id_of(job.job_id, index),), published_told=1)
 
@@ -308,14 +338,19 @@ def _where(upload) -> dict:
             "privacy": upload.privacy or None}
 
 
-def _save_video(con, key: tuple[str, str, int], now: str, **fields) -> None:
-    """A change of a Short's video is a change of the reel, too: others ask for what changed."""
+def _save_video(con, key: tuple[str, str, int], now: str, made: dict | None = None, **fields) -> None:
+    """A change of a Short's video is a change of the reel, too: others ask for what changed.
+    `made`: what belongs to one rendering, where nothing is an answer too (a note of the
+    rendering before does not stay)."""
     before = db.get(con, "video", *key) or {}
     if before.get("video_id") and fields.get("video_id") not in (None, before["video_id"]):  # it went up once more
         db.put(con, "video", key, public=0, public_at=None, checked_at=None)
         if key[1] == "short":
             db.put(con, "reel", (reel_id_of(key[0], key[2]),), published_told=0)
-    if db.save(con, "video", key, **fields):
+    changed = db.save(con, "video", key, **fields, **{k: v for k, v in (made or {}).items() if v is not None})
+    gone = {k: None for k, v in (made or {}).items() if v is None and before.get(k) is not None}
+    db.put(con, "video", key, **gone)
+    if changed or gone:
         db.put(con, "video", key, updated_at=now)
         if key[1] == "short":
             db.put(con, "reel", (reel_id_of(key[0], key[2]),), updated_at=now)
@@ -386,6 +421,7 @@ def withdraw(job_id: str, *, replaced: bool = False) -> None:
                 if replaced or not reel["url"]:
                     db.put(con, "reel", (reel["reel_id"],), withdrawn_at=now, withdrawn_reason="owner", excerpt=None,
                            updated_at=now)
+                    db.put(con, "video", (job_id, "short", reel["idx"]), first_line=None)
             if replaced:
                 db.put(con, "meeting", (job_id,), replaced_at=now)
     except Exception:

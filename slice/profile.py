@@ -234,6 +234,7 @@ class StreamHeader:
     audio_channels: int | None
     audio_codec: str | None
     format_duration: float | None
+    video_codec: str | None = None
 
 
 def probe_header(path: Path) -> StreamHeader:
@@ -268,6 +269,7 @@ def probe_header(path: Path) -> StreamHeader:
         audio_channels=_int(a.get("channels")) if a else None,
         audio_codec=a.get("codec_name") if a else None,
         format_duration=_float(data.get("format", {}).get("duration")),
+        video_codec=v.get("codec_name") if v else None,
     )
 
 

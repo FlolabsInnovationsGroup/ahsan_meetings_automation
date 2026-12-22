@@ -40,6 +40,8 @@ from core.models import (
 from core.timeline import parse_rate, round_half_up
 from edl.builder import validate_edl
 from edl.highlights import second_is_as_strong
+from quality import videos as checks
+from quality.report import Report, worst
 from reel.critic import STOPS as critic_stops
 from reel.storyboard import NotForReel
 from slice.ffmpeg_wrapper import (
@@ -137,6 +139,7 @@ class RenderOutputs:
     loudness_measured_lufs: float | None = None
     loudness_gain_db: float | None = None
     full_hd: bool = False
+    quality: Report = field(default_factory=lambda: Report(problem="switched off"))  # of the final video
 
 
 def _card_picture(job_dir: Path, source: Path, clip, work: Path) -> Path | None:
@@ -330,6 +333,12 @@ def render_outputs(inp: RenderInputs, *, set_status: StatusFn, on_progress: Prog
         )
         for t in tracks:  # free the disk before the optional renders
             t.delete()
+        cfg = publish_settings.current()
+        if cfg.checks_on:
+            t0 = time.monotonic()
+            out.quality = checks.full(out, inp, look, cfg)
+            warnings.extend(f"final video: {note}" for note in out.quality.notes())
+            timings["check_final"] = round(time.monotonic() - t0, 2)
         shutil.rmtree(work, ignore_errors=True)
 
         # ---- removed.mp4 (optional)
@@ -377,20 +386,53 @@ def _render_shorts(inp: RenderInputs, out: RenderOutputs, look, flac: Path, work
 
     def make(clip: ShortClip, plain_reason: str = "") -> None:
         name = short_name(clip.index)
-        try:
+
+        def render(style: str, **kw) -> ShortResult:
+            began = time.monotonic()
             result = render_short_clip(
                 inp.source, flac, clip, inp.media, inp.words, inp.job_dir / name,
                 inp.job_dir / name.replace(".mp4", ".srt"), work / f"short_{clip.index:02d}", font,
                 width=settings.shorts_width, height=settings.shorts_height,
                 burn_captions=settings.shorts_burn_captions,
-                style=pick_style(look.style, inp.job_id, clip.index), look=look,
+                style=style, look=look,
                 recording_type=inp.recording_type, job_id=inp.job_id, index=clip.index,
-                silences=silences, card_title=inp.title, reel_plan=inp.reel_plan,
-                card_picture=_card_picture(inp.job_dir, inp.source, clip, work) if look.end_card else None,
-                **({"plain_reason": plain_reason} if plain_reason else {}),
-                **({"critic": inp.critic} if inp.critic is not None and not plain_reason else {}),
-            )
+                silences=silences, card_title=inp.title,
+                card_picture=_card_picture(inp.job_dir, inp.source, clip, work) if look.end_card else None, **kw)
+            result.render_s = round(time.monotonic() - began, 2)
+            return result
+
+        def check(result: ShortResult) -> Report:
+            if not cfg.checks_on:
+                return Report(problem="switched off")
+            return checks.short(result, look, silences, cfg, inp.job_dir, name,
+                                (settings.shorts_width, settings.shorts_height))
+
+        try:
+            result = render(pick_style(look.style, inp.job_id, clip.index), reel_plan=inp.reel_plan,
+                            **({"plain_reason": plain_reason} if plain_reason else {}),
+                            **({"critic": inp.critic} if inp.critic is not None and not plain_reason else {}))
+            found = check(result)
+            if found.failed:  # once more, in the look that has the least that can go wrong
+                why = found.faults()
+                logger.warning("short %d: %s: made once more in the new look", clip.index, why)
+                try:
+                    again = render("new")
+                except Exception:
+                    _throw_away(result)
+                    raise
+                result = _made_again(result, again, why)
+                found = check(result)
+                if found.failed and cfg.check_failed_short == "drop":
+                    _throw_away(result)
+                    out.artifacts[name] = ArtifactInfo(path=name, status="failed",
+                                                       reason=f"a check found a fault, twice: {found.faults()}"[:300])
+                    out.warnings.append(f"short {clip.index} was thrown away. It was made twice, and both times a check "
+                                        f"found a fault. First: {why}. Then: {found.faults()}")
+                    out.no_short_reason = f"No Short: it was made twice, and both times {found.faults()}."
+                    taken.append(clip)
+                    return
             _low_camera(result, cfg)
+            _judged(result, found, cfg)
             out.shorts.append(result)
             out.artifacts[name] = ArtifactInfo(path=name, duration_s=result.duration_s)
             out.artifacts[name.replace(".mp4", ".srt")] = ArtifactInfo(path=name.replace(".mp4", ".srt"), kind="text")
@@ -432,6 +474,34 @@ def _render_shorts(inp: RenderInputs, out: RenderOutputs, look, flac: Path, work
         return
     out.no_short_reason = (f"No reel: the best moment {why}." if len(refused) == 1 else
                            f"No reel: {len(refused)} moments were tried. The best one {why}.")
+
+
+def _made_again(first: ShortResult, second: ShortResult, why: str) -> ShortResult:
+    """The second try, with what is still true of the first: what the critic said about
+    its words (all of them are in this one too)."""
+    second.fell_back = why
+    second.notes.append(f"made again in the standard look, because of the first: {why}")
+    second.render_s = round(first.render_s + second.render_s, 2)
+    second.critic = first.critic
+    if first.quality_state == "warn" and first.critic.get("state") in ("fix", "drop"):
+        second.quality_state = "warn"
+        second.quality_notes = [*first.quality_notes, *second.quality_notes]
+    return second
+
+
+def _throw_away(result: ShortResult) -> None:
+    for path in (result.path, result.srt_path, result.clean_path):
+        if path is not None:
+            Path(path).unlink(missing_ok=True)
+
+
+def _judged(result: ShortResult, found: Report, cfg) -> None:
+    """Puts what the checks found on the Short. A fault that is still there after the
+    second try waits for a person, or goes out with its note, as the owner chose."""
+    state = "hold" if found.failed and cfg.check_failed_short == "hold" else found.state
+    result.quality_state = worst(result.quality_state, state)
+    result.quality_notes += found.notes()
+    result.checks = found.as_dict()
 
 
 def _low_camera(result: ShortResult, cfg) -> None:
@@ -492,6 +562,9 @@ class TopicRender:
     body_s: float  # the topic itself
     outro_s: float
     notes: list[str] = field(default_factory=list)
+    # which frames of the recording the topic and the cold open show, for the checks
+    body: RenderManifest | None = None
+    opening: RenderManifest | None = None
 
 
 def _single_range_edl(edl: EditDecisionList, start_s: float, end_s: float) -> EditDecisionList | None:
@@ -612,7 +685,7 @@ def render_topic_cut(
         return TopicRender(path=out_path, frames=frames,
                            duration_s=header.video_duration or float(Fraction(frames) / fps),
                            open_s=secs(opening), card_s=secs(card), body_s=body.duration_s, outro_s=secs(outro),
-                           notes=notes)
+                           notes=notes, body=body.manifest, opening=opening.manifest if opening is not None else None)
     finally:
         for t in tracks:
             t.delete()

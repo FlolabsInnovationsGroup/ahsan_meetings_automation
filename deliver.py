@@ -42,7 +42,13 @@ from core.version import PIPELINE_VERSION
 from decide import privacy
 from decide.chapters import ChapterResult, finalize_chapters, format_chapters
 from decide.pricing import estimate_cost_usd
+from decide.prompts import RERANK_PROMPT_VERSION
 from outputs import RenderInputs, RenderOutputs, render_outputs
+from publish import settings as publishing_settings
+from quality import videos as checks
+from quality.report import Report, worst
+from reel.critic import PROMPT_VERSION as CRITIC_PROMPT_VERSION
+from reel.prompt import PROMPT_VERSION as REEL_PROMPT_VERSION
 from report.pdf import ReportData, build_report
 from report.text import (
     clean_lines,
@@ -51,6 +57,7 @@ from report.text import (
     write_removed_transcript,
 )
 from slice.fonts import find_font
+from slice.pipeline import load_job_silences
 from slice.transcript import remap_transcript
 from transcribe import glossary
 
@@ -90,7 +97,8 @@ def deliver(job: JobRecord, update: Callable[[JobRecord], None], inp: DeliverInp
         out = render_outputs(inp.render, set_status=set_status, on_progress=on_progress)
     job.warnings.extend(out.warnings)
     if out.shorts or out.no_short_reason:
-        job.no_short_reason = out.no_short_reason
+        job.no_short_reason = "" if out.shorts else out.no_short_reason
+    job.quality_state, job.quality_notes = checks.long_state(out.quality, publishing_settings.current()), out.quality.notes()
     job.artifacts = dict(out.artifacts)
     final_name = job.artifacts["final.mp4"].path
     # a re-render of a job made before the Final_<Meeting>_<date>_Youtube.mp4
@@ -156,7 +164,8 @@ def deliver(job: JobRecord, update: Callable[[JobRecord], None], inp: DeliverInp
                  "style": r.style, "layout": r.layout_kind, "gain_db": r.gain_db,
                  "length_type": r.clip.length_type,
                  "screen_hook_shown": r.hook_text if r.style in ("new", "reel") else "",
-                 "trimmed_s": r.trimmed_s, "speech_s": r.speech_s, "critic": r.critic or None}
+                 "trimmed_s": r.trimmed_s, "speech_s": r.speech_s, "critic": r.critic or None,
+                 "quality_state": r.quality_state or None, "quality_notes": list(r.quality_notes)}
                 for row, r in zip(shorts_rows, out.shorts, strict=True)])
             job.artifacts["shorts/shorts.json"] = ArtifactInfo(path="shorts/shorts.json", kind="json")
 
@@ -361,8 +370,19 @@ def shorts_manifest_rows(shorts_rows, clips, words: list[Word], results=None,
                    speech_s=r.speech_s, clean_file=r.clean_path.name if r.clean_path else None,
                    clean_problem=r.clean_problem, on_camera=r.layout_metrics.get("on_camera"),
                    quality_state=r.quality_state or None, quality_notes=list(r.quality_notes),
-                   own_score=(own_scores or {}).get(r.clip.moment_id), critic=r.critic or None)
+                   own_score=(own_scores or {}).get(r.clip.moment_id), critic=r.critic or None,
+                   checks=r.checks or None, boards=list(r.boards), fell_back=r.fell_back or None,
+                   render_s_per_s=_per_second(r.render_s, r.duration_s))
     return rows
+
+
+def _per_second(render_s: float, duration_s: float) -> float | None:
+    """Seconds of work for each second of the video; None when it was not measured."""
+    return round(render_s / duration_s, 2) if render_s > 0 and duration_s > 0 else None
+
+
+def _final_render_s(timings: dict[str, float]) -> float:
+    return sum(timings.get(k, 0.0) for k in ("cleaned", "highlights", "intro_outro", "final"))
 
 
 def _manifest(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, highlights, shorts_rows, entries,
@@ -385,7 +405,10 @@ def _manifest(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, highlights
                   "intro_file": out.intro_name or None, "intro_s": round(out.intro_s, 3),
                   "highlights_s": round(_duration(out.highlights), 3), "title_card_s": round(out.card_s, 3),
                   "cleaned_s": round(out.cleaned.measured_duration_s or 0.0, 3),
-                  "outro_file": out.outro_name or None, "outro_s": round(out.outro_s, 3)},
+                  "outro_file": out.outro_name or None, "outro_s": round(out.outro_s, 3),
+                  "quality_state": job.quality_state or None, "quality_notes": list(job.quality_notes),
+                  "checks": out.quality.as_dict(),
+                  "render_s_per_s": _per_second(_final_render_s(out.timings), out.final_duration_s)},
         "artifacts": {name: a.model_dump(exclude={"on_disk"}) for name, a in job.artifacts.items()},
         "highlights": [{"final_at_s": round(a, 3), "source_start": round(s, 3), "source_end": round(e, 3),
                         "title": t, "text": clip_text(inp.render.words, s, e)} for a, s, e, t in highlights],
@@ -395,6 +418,7 @@ def _manifest(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, highlights
         "shorts_refused": out.refused,
         "no_short_reason": job.no_short_reason,
         "topics": topics or [],
+        "prompt_versions": {"rerank": RERANK_PROMPT_VERSION, "reel": REEL_PROMPT_VERSION, "critic": CRITIC_PROMPT_VERSION},
         "render_look": out.render_look,
         "loudness_measured_lufs": out.loudness_measured_lufs,
         "loudness_gain_db": out.loudness_gain_db,
@@ -607,6 +631,8 @@ def _topic_cuts(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, chapters
             return []
         with _stage(job, "render_topic"):
             cuts = pick_cuts(out.cleaned, chapters, inp.moments, cfg, segments=inp.segments)
+            for cut in cuts:
+                _to_quiet_spots(cut, inp.render)
             for cut in cuts:  # the opening is cut from the recording itself: it stops at a private line
                 window = privacy.clear_of(*cut.open_span, inp.render.private) if cut.open_span else None
                 if window != cut.open_span:
@@ -619,6 +645,30 @@ def _topic_cuts(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, chapters
         logger.exception("topic cuts failed")
         job.warnings.append(f"topic cuts skipped: {str(exc)[:200]}")
         return []
+
+
+def _to_quiet_spots(cut, render: RenderInputs) -> None:
+    """The ends of a topic cut, and of its cold open, where nobody is in the middle of a
+    word (edl/quiet.py). An end that is an end of a kept piece already is one; the
+    others move inside their piece only, so nothing that was cut out comes back."""
+    quiet = render.quiet
+    if quiet is None or not render.edl.fps:
+        return
+    fps = parse_rate(render.edl.fps)
+
+    def moved(frame: int, to) -> int:
+        piece = next((r for r in render.edl.ranges if r.start_frame < frame < r.end_frame), None)
+        if piece is None:
+            return frame
+        new = round(to(float(Fraction(frame) / fps), lo=piece.start, hi=piece.end) * float(fps))
+        return new if piece.start_frame < new < piece.end_frame else frame
+
+    start, end = moved(cut.src_start_frame, quiet.start), moved(cut.src_end_frame, quiet.end)
+    if end > start:
+        cut.src_start_frame, cut.src_end_frame = start, end
+    if cut.open_span is not None:
+        a, b = cut.open_span
+        cut.open_span = (round(quiet.start(a, lo=0.0, hi=(a + b) / 2), 3), round(quiet.end(b, lo=(a + b) / 2), 3))
 
 
 def _card_title(job: JobRecord, cut, text: str) -> str:
@@ -688,6 +738,7 @@ def _one_topic_cut(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, cut, 
         return None
     if verdict.get("state") == "drop":
         job.warnings.append(f"topic cut {number}: the second opinion would not post it: it {verdict['reason']}")
+    began = time.monotonic()
     try:
         result = render_topic_cut(
             inp.render, cut, card_title, describe.series_label(job), target, work, find_font(),
@@ -705,7 +756,13 @@ def _one_topic_cut(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, cut, 
         shutil.rmtree(work, ignore_errors=True)
         job.progress_current = job.progress_total = 0
     job.artifacts[name] = ArtifactInfo(path=name, duration_s=round(result.duration_s, 3))
+    render_s = time.monotonic() - began
     job.warnings.extend(f"topic cut {number}: {note}" for note in result.notes)
+    cfg = publishing_settings.current()
+    found = (checks.topic(result, inp.render, load_job_silences(job_dir), out.loudness_gain_db, cfg.loudness_target_lufs,
+                          cfg, name) if cfg.checks_on else Report(problem="switched off"))
+    job.warnings.extend(f"topic cut {number}: {note}" for note in found.notes())
+    dropped = verdict.get("state") == "drop"
     best = cut.best
     return {
         "file": name,
@@ -724,6 +781,11 @@ def _one_topic_cut(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, cut, 
         "stands_alone": best.stands_alone,
         "category": best.category,
         "critic": verdict or None,
+        "quality_state": worst(checks.long_state(found, cfg), "warn" if dropped else "") or None,
+        "quality_notes": [*([f"the second opinion would not post it: it {verdict['reason']}"] if dropped else []),
+                          *found.notes()],
+        "checks": found.as_dict(),
+        "render_s_per_s": _per_second(render_s, result.duration_s),
         "thumb_src_s": round(cut.thumb_src_s, 3),
         "text": text,
     }

@@ -94,6 +94,7 @@ class TopicInfo:
     text: str = ""
     # whole seconds into the full video where the cut's topic first plays (None = unknown)
     at_s: int | None = None
+    held: str = ""  # as ShortInfo.held
 
 
 # ------------------------------------------------------------------ checks
@@ -260,7 +261,7 @@ def load_topics(job: JobRecord) -> list[TopicInfo]:
                 _number(row.get("open_s")) or 0.0, _number(row.get("card_s")) or 0.0,
                 _chapter_pairs(row.get("chapters")), _number(row.get("best_score")) or 0.0,
                 bool(row.get("stands_alone")), str(row.get("category") or ""), thumb,
-                str(row.get("text") or ""), at_s))
+                str(row.get("text") or ""), at_s, _held_because(row)))
         except (KeyError, TypeError, ValueError):
             logger.warning("job %s: skipping an unreadable topics row in manifest.json: %r", job.job_id, row)
     return sorted(found, key=lambda t: t.index)
@@ -1054,9 +1055,9 @@ def _topic_moment(info: TopicInfo, job: JobRecord) -> str | None:
 
 
 def topic_held(info: TopicInfo, job: JobRecord) -> str | None:
-    """Why a topic cut is not posted by itself: only the generic fallback title
-    is left. None when it has a real title."""
-    return None if _topic_moment(info, job) else NO_TITLE_HELD
+    """Why a topic cut is not posted by itself: a check wants a person to look at it, or
+    only the generic fallback title is left. None when nothing is in the way."""
+    return info.held or (None if _topic_moment(info, job) else NO_TITLE_HELD)
 
 
 def topic_title(info: TopicInfo, job: JobRecord) -> str:

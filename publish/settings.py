@@ -205,8 +205,10 @@ class Publishing:
     # ...of a picture that does not move, and of nobody speaking...
     check_frozen_s: float = 3.0
     check_gap_s: float = 1.2
-    # ...how far the loudness may be off the chosen one (LU), and the highest peak (dBTP)...
+    # ...how far the loudness may be off the chosen one (LU): in a Short, and in a full or
+    # topic video, which are levelled with the whole meeting; and the highest peak (dBTP)...
     check_loudness_lu: float = 1.0
+    check_loudness_long_lu: float = 3.0
     check_peak_db: float = -1.0
     # ...a caption's shortest time on screen and most characters a second, and how many
     # captions (%) may be outside that; the same for cuts in the middle of a word.
@@ -445,6 +447,7 @@ _RANGES: dict[str, tuple[float, float]] = {
     "check_frozen_s": (1, 60),
     "check_gap_s": (0.5, 30),
     "check_loudness_lu": (0.5, 10),
+    "check_loudness_long_lu": (0.5, 20),
     "check_peak_db": (-6, 3),
     "check_caption_min_s": (0.1, 2),
     "check_caption_cps": (10, 60),
