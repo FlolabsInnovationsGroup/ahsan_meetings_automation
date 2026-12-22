@@ -89,6 +89,9 @@ def test_text_that_is_too_long_shrinks_and_loses_no_words():
     ("Johanna Berger", "Johannes Berger", False),
     ("Viktor Andes", "Viktor Anders", False),
     ("Maya", "Maya Lopez", False),  # somebody else's whole name
+    ("Daniel", "Daniela Ross", False),  # a name inside a longer one
+    ("Alina", "Alina-Maria Voss", False),
+    ("Daniela R", "Daniela Ross", True),
 ])
 def test_names(label, name, same):
     assert bool(speaker.match(label, name)) is same
@@ -126,6 +129,8 @@ def test_the_exact_name_wins_over_one_like_it_wherever_it_stands():
         assert got is not None and abs(got.x - want[0]) < 4
     # only the other one has a camera, and he never says a word: nobody is shown
     assert speaker.find_tile(_labels(boxes, ["Ali Hussain", "Maya"]), "Ali Hassan", ["Ali Hassan", "Maya"], 1920,
+                             1080) is None
+    assert speaker.find_tile(_labels(boxes, ["Daniel", "Maya"]), "Daniela Ross", ["Daniela Ross", "Maya"], 1920,
                              1080) is None
 
 

@@ -63,6 +63,8 @@ _SENTENCE_END = re.compile(r"[.!?…][\"'’”)\]]*$")
 # that only join two sentences are simply cut off the front...
 _JOINING = {"so", "and", "but", "then", "or"}
 _NOT_A_JOINT = re.compile(r"so (?:far|much|many|long|that|called)\b|then again\b")  # "So far we have..."
+# small words the model may leave out in front of a sentence, besides the joining ones
+_FILLERS = {"um", "uh", "er", "hmm", "well", "yeah", "yes", "ok", "okay", "right", "now", "anyway", "actually", "basically"}
 _POINTING = {"this", "that", "it", "which", "these", "those", "they"}
 # ...and these openings point forward, or at the calendar: they stand on their own
 _FORWARD = re.compile(
@@ -256,6 +258,12 @@ class _Sentences:
             i += 1
         return i if self.ends[i] else None
 
+    def starts(self, i: int) -> bool:
+        """Whether word i opens its sentence: the first word, or only joining and
+        filler words stand before it."""
+        first = self.first(i)
+        return all(w in _JOINING or w in _FILLERS for w in self._phrase(first, i - first))
+
     def opening(self, i: int) -> int | None:
         """Where a reel may open when it is to start at word i: there, or after
         the joining words ("So the cache..." -> "the cache..."). None when the
@@ -270,17 +278,18 @@ class _Sentences:
             return None
         return i
 
-    def _phrase(self, i: int) -> list[str]:
-        """Three words from i on, in small letters and without punctuation."""
-        return [re.sub(r"[^\w']", "", t.text.lower().replace("’", "'")) for t in self.toks[i: i + 3]]
+    def _phrase(self, i: int, count: int = 3) -> list[str]:
+        """`count` words from i on, in small letters and without punctuation."""
+        return [re.sub(r"[^\w']", "", t.text.lower().replace("’", "'")) for t in self.toks[i: i + count]]
 
 
 def _whole_sentences(pairs: list[tuple[int, int]], toks: list[_Tok], lo: float, hi: float, min_s: float,
                      max_s: float) -> list[tuple[int, int]]:
     """The ranges, each made to end on a full sentence (unless the next one goes
     on with the same sentence: words cut out of the middle are fine), and the
-    first one made to open on words that stand on their own. A range is made
-    longer when it still fits, else shorter. Raises NotForReel when neither works."""
+    first one made to open at the start of a sentence, on words that stand on
+    their own. A range is made longer when it still fits, else shorter. Raises
+    NotForReel when neither works."""
     sentences = _Sentences(toks)
     number = sentences.number
 
@@ -303,7 +312,7 @@ def _whole_sentences(pairs: list[tuple[int, int]], toks: list[_Tok], lo: float, 
         raise NotForReel(NO_SENTENCES)
     # ---- the opening
     a, b = pairs[0]
-    opening = sentences.opening(a)
+    opening = sentences.opening(a) if sentences.starts(a) else None
     if opening is not None and opening <= b:
         pairs = [(opening, b), *pairs[1:]]
     else:
@@ -375,15 +384,17 @@ def _monotone(kind: str, items: list[Item]) -> None:
 
 
 def build(data: dict, toks: list[_Tok], clip: ShortClip, *, min_s: float, max_s: float,
-          names: frozenset[str] | None = None) -> Storyboard | None:
+          names: frozenset[str] | None = None, ordinary: set[str] | None = None) -> Storyboard | None:
     """The checked storyboard for the model's answer `data`. Raises NotForReel
     when the model says the clip is no reel (ok=false) or it can't be cut to
     whole sentences; None for a window too long for a reel. `names`: the people
-    of the meeting, who are never named on the picture."""
+    of the meeting, who are never named on the picture. `ordinary`: the words the
+    meeting has in small letters (default: the clip's), see said.unsaid."""
     if not data.get("ok"):
         raise NotForReel(WHY_NOT.get(str(data.get("no") or "").strip().lower(), NO_REASON))
     n = len(toks)
     names = _people(t.speaker for t in toks) if names is None else names
+    ordinary = said.lower_case(t.text for t in toks) if ordinary is None else ordinary
 
     spans = _spans(_pairs(data.get("keep"), n), toks, clip.start, clip.end)
     whole = not min_s <= _length(spans) <= max_s
@@ -424,8 +435,8 @@ def build(data: dict, toks: list[_Tok], clip: ShortClip, *, min_s: float, max_s:
     takeaway = _text(data.get("takeaway"), TAKEAWAY_CHARS, TAKEAWAY_WORDS, names, sentence=True)
     return Storyboard(
         keep=keep, boards=_settled(boards, spans, toks[kept[0]].start),
-        hook=hook if hook and not said.unsaid(hook, spoken) else spoken_hook(clip, spoken),
-        takeaway="" if said.unsaid(takeaway, spoken) else takeaway)
+        hook=hook if hook and not said.unsaid(hook, spoken, ordinary=ordinary) else spoken_hook(clip, spoken),
+        takeaway="" if said.unsaid(takeaway, spoken, ordinary=ordinary) else takeaway)
 
 
 def _settled(boards: list[Board], spans, first_word: float) -> list[Board]:
@@ -502,6 +513,8 @@ def trim(storyboard: Storyboard, clip: ShortClip, toks: list[_Tok], first: int, 
         raise NotForReel(NO_SENTENCES)
     kept = sorted({i for a, b, _, _ in spans for i in range(a, b + 1)})
     spoken = said.Spoken(" ".join(toks[i].text for i in kept))
+    ordinary = said.lower_case(t.text for t in toks)
+    hook, takeaway = storyboard.hook, storyboard.takeaway
     begin, end = toks[kept[0]].start, toks[kept[-1]].end
     boards: list[Board] = []
     for k, b in enumerate(storyboard.boards):
@@ -517,8 +530,8 @@ def trim(storyboard: Storyboard, clip: ShortClip, toks: list[_Tok], first: int, 
         boards.append(Board(b.kind, max(b.start, begin), items, title, b.value, b.loop, b.full))
     return Storyboard(
         keep=[(round(s, 3), round(e, 3)) for _, _, s, e in spans], boards=_settled(boards, spans, begin),
-        hook=storyboard.hook if storyboard.hook and not said.unsaid(storyboard.hook, spoken) else spoken_hook(clip, spoken),
-        takeaway="" if said.unsaid(storyboard.takeaway, spoken) else storyboard.takeaway)
+        hook=hook if hook and not said.unsaid(hook, spoken, ordinary=ordinary) else spoken_hook(clip, spoken),
+        takeaway="" if said.unsaid(takeaway, spoken, ordinary=ordinary) else takeaway)
 
 
 def spoken_hook(clip: ShortClip, spoken: said.Spoken) -> str:
@@ -606,4 +619,5 @@ def plan_reel(clip: ShortClip, words: list[Word], word_times: dict | None, *, ca
     if notes and ai_notes.leaks(json.dumps(data, ensure_ascii=False), notes):
         logger.warning("reel plan: the answer repeats the owner's notes; no drawings for this reel")
         return None  # what is drawn is shown on screen: the notes never are
-    return build(data, toks, clip, min_s=min_s, max_s=max_s, names=_people(w.speaker for w in words))
+    return build(data, toks, clip, min_s=min_s, max_s=max_s, names=_people(w.speaker for w in words),
+                 ordinary=said.lower_case(w.word for w in words))

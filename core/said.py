@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Iterable
 
 _UNITS = {w: i for i, w in enumerate((
     "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
@@ -47,57 +48,118 @@ NOT_NAMES = {
     # the brand is a hashtag of its own
     "flolabs", "flomad", "flomadlabs",
 }
+# products and tools: a name whatever the words around it look like
+KNOWN_TOOLS = {
+    "redis", "kafka", "docker", "postgres", "grafana", "nginx", "celery", "pytest", "vite", "kubernetes",
+    "python", "rust", "linux", "ubuntu", "arduino", "raspberry", "jetson", "ros", "opencv", "pytorch",
+    "tensorflow", "numpy", "pandas", "fastapi", "django", "flask", "react", "vue", "angular", "svelte",
+    "mongodb", "sqlite", "mysql", "rabbitmq", "terraform", "ansible", "jenkins", "github", "gitlab",
+    "zoom", "youtube", "whisper", "whisperx", "ffmpeg", "unity", "unreal", "blender", "gazebo", "esp",
+    "claude", "anthropic", "openai", "chatgpt", "gemini", "ollama", "llama", "cursor", "copilot", "langchain",
+}
+# little words and plain verbs that get a capital in a title without being a name
+_LITTLE = {
+    "it", "is", "are", "was", "were", "be", "been", "am", "do", "does", "did", "done", "to", "of", "in", "on", "at", "by",
+    "as", "if", "or", "an", "no", "so", "up", "out", "off", "we", "you", "me", "my", "us", "he", "him", "them", "get",
+    "gets", "got", "has", "have", "had", "own", "too", "very", "go", "goes", "make", "makes", "made", "stop", "use",
+    "works", "work", "really", "never", "always", "every", "without", "between", "through", "back", "down",
+}
 
 
 # ------------------------------------------------------------------ numbers
+
+
+_BIG = {"thousand": 1000, "million": 10**6, "billion": 10**9}
+# words that state a figure without being a number: what was said instead counts too
+_FIGURES = [(re.compile(rf"\b(?:{word})\b", re.IGNORECASE), re.compile(rf"\b(?:{same})", re.IGNORECASE)) for word, same in (
+    ("half|halve[sd]?|halving", r"half|halv|(?:50|fifty) ?(?:%|percent|per cent)"),
+    (r"twice|doubl(?:e[sd]?|ing)(?![ -](?:check|click|tap))|twofold", r"twice|doubl|twofold|(?:2|two)[ -]?(?:x\b|times|fold)"),
+    ("thrice|tripl(?:e[sd]?|ing)|threefold", r"thrice|tripl|threefold|(?:3|three)[ -]?(?:x\b|times|fold)"),
+    ("quadrupl(?:e[sd]?|ing)|fourfold", r"quadrupl|fourfold|(?:4|four)[ -]?(?:x\b|times|fold)"),
+    ("tenfold", r"tenfold|(?:10|ten)[ -]?(?:x\b|times|fold)"),
+    ("dozens?", "dozen"), ("hundreds", "hundreds"), ("thousands", "thousands"), ("millions", "millions"),
+    ("billions", "billions"))]
+
+
+def _numbers(text: str) -> tuple[set[str], list[tuple[str, str]]]:
+    """Every number in `text` with the parts of those written as words, and the
+    numbers written as words as (value, the word after it)."""
+    words = re.findall(r"[a-z]+|\d+(?:[.,]\d+)*", text.lower().replace("-", " "))
+    found: set[str] = set()
+    whole: list[tuple[str, str]] = []
+    i = 0
+    while i < len(words):
+        if words[i][0].isdigit():
+            found.add(words[i].replace(",", ""))
+        if words[i] not in _UNITS and words[i] not in _BIG and words[i] != "hundred":
+            i += 1
+            continue
+        total = cur = 0
+        tens = False  # "twenty" waits for its "five"; two numbers in a row are otherwise two numbers
+        first = i
+        for w in words[first:]:
+            unit = _UNITS.get(w)
+            if unit is not None:
+                if i > first and words[i - 1] in _UNITS and not (tens and 0 < unit < 10):
+                    break
+                cur += unit
+                tens = unit >= 20
+                found.add(str(unit))
+            elif w == "hundred":
+                cur = max(cur, 1) * 100
+                found.add("100")
+            elif w in _BIG:
+                total += max(cur, 1) * _BIG[w]
+                cur = 0
+                found.add(str(_BIG[w]))
+            else:
+                break
+            i += 1
+        value = str(total + cur)
+        found.add(value)
+        if words[i: i + 1] == ["point"] and _UNITS.get("".join(words[i + 1: i + 2]), 10) < 10:
+            i += 1
+            value += "."
+            while i < len(words) and _UNITS.get(words[i], 10) < 10:
+                value += str(_UNITS[words[i]])
+                found.update((str(_UNITS[words[i]]), value))
+                i += 1
+        whole.append((value, "".join(words[i: i + 1])))
+    return found, whole
 
 
 def numbers_said(text: str) -> set[str]:
     """Every number said in `text`, as digit strings: digits as written, number
     words alone and put together ("twenty five" is 25, "two hundred" is 200,
     "three point three" is 3.3)."""
-    said: set[str] = set()
-    cur = total = 0
-    run = False
-    before = ""  # the number just said, for "<number> point <number>"
-    point = False
-    for w in [*re.findall(r"[a-z]+|\d+(?:[.,]\d+)*", text.lower().replace("-", " ")), ""]:
-        if w in _UNITS:
-            cur += _UNITS[w]
-            said.add(str(_UNITS[w]))
-            run = True
-            if point:
-                said.add(f"{before}.{_UNITS[w]}")
-        elif w == "hundred":
-            cur = max(cur, 1) * 100
-            said.add("100")
-            run = True
-        elif w == "thousand":
-            total += max(cur, 1) * 1000
-            cur = 0
-            said.add("1000")
-            run = True
-        else:
-            if run:
-                before = str(total + cur)
-                said.add(before)
-                total = cur = 0
-                run = False
-                if w == "point":
-                    point = True
-                    continue
-            if w[:1].isdigit():
-                said.add(w.replace(",", ""))
-        point = False
-    return said
+    return _numbers(text)[0]
 
 
-def numbers_ok(text: str, spoken: str, *, lone: bool = False) -> bool:
-    """Every number in `text` was said, as digits or as words. `lone`: digits
-    inside a name ("ESP32") don't count."""
-    found = (LONE_NUMBER if lone else _DIGITS).findall(text)
-    said = numbers_said(spoken) if found else set()
-    return all(n.replace(",", "") in said for n in found)
+def _unsaid_figure(text: str, spoken: str) -> str:
+    """The first figure `text` states in words ("ninety", "ten", "twice") that nobody
+    said, "" when there is none. "One" is an everyday word, but not in "one percent"."""
+    whole = [value for value, after in _numbers(text)[1] if value != "1" or after in ("percent", "per")]
+    if whole:
+        known = numbers_said(spoken)
+        for value in whole:
+            if value not in known:
+                return value
+    for figure, same in _FIGURES:
+        hit = figure.search(text)
+        if hit and not same.search(spoken):
+            return hit[0]
+    return ""
+
+
+def numbers_ok(text: str, spoken: str) -> bool:
+    """`text` states a figure ("40%", "ten times", "half"), and all it states was
+    said, as digits or as words."""
+    digits = [n.replace(",", "") for n in _DIGITS.findall(text)]
+    whole = [value for value, _ in _numbers(text)[1]]
+    if not digits and not whole and not any(figure.search(text) for figure, _ in _FIGURES):
+        return False
+    known = numbers_said(spoken)
+    return all(n in known for n in digits + whole) and not _unsaid_figure(text, spoken)
 
 
 # ------------------------------------------------------------------ names
@@ -145,19 +207,30 @@ def shaped(word: str) -> bool:
                                                     and word.lower() not in NOT_ACRONYMS)
 
 
-def unsaid(text: str, spoken: str | Spoken, *, strict: bool = False) -> str:
+def lower_case(texts: Iterable[str]) -> set[str]:
+    """The words written in small letters in `texts`: ordinary words, not names."""
+    return {w for text in texts for w in _WORD.findall(text) if w.islower()}
+
+
+def unsaid(text: str, spoken: str | Spoken, *, strict: bool = False, ordinary: set[str] | None = None) -> str:
     """The first number or name in `text` that nobody said, "" when there is none.
 
     A name is a word shaped like one, or one with a capital letter inside a
     sentence. The first word of a sentence has its capital anyway, and in a text
     where every word has one ("How It Works") the capital says nothing: such
-    words pass, unless `strict` (labels, which are the speaker's own nouns)."""
+    words pass, unless `strict` (labels, which are the speaker's own nouns). A
+    known tool is a name anywhere. With `ordinary` (small-letter words of the
+    meeting) a text where every word has a capital is checked too: a word that is
+    neither said nor ordinary may be a name, and in doubt it counts as one."""
     spoken = spoken if isinstance(spoken, Spoken) else Spoken(spoken)
     said = None
     for number in LONE_NUMBER.finditer(text):
         said = numbers_said(spoken.text) if said is None else said
         if number[0].replace(",", "") not in said:
             return number[0]
+    figure = _unsaid_figure(text, spoken.text)
+    if figure:
+        return figure
     words = list(_WORD.finditer(text))
     capital = [w[0][:1].isupper() for w in words]
     long_ones = [up for w, up in zip(words, capital, strict=True) if len(w[0]) >= 4]
@@ -169,7 +242,10 @@ def unsaid(text: str, spoken: str | Spoken, *, strict: bool = False) -> str:
         first = i == 0 or _NEW_SENTENCE.search(text[words[i - 1].end(): w.start()]) is not None
         # "Initech Labs setup": a first word that belongs to a name of two words
         pair = first and capital[i] and i + 1 < len(words) and capital[i + 1] and not every_word
-        named = shaped(word) or (capital[i] and (strict or pair or not (first or every_word)))
+        low = word.lower()
+        doubt = every_word and ordinary is not None and low not in ordinary and low not in _LITTLE
+        named = shaped(word) or (capital[i] and (strict or pair or doubt or low in KNOWN_TOOLS
+                                                 or not (first or every_word)))
         if named and not spoken.has(word):
             return word
     return ""

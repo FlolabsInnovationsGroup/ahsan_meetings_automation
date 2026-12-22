@@ -701,14 +701,7 @@ _EDGE_PUNCT = ".,;:!?()[]{}\"'“”‘’*_"
 _ORDINAL = re.compile(r"\d+(?:st|nd|rd|th)", re.IGNORECASE)
 _NOT_NAMES = said.NOT_NAMES
 # Plain capitalised words are taken only when they are a known tool, never for the capital alone.
-_KNOWN_TOOLS = {
-    "redis", "kafka", "docker", "postgres", "grafana", "nginx", "celery", "pytest", "vite", "kubernetes",
-    "python", "rust", "linux", "ubuntu", "arduino", "raspberry", "jetson", "ros", "opencv", "pytorch",
-    "tensorflow", "numpy", "pandas", "fastapi", "django", "flask", "react", "vue", "angular", "svelte",
-    "mongodb", "sqlite", "mysql", "rabbitmq", "terraform", "ansible", "jenkins", "github", "gitlab",
-    "zoom", "youtube", "whisper", "whisperx", "ffmpeg", "unity", "unreal", "blender", "gazebo", "esp",
-    "claude", "anthropic", "openai", "chatgpt", "gemini", "ollama", "llama", "cursor", "copilot", "langchain",
-}
+_KNOWN_TOOLS = said.KNOWN_TOOLS
 # Words that finish a known tool's name ("Raspberry Pi", "Claude Code"): kept together with it.
 _NAME_PARTNERS = {"pi", "code", "compose", "studio", "desktop", "assistant", "pico", "nano", "orin"}
 # Short CamelCase words that are real names; any other ("IoC") is a fragment, taken only said in capitals.

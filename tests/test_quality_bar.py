@@ -304,7 +304,7 @@ def test_hardly_anything_left_is_held_too(world):
 @pytest.mark.parametrize(("change", "fields"), [
     ({}, {"removed_pct": 85.0}),
     ({"hold_over_removed_pct": 0}, {"removed_pct": 99.0}),
-    ({"hold_nothing_kept": False, "hold_over_removed_pct": 0}, {"nothing_kept": True, "removed_pct": 100.0}),
+    ({"hold_nothing_kept": False}, {"nothing_kept": True, "removed_pct": 100.0}),
 ])
 def test_both_holds_are_the_owners_choice(world, change, fields):
     pub_settings.save(change)

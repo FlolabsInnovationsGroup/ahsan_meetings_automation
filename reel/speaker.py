@@ -92,9 +92,13 @@ def match(label: str, speaker: str) -> int:
         return MISREAD
     if b.startswith(a):
         dots = label.rstrip().endswith(("...", "…"))
-        # without dots, a label that ends on a whole word is someone's full name ("Maya" is not "Maya Lopez")
-        whole = any(_plain(" ".join(speaker.split()[:k])) == a for k in range(1, len(speaker.split())))
-        if (dots and len(a) >= 4) or (len(a) >= 5 and not whole):
+        # Without dots it must hold a whole word of the name and a part of the next: a label that ends on a
+        # whole word is someone's full name ("Maya" is not "Maya Lopez"), and so is a part of the first
+        # word ("Daniel" is not "Daniela Ross").
+        parts = speaker.split()
+        starts = [_plain(" ".join(parts[:k])) for k in range(1, len(parts))]
+        inside = a not in starts and any(s and a.startswith(s) for s in starts)
+        if (dots and len(a) >= 4) or (len(a) >= 5 and inside):
             return CUT_OFF
     return 0
 

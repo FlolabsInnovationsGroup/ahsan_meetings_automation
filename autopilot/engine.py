@@ -668,7 +668,8 @@ class Engine:
             return f"{lines} of what is said may be private"
         if job.nothing_kept and cfg.hold_nothing_kept:
             return "the AI kept nothing of this meeting, so the video is the whole recording"
-        if job.removed_pct is not None and 0 < cfg.hold_over_removed_pct < job.removed_pct:
+        # nothing kept = the video is the whole recording: the share says nothing about it
+        if not job.nothing_kept and job.removed_pct is not None and 0 < cfg.hold_over_removed_pct < job.removed_pct:
             return (f"{job.removed_pct:.0f}% of what was said was cut out "
                     f"(more than {cfg.hold_over_removed_pct:g}%)")
         info = job.artifacts.get("final.mp4")

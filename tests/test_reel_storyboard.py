@@ -242,7 +242,7 @@ def test_an_at_outside_the_kept_words_moves_to_the_next_kept_word():
 
 
 def test_boards_are_sorted_and_the_first_one_starts_on_the_first_kept_word():
-    sb, _, starts, _ = plan(answer(boards=[board(20, "list", [item(21, "one"), item(24, "two")]), flow(7)]))
+    sb, _, starts, _ = plan(answer(boards=[board(20, "list", [item(21, "heater"), item(24, "idle")]), flow(7)]))
     assert [b.kind for b in sb.boards] == ["flow", "list"]
     assert sb.boards[0].start == pytest.approx(starts[1], abs=1e-3)
     assert sb.boards[0].start < sb.boards[1].start
@@ -425,6 +425,30 @@ def test_an_opening_that_points_back_is_trimmed_when_nothing_before_it_helps():
     assert kept_words(sb, text) == text[1]
 
 
+def test_a_range_that_starts_inside_a_sentence_goes_back_to_its_start():
+    sb, *_ = plan(answer(keep=[[9, 21]], boards=[]), text=SPOKEN)  # "holds every answer..."
+    assert kept_words(sb) == " ".join(SPOKEN[1:3])
+    # the word that points back was cut off by the model: still an orphan
+    text = ["The queue writes everything down first.",
+            "It never waits for the disk again, and every team notices that."]
+    sb, *_ = plan(answer(keep=[[9, 18]], boards=[]), text=text)
+    assert kept_words(sb, text) == " ".join(text)
+    with pytest.raises(NotForReel, match="whole sentences"):
+        plan(answer(keep=[[3, 12]], boards=[]), text=text[1:])
+
+
+def test_without_room_to_go_back_it_opens_on_the_next_sentence():
+    text = [*SPOKEN[:3], "The queue service runs beside it now."]
+    sb, *_ = plan(answer(keep=[[9, 13], [22, 28]], boards=[]), text=text, max_s=6.5)
+    assert kept_words(sb, text) == text[3]
+
+
+def test_a_range_may_start_after_the_small_words_that_open_a_sentence():
+    text = [SPOKEN[0], "Um, okay, so the cache holds every answer we gave."]
+    sb, *_ = plan(answer(keep=[[10, 16]], boards=[]), text=text)
+    assert kept_words(sb, text) == "the cache holds every answer we gave."
+
+
 def test_a_later_part_may_go_on_with_it():
     sb, *_ = plan(answer(keep=[[7, 13], [22, 28]], boards=[]), text=SPOKEN)
     assert kept_words(sb) == f"{SPOKEN[1]} {SPOKEN[3]}"
@@ -458,6 +482,31 @@ def test_a_number_or_a_name_nobody_said_never_reaches_the_screen():
     assert sb.hook == "" and sb.takeaway == ""
     assert sb.boards[0].title == ""
     assert [i.label for i in sb.boards[0].items] == ["every answer", "5 times faster"]
+
+
+def test_a_number_written_as_a_word_must_have_been_said_too():
+    def boards(value):
+        return [board(8, "number", [], title="every answer", value=value)]
+
+    for value in ("ten times", "ninety percent", "twice", "much more"):
+        sb, *_ = plan(answer(hook="Ninety percent cheaper builds", takeaway="Ten times faster builds",
+                             keep=[[7, 28]], boards=boards(value)), text=SPOKEN)
+        assert (sb.hook, sb.takeaway, sb.boards) == ("", "", []), value
+    text = [*SPOKEN, "Builds are 10 times faster and ninety percent cheaper."]
+    sb, *_ = plan(answer(hook="Ninety percent cheaper builds", takeaway="Ten times faster builds",
+                         keep=[[7, 37]], boards=boards("ten times")), text=text)
+    assert (sb.hook, sb.takeaway) == ("Ninety percent cheaper builds", "Ten times faster builds")
+    assert sb.boards[0].value == "ten times"
+
+
+def test_an_unsaid_name_does_not_hide_among_capitals():
+    text = [*SPOKEN, "Then we switched the works over and fixed it."]
+    for hook in ("Why Zentrix Switched Over", "How Kafka Works", "How Dmitri Fixed It"):
+        sb, *_ = plan(answer(hook=hook, takeaway=hook, keep=[[7, 28]], boards=[]), text=text)
+        assert (sb.hook, sb.takeaway) == ("", ""), hook
+    # ordinary words of the meeting may have their capital
+    sb, *_ = plan(answer(hook="How The Cache Works", keep=[[7, 28]], boards=[]), text=text)
+    assert sb.hook == "How The Cache Works"
 
 
 def test_a_hook_that_was_made_up_gives_way_to_the_clips_own():
