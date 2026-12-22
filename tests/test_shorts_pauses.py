@@ -214,10 +214,12 @@ def test_trim_pauses_off_gives_the_single_span_command(tmp_path, synthetic, monk
 
     monkeypatch.setattr(slice_pipeline, "render_short", spy)
     result = _render(tmp_path, synthetic, look=dataclasses.replace(_look(), trim_pauses=False))
-    (span, piece, graph), = seen
-    assert not isinstance(span, list) and not isinstance(piece, list)
+    # no closing card, so the end line is over the speech: the same Short is rendered once more without it
+    assert len(seen) == 2 and seen[0][:2] == seen[1][:2] and result.clean_path is not None
     assert result.header.video_frames == 250 and result.trimmed_s == 0.0
-    assert "concat=n=" not in graph
+    for span, piece, graph in seen:
+        assert not isinstance(span, list) and not isinstance(piece, list)
+        assert "concat=n=" not in graph
 
 
 @pytest.mark.skipif(not HAVE_FFMPEG, reason="needs ffmpeg/ffprobe on PATH")

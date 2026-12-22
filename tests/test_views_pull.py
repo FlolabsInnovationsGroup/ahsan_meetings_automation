@@ -111,9 +111,9 @@ def test_ids_go_in_batches_of_50_and_units_are_counted():
     assert result["ok"] and result["videos"] == 120
     assert [len(c) for c in svc.video_calls] == [50, 50, 20]
     assert result["units"] == 4 and result["calls"] == 4  # 3 for the videos, 1 for the subscribers
-    assert quota.today()["by_kind"]["views"] == 3
+    assert quota.today()["by_kind"]["views"] == 4
     last = db.last_pull()
-    assert last["ok"] == 1 and last["units"] == 3 and last["videos"] == 120
+    assert last["ok"] == 1 and last["units"] == 4 and last["videos"] == 120
 
 
 def test_one_snapshot_a_day_replaced_on_a_second_pull():
@@ -154,13 +154,13 @@ def test_an_old_channel_file_makes_the_pull_read_the_uploads_playlist(monkeypatc
     svc = FakeService({mine: 1, "fromplaylist": 4}, uploads=["fromplaylist"])
     result = pull.pull_stats(svc)
     assert svc.channel_calls == 2 and svc.playlist_calls == 1  # the uploads list, then the subscribers
-    assert result["units"] == 3  # channels.list + one page + one videos.list
+    assert result["units"] == 4  # channels.list + one page + one videos.list + the subscribers
     assert db.get_video("fromplaylist")["kind"] == "other"
 
     _channel_file(age_days=0)  # a fresh file: no listing calls
     svc = FakeService({mine: 1})
     pull.pull_stats(svc)
-    assert svc.channel_calls == 0 and svc.playlist_calls == 0
+    assert svc.channel_calls == 1 and svc.playlist_calls == 0  # only the subscribers
 
 
 def test_a_video_missing_twice_is_deleted():

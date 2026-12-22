@@ -158,7 +158,8 @@ def test_the_manifest_row_has_the_agreed_shape(tmp_path, monkeypatch):
     deliver, job, inp, out, _, _ = _fixture(tmp_path, monkeypatch)
     (row,) = deliver._topic_cuts(job, inp, out, CHAPTERS, [])
     assert set(row) == {"file", "source_start", "source_end", "cleaned_start", "cleaned_end", "duration_s", "open_s",
-                        "card_s", "title", "card_title", "hook", "screen_hook", "chapters", "best_score", "stands_alone",
+                        "card_s", "title", "card_title", "hook", "screen_hook", "chapters", "best_score", "own_score",
+                        "stands_alone",
                         "category", "thumb_src_s", "text"}
     assert row["file"] == "topic/topic_01.mp4"
     assert (row["source_start"], row["source_end"]) == (2.0, pytest.approx(700 / 30, abs=1e-3))
