@@ -498,7 +498,7 @@ def trim(storyboard: Storyboard, clip: ShortClip, toks: list[_Tok], first: int, 
         raise NotForReel(NO_SENTENCES)
     pairs = _whole_sentences(pairs, toks, clip.start, clip.end, min_s, max_s)
     spans = _spans(pairs, toks, clip.start, clip.end)
-    if not spans:
+    if not spans or pairs[0][0] < first:  # it only opens well with what was to go
         raise NotForReel(NO_SENTENCES)
     kept = sorted({i for a, b, _, _ in spans for i in range(a, b + 1)})
     spoken = said.Spoken(" ".join(toks[i].text for i in kept))

@@ -608,7 +608,8 @@ def _topic_cuts(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, chapters
             cuts = pick_cuts(out.cleaned, chapters, inp.moments, cfg, segments=inp.segments)
             for cut in cuts:  # the opening is cut from the recording itself: it stops at a private line
                 window = privacy.clear_of(*cut.open_span, inp.render.private) if cut.open_span else None
-                cut.open_span = window if window and window[1] - window[0] >= OPEN_MIN_S else None
+                if window != cut.open_span:
+                    cut.open_span = window if window and window[1] - window[0] >= OPEN_MIN_S else None
             rows = [_one_topic_cut(job, inp, out, cut, chapters, clean_words, update) for cut in cuts]
             return [row for row in rows if row is not None]
     except Exception as exc:
