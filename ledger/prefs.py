@@ -5,6 +5,7 @@ survive restarts and deploys. A setting nobody changed comes from .env."""
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 
 from core.config import get_settings
 
@@ -55,10 +56,25 @@ def never_post() -> list[str] | None:
     return None
 
 
-def set_never_post(entries: list[str]) -> None:
+def never_post_taken_off() -> list[str]:
+    """The entries of the owner's own groups that a person took off the list by
+    typing them out; a damaged value counts as none."""
+    value = _read().get("never_post_taken_off")
+    return value if isinstance(value, list) and all(isinstance(item, str) for item in value) else []
+
+
+def set_never_post(entries: list[str], taken_off: Callable[[list[str]], list[str]] | None = None) -> None:
+    """Save the list. `taken_off` gets the owner's entries taken off so far and
+    returns the new ones (or raises, and nothing is saved), all in one write."""
     with _write_lock:
+        off = never_post_taken_off()
+        off = taken_off(off) if taken_off is not None else off
         data = _read()
         data["never_post"] = entries
+        if off:
+            data["never_post_taken_off"] = off
+        else:
+            data.pop("never_post_taken_off", None)
         files.write_json(_path(), data)
 
 

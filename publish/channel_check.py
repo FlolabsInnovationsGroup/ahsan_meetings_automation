@@ -23,6 +23,7 @@ from autopilot import never_post
 from core.logging import get_logger
 from ledger import files
 from ledger.uploads import get_ledger
+from publish import pullback
 
 logger = get_logger(__name__)
 
@@ -121,14 +122,15 @@ def _match_known(known, listed_words) -> str | None:
         try:
             from autopilot.store import store as default_store
 
-            m = default_store.read().meetings.get(known.source[len("zoom:"):])
+            m = default_store.find(known.source[len("zoom:"):])
         except Exception:  # noqa: BLE001
             m = None
         if m is not None:
             why = never_post.match(m.topic, m.meeting_id, listed_words)
             if why:
                 return why
-    return never_post.match(known.meeting, None, listed_words)
+    return (never_post.match(known.topic, known.meeting_id, listed_words)
+            or never_post.match(known.meeting, known.meeting_id, listed_words))
 
 
 def _team_tier(known) -> tuple[str, str]:
@@ -145,13 +147,13 @@ def _team_tier(known) -> tuple[str, str]:
                 job = job_store.get(known.job_id)
             except Exception:  # noqa: BLE001 - a missing job: use what the ledger kept
                 job = None
-        topic = known.meeting
+        topic = known.topic or known.meeting
         if job is not None:
             info = getattr(job, "zoom_meeting", None)
             topic = (info.get("topic") if isinstance(info, dict) else None) or job.title or topic
             tier = series.tier_for_job(job)
         else:
-            tier = series.tier_of(topic, None)
+            tier = series.tier_of(topic, known.meeting_id)
         row = series.lookup(topic)
         return tier, (row.label if row and row.label else series.series_key(topic))
     except Exception as exc:  # noqa: BLE001 - the team check must never stop the scan
@@ -194,6 +196,8 @@ def check_channel(service=None) -> dict:
     result = {"checked_at": files.now_iso(), "counts": counts, "listed": listed, "unknown": unknown,
               "archive_public": archive_public, "truncated": truncated}
     files.write_json(_path(), result)
+    pullback.seen_on_channel({v["id"] for v in videos if v["privacy"] == "private" and not v["publish_at"]},
+                             None if truncated else {v["id"] for v in videos})
     logger.info("channel check: %d videos, %d from never-post meetings, %d not uploaded by the app",
                 len(videos), len(listed), len(unknown))
     return result

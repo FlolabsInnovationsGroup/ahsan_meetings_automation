@@ -11,7 +11,7 @@ import api.main as api_main
 from core.config import get_settings
 from ledger import files
 from ledger.uploads import Item, get_ledger
-from publish import optional, repack, schedule
+from publish import optional, pullback, repack, schedule
 from publish import settings as pub_settings
 from publish import youtube as yt
 
@@ -212,14 +212,13 @@ def test_a_personal_meeting_room_is_never_a_team_meeting():
 
 def test_a_posted_personal_room_video_is_made_private_and_its_slot_freed(monkeypatch, channel):
     made = []
-    monkeypatch.setattr(repack, "_make_private", lambda vid: made.append(vid) or True)
+    monkeypatch.setattr(pullback, "_make_private", lambda vid: made.append(vid) or True)
     _posted("leak", "full", "zoom:p1", at(19, 12), title="Coach mode: stopwatch and attendance",
             meeting="Flo Labs's Zoom Meeting")
     _posted("ok", "full", "zoom:m1", at(19, 15))
-    result = repack.pull_forward(NOW)
-    assert made == ["vid-leak"] and result["pulled_back"] == 1
-    assert "leak" not in _times()
-    assert repack.pull_forward(NOW).get("pulled_back") is None  # done once, not every round
+    assert pullback.run(NOW) == {"made_private": 1, "open": 0}
+    assert made == ["vid-leak"] and "leak" not in _times()
+    assert pullback.run(NOW)["made_private"] == 0 and made == ["vid-leak"]  # done once, not every pass
 
 
 def test_a_saved_five_hashtags_gives_way_to_ten_but_a_newer_save_stays():

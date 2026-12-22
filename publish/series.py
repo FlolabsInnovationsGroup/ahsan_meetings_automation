@@ -413,10 +413,13 @@ def merge(alias_key: str, into_key: str) -> Row:
 
 
 def seed_once() -> None:
-    """On first use: every team already seen or posted becomes public, and one
-    the never-post list catches becomes never. Runs once (flag seeded_v1); a
-    team the owner deletes is not added back. Only reads its sources; one that
-    can't be read is skipped and logged."""
+    """On first use, or when the file is lost: a team is what its videos on the
+    channel say it is. A team with public ones is public, one whose newest is
+    unlisted is an archive team, and every other team that was seen is listed as
+    not decided yet, so a person decides before anything of it goes up. One the
+    never-post list catches is never. Runs once (flag seeded_v1); a team the
+    owner deletes is not added back. Only reads its sources; one that can't be
+    read is skipped and logged."""
     loaded = _load()  # a cheap look without the lock; the sources are read lock-free
     if loaded is _DAMAGED or loaded[0]:
         return
@@ -431,24 +434,25 @@ def seed_once() -> None:
         for key, item in found.items():
             if _find(rows, key) is not None:
                 continue
-            rows[key] = Row(key=key, label=item["label"], tier="never" if item["never"] and not item["miss"] else "public",
+            rows[key] = Row(key=key, label=item["label"],
+                            tier="never" if item["never"] and not item["miss"] else item["posted"],
                             seen=item["seen"], last_seen=item["last"],
                             examples=item["examples"][-MAX_EXAMPLES:])
         _save(True, rows)
-        logger.info("series seeded: %s", ", ".join(f"{r.key} ({r.tier})" for r in rows.values()) or "none")
+        logger.info("series seeded: %s", ", ".join(f"{r.key} ({r.tier or 'not decided'})" for r in rows.values()) or "none")
 
 
 def _gather_sources() -> dict[str, dict]:
-    """Read the autopilot list, the uploads and the jobs. Never called with
+    """Read the uploads, the autopilot list and the jobs. Never called with
     _lock held: those stores have their own locks."""
     found: dict[str, dict] = {}
 
-    def note(topic, meeting_id=None, *, counted=False, when=""):
+    def note(topic, *, counted=False, when="") -> dict | None:
         key = series_key(topic)
         if not key:
-            return
+            return None
         item = found.setdefault(key, {"label": _label_of(topic) or key, "never": False, "seen": 0,
-                                      "last": "", "examples": [], "miss": False})
+                                      "last": "", "examples": [], "miss": False, "posted": None})
         # display only (never_post stays the real guard): a team is "never" only when every
         # title seen for it is caught by the list's words. A match by Zoom ID, or by words
         # the team key does not keep, is for those meetings alone: the rest keep posting.
@@ -462,20 +466,33 @@ def _gather_sources() -> dict[str, dict]:
         text = " ".join((topic or "").split())[:200]
         if text and text not in item["examples"]:
             item["examples"].append(text)
+        return item
 
+    try:
+        from ledger.uploads import get_ledger
+        from publish import pullback
+
+        taken_back = pullback.taken_back()
+        undecided = set()
+        for upload in get_ledger().posted():  # newest first: the newest says what the team is now
+            item = note(upload.topic or upload.meeting)
+            if item is None:
+                continue
+            key = series_key(upload.topic or upload.meeting)
+            if upload.video_id in taken_back:
+                undecided.add(key)  # the team may have been set to never: a person says
+            if item["posted"] is None:
+                item["posted"] = {"public": "public", "unlisted": "archive"}.get(upload.privacy)
+        for key in undecided:
+            found[key]["posted"] = None
+    except Exception as exc:  # noqa: BLE001 - what can't be read decides nothing
+        logger.warning("series seeding: the uploads list can't be read: %s", exc)
     try:
         from autopilot.store import store
         for meeting in store.read().meetings.values():
-            note(meeting.topic, meeting.meeting_id, counted=True, when=meeting.start_time or "")
+            note(meeting.topic, counted=True, when=meeting.start_time or "")
     except Exception as exc:  # noqa: BLE001 - seed what can be read
         logger.warning("series seeding: the autopilot list can't be read: %s", exc)
-    try:
-        from ledger.uploads import get_ledger
-        for upload in get_ledger().posted():
-            if upload.kind == "full":
-                note(upload.meeting)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("series seeding: the uploads list can't be read: %s", exc)
     try:
         from api.jobs import job_store
         for job_id in job_store.list_ids():
@@ -487,9 +504,8 @@ def _gather_sources() -> dict[str, dict]:
             if job is None:
                 continue
             info = job.zoom_meeting if isinstance(job.zoom_meeting, dict) else {}
-            zoom_id = info.get("meeting_id") or info.get("id")
             for topic in (info.get("topic"), job.title):
-                note(topic, zoom_id)
+                note(topic)
     except Exception as exc:  # noqa: BLE001
         logger.warning("series seeding: the job list can't be read: %s", exc)
     return found

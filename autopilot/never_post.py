@@ -6,7 +6,8 @@ can't tell them apart. A meeting is recognised by its title (whole words,
 capitals and punctuation don't matter) or by its Zoom meeting ID, which stays
 the same when a repeating meeting is renamed. The list is built in, so it
 works from the moment it is deployed, and the side panel can change it (saved
-in storage_dir/state/prefs.json).
+in storage_dir/state/prefs.json), except for the groups the owner named: those
+stay on it (CORE_GROUPS).
 """
 
 from __future__ import annotations
@@ -14,33 +15,53 @@ from __future__ import annotations
 import re
 import threading
 import unicodedata
+from collections.abc import Iterable
 from functools import lru_cache
 
 from ledger import files, prefs
 
+# The owner's standing rule: these groups are never posted. Their entries are
+# always in force. Only a person on the page can take one off, by typing it out
+# (set_entries); no program, chatbot or damaged file can.
+CORE_GROUPS: dict[str, tuple[str, ...]] = {
+    "Operations": (
+        "operation",
+        "operations",
+        "ops",
+    ),
+    "Project Management": (
+        "project management",
+        "project manager",
+        "project managers",
+        "pm",  # also catches "Demo at 5 PM": it says why, and a private meeting posted can't be taken back
+        "pmo",
+    ),
+    "Legal": (
+        "legal",
+    ),
+    "HR": (
+        "hr",
+        "h r",
+        "human resources",
+    ),
+    "1-to-1": (
+        "1 to 1",
+        "1 on 1",
+        "1:1",
+        "1to1",
+        "1on1",
+        "one to one",
+        "one on one",
+    ),
+    "Their Zoom meetings": (
+        "84116996599",  # Operations team meeting
+        "85138528372",  # Project Management Team meeting
+        "89716953476",  # Ethics & Legal Team meeting
+    ),
+}
+CORE_ENTRIES = tuple(entry for group in CORE_GROUPS.values() for entry in group)
 DEFAULT_ENTRIES = (
-    "operation",
-    "operations",
-    "ops",
-    "project management",
-    "project manager",
-    "project managers",
-    "pm",  # also catches "Demo at 5 PM": it says why, and a private meeting posted can't be taken back
-    "pmo",
-    "legal",
-    "hr",
-    "h r",
-    "human resources",
-    "1 to 1",
-    "1 on 1",
-    "1:1",
-    "1to1",
-    "1on1",
-    "one to one",
-    "one on one",
-    "84116996599",  # Operations team meeting
-    "85138528372",  # Project Management Team meeting
-    "89716953476",  # Ethics & Legal Team meeting
+    *CORE_ENTRIES,
     # Added 2026-11-14 (YouTube growth research): meetings that are about other
     # people's business or say so in the title. A title that says it is
     # internal or confidential must never reach the channel.
@@ -81,11 +102,36 @@ def _as_zoom_id(entry: str) -> str | None:
     return digits if _ZOOM_ID.fullmatch(digits) else None
 
 
+class CoreEntry(ValueError):
+    """The list leaves out entries of the owner's groups; `entries` are those."""
+
+    def __init__(self, missing: list[str]) -> None:
+        names = ", ".join(f'"{entry}"' for entry in missing)
+        super().__init__(f"{names}: the owner's rule is that Operations, Project Management, Legal, HR and 1-to-1 "
+                         "meetings are never posted. Only a person on the page can take these off, by typing each one.")
+        self.entries = missing
+
+
+def _key(entry: str) -> str:
+    """What makes two entries the same one."""
+    return _as_zoom_id(entry) or _words(entry)
+
+
+def _core_missing(saved: list[str], taken_off: list[str]) -> list[str]:
+    """The owner's entries that `saved` lacks and nobody took off."""
+    have = {_key(entry) for entry in (*saved, *taken_off)}
+    return [entry for entry in CORE_ENTRIES if _key(entry) not in have]
+
+
 def entries() -> list[str]:
-    """The list in force: the side panel's, else the built-in one."""
+    """The list in force: the side panel's, else the built-in one. The owner's
+    groups are always part of it, whatever was saved, except what a person took
+    off by typing it out."""
     _add_new_defaults_once()
-    saved = prefs.never_post()
-    return list(DEFAULT_ENTRIES) if saved is None else saved
+    saved, taken_off = prefs.never_post(), prefs.never_post_taken_off()
+    if saved is None:
+        return list(DEFAULT_ENTRIES)
+    return saved + _core_missing(saved, taken_off)
 
 
 # prefs files already looked at by this process (their folder), so the check
@@ -120,9 +166,11 @@ def _add_new_defaults_once() -> None:
         _defaults_checked.add(path)
 
 
-def set_entries(raw: list[str]) -> list[str]:
+def set_entries(raw: list[str], typed: Iterable[str] = ()) -> list[str]:
     """Save the side panel's list. Raises ValueError for an entry that could
-    never match, rather than leave someone thinking it protects a meeting."""
+    never match, rather than leave someone thinking it protects a meeting, and
+    CoreEntry when it leaves out an entry of the owner's groups that is in force
+    now and that a person did not type out (`typed`). Then nothing is saved."""
     cleaned: list[str] = []
     seen: set[str] = set()
     for item in raw:
@@ -142,7 +190,17 @@ def set_entries(raw: list[str]) -> list[str]:
     # a list the owner saves is theirs as it stands: the 2026-11-14 words must
     # not be added to it later, over a word they chose to take out
     _add_new_defaults_once()
-    prefs.set_never_post(cleaned)
+    said = {_key(entry) for entry in typed}
+
+    def taken_off(already: list[str]) -> list[str]:
+        off = {_key(entry) for entry in already}
+        missing = _core_missing(cleaned, already)
+        refused = [entry for entry in missing if _key(entry) not in said]
+        if refused:
+            raise CoreEntry(refused)
+        return [entry for entry in CORE_ENTRIES if _key(entry) not in seen and _key(entry) in off | said]
+
+    prefs.set_never_post(cleaned, taken_off)
     return cleaned
 
 

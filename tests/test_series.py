@@ -5,17 +5,17 @@ import threading
 import pytest
 
 from api.jobs import job_store
-from autopilot import never_post
 from autopilot.store import Meeting, store
 from core.models import JobRecord
-from ledger import files
+from ledger import files, uploads
 from publish import series
+from tests.never_post_list import list_only
 
 PL = "PLabcdefghij12345"
 
 
 def _plant_never(*words):
-    never_post.set_entries(list(words))
+    list_only(list(words))
 
 
 def _seed_empty():
@@ -33,6 +33,13 @@ def _add_meeting(uuid, topic, meeting_id=None):
     with store.editing() as state:
         state.meetings[uuid] = Meeting(uuid=uuid, topic=topic, meeting_id=meeting_id,
                                        start_time="2026-01-05T10:00:00Z")
+
+
+def _add_posted(uuid, topic, privacy="public", video_id=None):
+    item = uploads.Item(f"zoom:{uuid}|full", f"zoom:{uuid}", "full", f"job-{uuid}", topic, topic=topic)
+    uploads.get_ledger().begin(item, title=topic, privacy=privacy, by="autopilot")
+    uploads.get_ledger().published(item.key, video_id or f"vid-{uuid}")
+    uploads.get_ledger().end(item.key)
 
 
 def test_series_key():
@@ -118,6 +125,7 @@ def test_note_seen_never_creates_a_tier_and_keeps_three_examples():
 
 
 def test_seed_once():
+    _add_posted("u0", "Gadget Lab Meeting")
     _add_meeting("u1", "Gadget Lab Meeting (2026-01-05)")
     _add_meeting("u2", "Gadget Lab Meeting (2026-01-12)")
     _add_meeting("u3", "Zorblat Meeting")
@@ -129,7 +137,7 @@ def test_seed_once():
     assert set(by_key) == {"gadget lab", "zorblat", "widget crew"}
     assert by_key["gadget lab"].tier == "public" and by_key["gadget lab"].seen == 2
     assert by_key["zorblat"].tier == "never"
-    assert by_key["widget crew"].tier == "public"
+    assert by_key["widget crew"].tier is None  # seen, but nothing of it was ever posted
     # runs once: a deleted row is not added back, a new meeting is not seeded
     assert series.delete_row("widget crew")
     _add_meeting("u4", "Late Group")
@@ -144,6 +152,7 @@ def test_seed_keeps_a_team_public_when_only_one_meeting_is_listed_by_zoom_id():
     _plant_never("111 2223 3344")
     _add_meeting("u1", "Gadget Review", meeting_id="11122233344")
     _add_meeting("u2", "Gadget Review", meeting_id="99988877766")
+    _add_posted("u2", "Gadget Review")
     series.seed_once()
     assert series.lookup("Gadget Review").tier == "public"
     assert series.tier_of("Gadget Review", "99988877766") == "public"
@@ -156,6 +165,33 @@ def test_seed_marks_never_when_every_title_is_caught_by_words():
     _add_meeting("u2", "Zorblat Meeting (2026-01-12)")
     series.seed_once()
     assert series.lookup("Zorblat Meeting").tier == "never"
+
+
+def test_a_lost_team_list_is_rebuilt_from_posted_videos_only():
+    """Teams that were held, archived or never must not start posting publicly."""
+    _add_posted("u1", "Gadget Lab Meeting")
+    _add_posted("u2", "Quiet Archive", privacy="unlisted")
+    _add_posted("u3", "Drafts Group", privacy="private")
+    for uuid, topic in (("u4", "New Team"), ("u5", "Board Friends"), ("u6", "Quiet Archive")):
+        _add_meeting(uuid, topic)
+    job_store.create(JobRecord(job_id="jobthree", title="Never Team"))
+    series.seed_once()
+    series.set_row("never team", tier="never")
+    series.set_row("board friends", tier="never")
+    for folder in (files.state_dir(), files.backup_dir()):
+        (folder / series.FILE).unlink()
+    assert series.tier_of("Gadget Lab Meeting") == "public"
+    assert series.tier_of("Quiet Archive") == "archive"
+    for topic in ("New Team", "Board Friends", "Never Team", "Drafts Group"):
+        assert series.tier_of(topic) == "unknown", topic
+        assert series.lookup(topic) is not None, topic  # on the page, waiting for a decision
+
+
+def test_a_team_whose_videos_were_taken_back_is_not_public_again_after_a_loss():
+    _add_posted("u1", "Gadget Lab Meeting", video_id="taken")
+    files.write_json(files.state_dir() / "pull_back.json", {"open": {}, "done": {"taken": files.now_iso()}})
+    series.seed_once()
+    assert series.tier_of("Gadget Lab Meeting") == "unknown"
 
 
 def test_flolabs_prefix_stripped_from_label():

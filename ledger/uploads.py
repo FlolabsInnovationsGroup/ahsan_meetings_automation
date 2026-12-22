@@ -5,7 +5,8 @@ crash or a restart, whichever job the cut came from.
 
 Two files in storage_dir/state (see ledger/files.py):
 - posted.jsonl is the list people read: one line per video on the channel,
-  with the meeting, the full video or short, its title, link, when and by whom.
+  with the meeting (also what Zoom called it and its ID), the full video or
+  short, its title, link, when and by whom.
 - uploads.jsonl is the journal. A line before anything is sent ("claim"),
   one with YouTube's upload link before the first byte ("session"), and how
   the upload ended ("published", "stopped", "unsure", "resolved").
@@ -126,6 +127,10 @@ class Upload:
     style: str | None = None
     layout: str | None = None
     length_type: str | None = None
+    # what Zoom called the meeting and its ID: the never-post check of a video
+    # already on the channel needs them after the job is gone (publish/repack.py)
+    topic: str | None = None
+    meeting_id: str | None = None
     # Not saved: set on the record upload_once returns when YouTube's answer
     # about a new upload differs from what was asked (publish/once.py).
     warning: str | None = None
@@ -258,6 +263,7 @@ class Ledger:
                 publish_at=event.get("publish_at"), notify=event.get("notify"),
                 style=event.get("style"), layout=event.get("layout"),
                 length_type=event.get("length_type"),
+                topic=event.get("topic"), meeting_id=event.get("meeting_id"),
             )
             return
         upload = self._uploads.get(key)
@@ -404,6 +410,8 @@ class Ledger:
             **({"style": item.style} if item.style else {}),
             **({"layout": item.layout} if item.layout else {}),
             **({"length_type": item.length_type} if item.length_type else {}),
+            **({"topic": item.topic} if item.topic else {}),
+            **({"meeting_id": item.meeting_id} if item.meeting_id else {}),
         })
         self._apply(record)
 
@@ -447,6 +455,7 @@ class Ledger:
                 meeting_date=item.meeting_date, index=item.index, clip=item.clip, state="published",
                 title=title, privacy=privacy, by="person", video_id=video_id,
                 url=video_url(item.kind, video_id) if video_id else url, posted_at=files.now_iso(),
+                topic=item.topic, meeting_id=item.meeting_id,
             )
             files.append_jsonl(self.posted_path, _posted_line(upload))
             self._uploads[item.key] = upload
@@ -531,6 +540,8 @@ def _posted_line(upload: Upload) -> dict:
         **({"style": upload.style} if upload.style else {}),
         **({"layout": upload.layout} if upload.layout else {}),
         **({"length_type": upload.length_type} if upload.length_type else {}),
+        **({"topic": upload.topic} if upload.topic else {}),
+        **({"meeting_id": upload.meeting_id} if upload.meeting_id else {}),
     }
 
 
@@ -546,6 +557,7 @@ def _from_posted(line: dict) -> Upload:
         publish_at=line.get("publish_at"), notify=line.get("notify"),
         style=line.get("style"), layout=line.get("layout"),
         length_type=line.get("length_type"),
+        topic=line.get("topic"), meeting_id=line.get("meeting_id"),
     )
 
 

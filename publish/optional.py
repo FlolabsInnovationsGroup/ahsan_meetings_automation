@@ -33,6 +33,9 @@ SKIPPED = "skipped"
 NEEDS_RECONNECT = "needs_reconnect"
 STOP_ALL = "stop_all"
 
+# the reason of a SKIPPED outcome when the video (or playlist) no longer exists
+GONE = "The video or playlist is gone"
+
 # Back-off by attempt (0 = the first failure): 1 hour, 6 hours, then a day.
 BACKOFF_HOURS = (1, 6, 24)
 
@@ -134,7 +137,7 @@ def _map_error(exc: BaseException, attempt: int, forbidden_reason: str, retry_un
         if early:  # a video can be unknown to the API for a moment after its upload
             return Outcome(RETRY, reason="The video is not visible yet; trying again later",
                            retry_at=_backoff(attempt))
-        return Outcome(SKIPPED, reason="The video or playlist is gone")
+        return Outcome(SKIPPED, reason=GONE)
     if status == 400:
         text400 = (message or reason or "YouTube refused the request")[:200]
         if early:
@@ -147,30 +150,31 @@ def _map_error(exc: BaseException, attempt: int, forbidden_reason: str, retry_un
 
 
 def call(feature: str, units: int, fn, *, attempt: int = 0, forbidden_reason: str = "",
-         retry_unknown: bool = False) -> Outcome:
+         retry_unknown: bool = False, essential: bool = False) -> Outcome:
     """Run `fn()` as an optional call of `feature` costing `units` quota.
     `attempt` is how many times it has failed before (picks the back-off);
     `forbidden_reason` is what a plain 403 means for this feature. Never
     raises, except KeyboardInterrupt and SystemExit. `retry_unknown` turns a
     refusal (403), a 404, a 400 and other unexpected answers into RETRY (with
     back-off) instead of SKIPPED, for calls made while a video may still be
-    processing."""
+    processing. `essential` may use the quota kept in reserve (taking a video
+    back that must not be public)."""
     try:
         scope = youtube.FEATURE_SCOPES.get(feature)
         if scope is not None and not youtube.has_scope(scope):
             return Outcome(NEEDS_RECONNECT, reason=f"Reconnect to turn on {reconnect_words(feature)}")
-        if not quota.may_spend(units):
+        if not quota.may_spend(units, essential=essential):
             return Outcome(RETRY, reason="daily quota reserve reached", retry_at=quota.next_reset())
         try:
             value = fn()
         except (KeyboardInterrupt, SystemExit):
             raise
         except BaseException as exc:  # noqa: BLE001 - mapped below; nothing escapes
-            quota.spend(units, feature)
+            quota.spend(units, feature, essential=essential)
             outcome = _map_error(exc, attempt, forbidden_reason, retry_unknown)
             logger.warning("optional %s call: %s (%s)", feature, outcome.status, outcome.reason)
             return outcome
-        quota.spend(units, feature)
+        quota.spend(units, feature, essential=essential)
         return Outcome(DONE, value=value)
     except (KeyboardInterrupt, SystemExit):
         raise
