@@ -213,7 +213,7 @@ One zip per meeting (`GET /jobs/{id}/bundle`, resumable; it downloads as
 |---|---|
 | `Final_<Meeting>_<YYYY-MM-DD>_Youtube.mp4` | the final video: your intro clip, the highlights reel (mostly things worth learning — at most a third funny), a 2 s "topic / Full meeting" card, the cleaned meeting, then your outro clip |
 | `highlights.mp4` | the reel on its own (only when the meeting has ≥ 60 s of highlight material) |
-| `shorts/short_NN.mp4` + `.srt`, `shorts/shorts.json` | 1080×1920 shorts with burned-in captions and the moment's title — self-contained moments people can learn from first (concepts, how things work, new architectures/features, insights), a genuinely funny one only to fill a slot |
+| `shorts/short_NN.mp4` + `.srt`, `shorts/shorts.json` | 1080×1920 shorts with burned-in captions and the moment's title — self-contained moments people can learn from first (concepts, how things work, new architectures/features, insights), a genuinely funny one now and then. Only moments the AI itself scored high enough (`shorts_min_own_score`, 7 of 10); a meeting without one gets none, with the reason in `no_short_reason` (see DEPLOY.md) |
 | `removed.mp4` | every cut of 1 s or more (except pure silences), each labelled "Removed 01:10–02:30 · reason" (original-recording time) |
 | `report.pdf` | what was removed, when and why (minutes by reason, every cut with its text), highlights, shorts, chapters |
 | `transcript_removed.txt/.json` | the removed text with original-recording timestamps and reasons |

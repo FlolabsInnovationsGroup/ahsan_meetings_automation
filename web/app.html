@@ -821,13 +821,19 @@
         <summary class="side-sub">Names and terms <span class="side-count" id="glossaryCount"></span></summary>
         <div class="retention pub-set glossary">
           <p class="side-empty">How a name is heard, and how it is written. Used on every transcript before anything is made from it, so captions, titles, drawings and descriptions agree. Counts from the next meeting on.</p>
-          <label for="glossaryHeard">Heard as</label>
-          <input type="text" id="glossaryHeard" maxlength="200" spellcheck="false" aria-describedby="glossaryHeardHelp" />
-          <p class="pub-help" id="glossaryHeardHelp">Whole words; capitals don't matter. Several ways are separated by commas.</p>
-          <label for="glossaryWrite">Write as</label>
-          <input type="text" id="glossaryWrite" maxlength="60" spellcheck="false" />
-          <label for="glossaryTeam">For</label>
-          <select id="glossaryTeam"></select>
+          <div class="pub-field">
+            <label for="glossaryHeard">Heard as</label>
+            <input type="text" id="glossaryHeard" maxlength="200" spellcheck="false" aria-describedby="glossaryHeardHelp" />
+            <p class="pub-help" id="glossaryHeardHelp">Whole words; capitals don't matter. Several ways are separated by commas.</p>
+          </div>
+          <div class="pub-field">
+            <label for="glossaryWrite">Write as</label>
+            <input type="text" id="glossaryWrite" maxlength="60" spellcheck="false" />
+          </div>
+          <div class="pub-field">
+            <label for="glossaryTeam">For</label>
+            <select id="glossaryTeam"></select>
+          </div>
           <div class="pub-actions">
             <button type="button" class="small-btn" id="glossarySave">Add</button>
             <button type="button" class="small-btn" id="glossaryCancel" hidden>Cancel</button>

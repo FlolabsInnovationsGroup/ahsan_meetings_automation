@@ -298,6 +298,36 @@ is filled from the jobs that are still there, the upload list and the views
 database. "All meetings so far" in the side panel searches every meeting that was
 posted or skipped, with the reason.
 
+**When a meeting gets a reel, and when it does not.** A moment becomes a Short only
+when the AI itself scored it high enough; its rank among the meeting's other
+moments only decides the order. The AI that plans the reel may still turn it down
+(a stranger could not follow it, or it is only news about who did what): then the
+next best moment is tried. "No reel this time" is a normal result. The reason is
+shown in the job, in the autopilot's list, in "All meetings so far" and in the
+report. A reel opens on words that stand on their own and ends on a full sentence,
+and a number or a name that nobody said never gets onto the picture or into a
+title. Publishing panel, "What is posted":
+
+| Setting | Default | What it does |
+|---|---|---|
+| How strict the bar for a Short is (`shorts_min_own_score`) | 7 (0-10) | The score a moment needs. Lower = more Shorts, higher = fewer and better |
+| Score a second reel needs (`second_reel_min_own_score`) | 8 (0-10) | A second reel is only made of a moment this good... |
+| How far the second reel may be behind the first (`second_reel_max_gap`) | 1 point (0-10) | ...and about as good as the first |
+| When the AI says a meeting has no reel in it (`reel_no_plan`) | `skip` | `skip`: no reel, and the reason. `plain`: a reel of the best moment without drawings |
+| Moments tried for one reel (`reel_max_tries`) | 3 (1-6) | One short AI call each |
+| When a reel hardly shows its speaker (`reel_low_camera`) | `warn` | `warn`: posted, with a note. `hold`: it waits for a person, and other apps do not get it until it is on YouTube |
+| Hardly shows its speaker means less than (`reel_min_on_camera_pct`) | 30 % (0-100) | The share of the reel in which the speaker can be seen; reels that show the shared screen don't count; 0 = never |
+| Smallest camera box to show in a reel (`reel_min_face_px`) | 180 pixels (60-640) | A smaller one is not enlarged: the voice is drawn instead |
+| Hold when the AI kept nothing (`hold_nothing_kept`) | on | The video is then the whole uncut recording, so a person looks first |
+| Hold when more than this was cut out (`hold_over_removed_pct`) | 85 % (0-100) | The share of what was said; pauses don't count; 0 = never hold |
+
+**Names and terms.** "Names and terms" in the side panel is a list of how a name is
+heard and how it is written, for every team or for one. It is used on each new
+transcript before anything is made from it. Words in published titles and Shorts
+that look like names and that nobody has settled are listed there: press "Yes, it's
+right" or correct them. The list is in `data/state/glossary.json`, never in git; a
+meeting that was already edited keeps its words.
+
 What other apps in the buddy hub get (Publishing panel, "Buddy hub"):
 
 | Setting | Default | What it does |

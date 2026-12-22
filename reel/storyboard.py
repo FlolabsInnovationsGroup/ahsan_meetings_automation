@@ -61,7 +61,8 @@ _SIDES = ("center", "left", "right")
 _SENTENCE_END = re.compile(r"[.!?…][\"'’”)\]]*$")
 # A reel must not open on a word that points at something said before it. Words
 # that only join two sentences are simply cut off the front...
-_JOINING = {"so", "and", "but", "then", "because", "or"}
+_JOINING = {"so", "and", "but", "then", "or"}
+_NOT_A_JOINT = re.compile(r"so (?:far|much|many|long|that|called)\b|then again\b")  # "So far we have..."
 _POINTING = {"this", "that", "it", "which", "these", "those", "they"}
 # ...and these openings point forward, or at the calendar: they stand on their own
 _FORWARD = re.compile(
@@ -259,14 +260,19 @@ class _Sentences:
         """Where a reel may open when it is to start at word i: there, or after
         the joining words ("So the cache..." -> "the cache..."). None when the
         words lean on something said before them."""
-        while re.sub(r"\W", "", self.toks[i].text.lower()) in _JOINING:
+        words = self._phrase(i)
+        while words[0] in _JOINING and _NOT_A_JOINT.match(" ".join(words)) is None:
             if i + 1 == len(self.toks) or self.number[i + 1] != self.number[i]:
                 return None
             i += 1
-        words = [re.sub(r"[^\w']", "", t.text.lower().replace("’", "'")) for t in self.toks[i: i + 3]]
+            words = self._phrase(i)
         if words[0].split("'")[0] in _POINTING and _FORWARD.match(" ".join(words)) is None:
             return None
         return i
+
+    def _phrase(self, i: int) -> list[str]:
+        """Three words from i on, in small letters and without punctuation."""
+        return [re.sub(r"[^\w']", "", t.text.lower().replace("’", "'")) for t in self.toks[i: i + 3]]
 
 
 def _whole_sentences(pairs: list[tuple[int, int]], toks: list[_Tok], lo: float, hi: float, min_s: float,

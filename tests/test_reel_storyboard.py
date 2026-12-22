@@ -439,8 +439,9 @@ def test_a_clip_without_a_whole_sentence_is_no_reel(text):
         plan(answer(keep=[[1, 10]], boards=[]), text=text, min_s=4.0)
 
 
-def test_this_week_and_this_is_how_stand_on_their_own():
-    for first in ("This is how a thermostat does its work.", "This week the cache went live for everyone."):
+def test_this_week_this_is_how_and_so_far_stand_on_their_own():
+    for first in ("This is how a thermostat does its work.", "This week the cache went live for everyone.",
+                  "So far the cache has never failed anyone.", "Because of the cache nobody waits any more."):
         text = [SPOKEN[0], first]
         sb, *_ = plan(answer(keep=[[7, 14]], boards=[]), text=text)
         assert kept_words(sb, text) == first
