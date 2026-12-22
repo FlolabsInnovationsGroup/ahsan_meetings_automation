@@ -544,6 +544,17 @@ class ShortResult:
     look: dict = field(default_factory=dict)
     analysis_s: float = 0.0  # time spent on the layout analysis and the loudness measurement
     trimmed_s: float = 0.0  # pauses cut out of the Short (new style, 0 when none)
+    # where the speech ends and the closing card starts (None: there is no card)
+    speech_s: float | None = None
+    # the end line was drawn over the speech: the same Short without it, for other
+    # apps ("" in clean_problem: none was needed, or it was made)
+    clean_path: Path | None = None
+    clean_problem: str = ""
+
+
+def clean_name(short: Path) -> Path:
+    """Where a Short rendered again without its end line goes: short_01.clean.mp4."""
+    return short.with_name(f"{short.stem}.clean.mp4")
 
 
 def pick_style(setting: str, job_id: str, index: int) -> str:
@@ -995,6 +1006,24 @@ def _render_short_new(
                      card_image=card_png, card_frames=card_frames)
         frames = speech_frames + card_frames
         header = assert_frames(tmp, frames, f"short {clip.index}")
+        # other apps get this Short without our YouTube wording: a card is cut off later
+        # (reels/clean.py), but words over the speech can only be left out by a new render
+        clean_tmp: Path | None = None
+        clean_problem = ""
+        if subtitles and not card_frames and look.end_line.strip():
+            clean_tmp = work_dir / "clean.mp4"
+            try:
+                ass.write_text(ass_document_new(cues, hook=hook, title=clip.title, end_line="", duration_s=out_s,
+                                                look=look, font_family=font_family(font), width=width,
+                                                height=height), encoding="utf-8")
+                render_short(source, audio_flac, *render_arg, graph, work_dir / "clean_graph.txt", clean_tmp, fps,
+                             hd=look.hd)
+                assert_frames(clean_tmp, frames, f"short {clip.index} without the end line")
+            except Exception as exc:
+                if is_fatal(exc):
+                    raise
+                logger.warning("short %s: no version without the end line: %s", clip.index, exc)
+                clean_tmp, clean_problem = None, "the version without the end line could not be made"
         want_s = (total_samples + card_samples) / AUDIO_RATE
         if header.audio_duration is None or abs(header.audio_duration - want_s) > AAC_TOLERANCE_S:
             raise RenderAssertError(f"short {clip.index} audio is {header.audio_duration}s, expected {want_s:.3f}s")
@@ -1003,6 +1032,10 @@ def _render_short_new(
         srt_path.parent.mkdir(parents=True, exist_ok=True)
         os.replace(tmp, out_path)
         os.replace(srt_tmp, srt_path)
+        clean_path = None
+        if clean_tmp is not None:
+            clean_path = clean_name(out_path)
+            os.replace(clean_tmp, clean_path)
         if trimmed_s:
             logger.info("short %s: %d pauses shortened, %.1fs trimmed", clip.index, len(spans) - 1, trimmed_s)
         logger.info("short %s: style=new layout=%s gain_db=%s hd=%s analysis=%.1fs", clip.index, lay.kind,
@@ -1010,6 +1043,8 @@ def _render_short_new(
         return ShortResult(clip, out_path, srt_path, frames, float(Fraction(frames) / fps), len(cues), header,
                            notes, style="new", layout_kind=lay.kind, layout_metrics=dict(lay.metrics),
                            gain_db=gain_db, hook_text=hook, look=look.as_dict(), analysis_s=analysis_s,
-                           trimmed_s=round(trimmed_s, 3))
+                           trimmed_s=round(trimmed_s, 3),
+                           speech_s=float(Fraction(speech_frames) / fps) if card_frames else None,
+                           clean_path=clean_path, clean_problem=clean_problem)
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)

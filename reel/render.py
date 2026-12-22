@@ -604,7 +604,8 @@ def render_reel(
             clip, out_path, srt_path, total, float(Fraction(total) / fps), len(cues), header, [], style="reel",
             layout_kind="reel", layout_metrics={"on_camera": round(on_camera, 2), "boards": len(compose.boards)},
             gain_db=gain, hook_text=storyboard.hook, look=look.as_dict(), analysis_s=round(found, 2),
-            trimmed_s=round(max(0.0, clip.end - clip.start - tl.seconds), 3))
+            trimmed_s=round(max(0.0, clip.end - clip.start - tl.seconds), 3),
+            speech_s=tl.seconds if card_frames else None)
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 
