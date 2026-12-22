@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 from core.logging import get_logger
 
 from . import db
-from .rule import NEVER_POST, OK, TEAM_OFF, Verdict, allowed
+from .rule import NEVER_POST, OK, TEAM_OFF, UNDECIDED, Verdict, allowed
 
 logger = get_logger(__name__)
 
@@ -103,6 +103,22 @@ def seen(privacy: dict[str, str]) -> int:
     return turned
 
 
+def gone(there: set[str], since: datetime) -> int:
+    """A complete scan of the channel, started at `since`, found only the videos `there`: a public
+    one of ours that is not among them was deleted on YouTube. Returns how many. Should one be found
+    again later, seen() puts it right."""
+    lost, before, now = 0, db.stamp(since), db.now_iso()
+    with db.connect() as con:
+        for row in db.rows(con, "SELECT * FROM video WHERE public=1 AND video_id IS NOT NULL AND video_id != ''"):
+            if row["video_id"] in there or max(row["posted_at"] or "", row["updated_at"] or "") >= before:
+                continue  # it is there, or it went up (or public) while the scan ran
+            lost += 1
+            db.put(con, "video", (row["job_id"], row["kind"], row["idx"]), public=0, updated_at=now)
+            if row["kind"] == "short":
+                con.execute("UPDATE reel SET updated_at=? WHERE job_id=? AND idx=?", (now, row["job_id"], row["idx"]))
+    return lost
+
+
 # ------------------------------------------------------------------ telling the others
 
 
@@ -142,14 +158,19 @@ def check_withdrawn() -> int:
             continue
         now = db.now_iso()
         if row["withdrawn_at"] is None:
-            if verdict.reason == OK and not row["offered"]:
+            if verdict.reason == UNDECIDED and not row["undecided"]:
+                _put(row["reel_id"], undecided=1)
+            elif verdict.reason == OK and row["undecided"]:  # news for a caller that asks what changed
+                _put(row["reel_id"], undecided=0, offered=1, updated_at=now)
+            elif verdict.reason == OK and not row["offered"]:
                 usable.append(row["reel_id"])
             elif verdict.reason in (NEVER_POST, TEAM_OFF):
                 _put(row["reel_id"], withdrawn_at=now, withdrawn_reason=verdict.reason, updated_at=now, withdrawn_told=0)
                 row |= {"withdrawn_at": now, "withdrawn_reason": verdict.reason, "withdrawn_told": 0}
                 taken += 1
         elif verdict.reason == OK and row["withdrawn_reason"] != "owner":  # the owner allows it again
-            _put(row["reel_id"], withdrawn_at=None, withdrawn_reason=None, withdrawn_told=0, updated_at=now, offered=1)
+            _put(row["reel_id"], withdrawn_at=None, withdrawn_reason=None, withdrawn_told=0, undecided=0, updated_at=now,
+                 offered=1)
             continue
         if (row["withdrawn_at"] and row["offered"] and not row["withdrawn_told"]
                 and _tell(WITHDRAWN, {"reel_id": row["reel_id"], "reason_code": row["withdrawn_reason"]})):

@@ -39,8 +39,8 @@ def run() -> None:
     if not _running.acquire(blocking=False):
         return
     try:
-        for part in (keep.catch_up, keep.follow_uploads, _names, watch.check_withdrawn, shelf.fill, shelf.tidy, watch.look_on_youtube,
-                     watch.tell_published, _back_up):
+        for part in (keep.private_text, keep.catch_up, keep.follow_uploads, _names, watch.check_withdrawn, shelf.fill, shelf.tidy,
+                     watch.look_on_youtube, watch.tell_published, _back_up):
             if _stop.is_set():
                 return
             try:

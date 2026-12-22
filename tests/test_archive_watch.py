@@ -200,6 +200,44 @@ def test_a_video_made_private_again_is_not_public_any_more(rt, client, hub, chan
     assert _call(client, hub, "check_reel", {"reel_id": "pub-9:short_01"}).json()["result"]["youtube_public"] is False
 
 
+def test_a_video_deleted_on_youtube_is_not_public_any_more(rt, client, hub, channel):
+    from publish import channel_check
+    from tests.test_channel_check import FakeService, _video
+    pub_settings.save({"scheduled": False})
+    ours = _publish().youtube_shorts[1].video_id
+
+    def public():
+        return _call(client, hub, "check_reel", {"reel_id": "pub-9:short_01"}).json()["result"]["youtube_public"]
+
+    def scan(*ids):
+        channel_check.check_channel(FakeService([_video(vid, "A made up clip") for vid in ids]))
+
+    scan(ours, "x1")
+    assert public() is True
+    scan()  # an empty answer proves nothing
+    assert public() is True
+    since = max(r["updated_at"] for r in _call(client, hub, "list_reels").json()["result"]["reels"])
+    scan("x1", "x2")
+    assert public() is False
+    changed = _call(client, hub, "list_reels", {"changed_since": since}).json()["result"]["reels"]
+    assert [r["reel_id"] for r in changed] == ["pub-9:short_01"]
+    scan(ours, "x1")  # YouTube had only left it out
+    assert public() is True
+
+
+def test_a_scan_says_nothing_about_a_video_that_went_up_while_it_ran_or_past_its_end(rt, client, hub, channel, monkeypatch):
+    from publish import channel_check
+    pub_settings.save({"scheduled": False})
+    started = datetime.now(UTC)
+    ours = _publish().youtube_shorts[1].video_id
+    watch.seen({ours: "public"})
+    assert watch.gone({"x1"}, started) == 0
+    other = {"id": "x1", "title": "", "privacy": "public", "publish_at": None}
+    monkeypatch.setattr(channel_check, "_videos", lambda _s: ([other], True))
+    channel_check.check_channel(object())
+    assert _call(client, hub, "check_reel", {"reel_id": "pub-9:short_01"}).json()["result"]["youtube_public"] is True
+
+
 def test_a_time_moved_on_the_release_plan_is_followed(rt, channel):
     _publish()
     (upload,) = get_ledger().posted()

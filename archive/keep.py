@@ -17,6 +17,7 @@ from core.logging import get_logger
 from core.models import ArtifactInfo, JobRecord, JobStatus, YoutubeUpload
 
 from . import db
+from .rule import NEVER_POST, TEAM_OFF, UNDECIDED, allowed
 
 logger = get_logger(__name__)
 
@@ -140,6 +141,9 @@ def _keep(job: JobRecord, old: bool) -> None:
     words = _read_json(folder / "transcript.json") if here else None
     names = _speakers(words)
     team_key, team = _team(topic, job.title)
+    verdict = allowed(topic, meeting_id, team_key, title=job.title)
+    private = verdict.reason in (NEVER_POST, TEAM_OFF)  # nothing that was said in it is written down
+    tell = here and not private
     try:
         minutes = float(info.get("duration_min"))
     except (TypeError, ValueError):
@@ -160,7 +164,8 @@ def _keep(job: JobRecord, old: bool) -> None:
                 duration_s=round(minutes * 60, 1) if minutes > 0 else None,
                 final_s=final.duration_s if final else None,
                 no_short_reason=job.no_short_reason or None,
-                topics=_dump(_topics(job)) if here else None, chapters=_dump(_chapters(job)) if here else None,
+                topics=_dump(_topics(job)) if tell else None, chapters=_dump(_chapters(job)) if tell else None,
+                text_left_out=int(private),
                 speaker_count=len(names) or None,
                 speakers=_dump(names) if publishing.current().buddy_share_speaker_names else None,
                 files=_dump({name: {"bytes": a.bytes, "duration_s": a.duration_s, "sha256": a.sha256}
@@ -172,19 +177,46 @@ def _keep(job: JobRecord, old: bool) -> None:
             db.put(con, "meeting", (job.job_id,), replaced_at=None)
         for index in sorted(rendered):
             _keep_reel(con, job, index, shorts.get(index), rows.get(f"shorts/short_{index:02d}.mp4") or {}, words,
-                       covers.get(index), now)
+                       covers.get(index), now, private=private, undecided=verdict.reason == UNDECIDED)
         if here and isinstance(manifest, dict):  # a new edit of the same job made fewer Shorts
             for reel in db.rows(con, "SELECT * FROM reel WHERE job_id=? AND withdrawn_at IS NULL", job.job_id):
                 if reel["idx"] not in rendered:
                     db.put(con, "reel", (reel["reel_id"],), withdrawn_at=now, withdrawn_reason="owner", updated_at=now)
         _keep_videos(con, job, rendered, rows, old, now)
+        if verdict.reason == NEVER_POST:
+            _drop_text(con, job.job_id)
+
+
+def _drop_text(con, job_id: str) -> None:
+    """Take out what was said in a meeting of the never-post list."""
+    db.put(con, "meeting", (job_id,), topics=None, chapters=None, text_left_out=1)
+    con.execute("UPDATE reel SET excerpt=NULL WHERE job_id=?", (job_id,))
+    con.execute("UPDATE video SET description=NULL WHERE job_id=?", (job_id,))
+
+
+def private_text() -> None:
+    """The never-post list can change later: a meeting that is on it now loses its text, and
+    one that is private no more gets it back from its job, while that is still here."""
+    with _lock, db.connect() as con:
+        for row in db.rows(con, "SELECT *, (topics IS NOT NULL OR chapters IS NOT NULL "
+                                "OR EXISTS (SELECT 1 FROM reel WHERE reel.job_id=meeting.job_id AND excerpt IS NOT NULL) "
+                                "OR EXISTS (SELECT 1 FROM video WHERE video.job_id=meeting.job_id AND description IS NOT NULL)"
+                                ") AS has_text FROM meeting"):
+            if not row["has_text"] and not row["text_left_out"]:
+                continue
+            verdict = allowed(row["topic"], row["meeting_id"], row["team_key"], title=row["title"])
+            if verdict.reason == NEVER_POST and row["has_text"]:
+                _drop_text(con, row["job_id"])
+            elif row["text_left_out"] and verdict.certain and verdict.reason not in (NEVER_POST, TEAM_OFF):
+                db.put(con, "meeting", (row["job_id"],), text_left_out=0, seen=None)  # catch_up() writes it again
 
 
 def _dump(value) -> str | None:
     return json.dumps(value, ensure_ascii=False) if value else None
 
 
-def _keep_reel(con, job: JobRecord, index: int, info, row: dict, words, cover: float | None, now: str) -> None:
+def _keep_reel(con, job: JobRecord, index: int, info, row: dict, words, cover: float | None, now: str, *,
+               private: bool, undecided: bool) -> None:
     reel_id = reel_id_of(job.job_id, index)
     artifact = job.artifacts.get(f"shorts/short_{index:02d}.mp4")
     state = job.youtube_shorts.get(index)
@@ -196,7 +228,7 @@ def _keep_reel(con, job: JobRecord, index: int, info, row: dict, words, cover: f
     if not title and not (before or {}).get("title"):
         title = f"Clip {index}"
     text = ""
-    if info is not None:  # a reel cuts words out of its window: only the ones left in it are its words
+    if info is not None and not private:  # a reel cuts words out of its window: only the ones left in it are its words
         window = "" if info.style == "reel" and info.text else _said(words, info.source_start, info.source_end)
         text = window or info.text
     changed = db.save(
@@ -205,6 +237,7 @@ def _keep_reel(con, job: JobRecord, index: int, info, row: dict, words, cover: f
         style=(info.style if info else None) or None, duration_s=round(duration, 3) if duration else None,
         source_start=info.source_start if info else None, source_end=info.source_end if info else None,
         excerpt=" ".join(text.split())[:MAX_EXCERPT] or None, cover_at_s=cover,
+        undecided=1 if undecided and before is None else None,
         created_at=(before or {}).get("created_at") or _made_at(job, index) or now)
     if (before or {}).get("withdrawn_reason") == "owner":  # rendered again after it was gone
         db.put(con, "reel", (reel_id,), withdrawn_at=None, withdrawn_reason=None, withdrawn_told=0)
@@ -314,6 +347,8 @@ def uploaded(job: JobRecord, kind: str, index: int | None, description: str = ""
 
         keep(job)
         with db.connect() as con:
+            if (db.get(con, "meeting", job.job_id) or {}).get("text_left_out"):
+                description = ""
             _save_video(con, (job.job_id, kind, index or 0), db.now_iso(), description=description or None,
                         title_style=publishing.current().title_style)
     except Exception:
@@ -334,7 +369,7 @@ def before_delete(job: JobRecord | None) -> None:
 def withdraw(job_id: str, *, replaced: bool = False) -> None:
     """A person threw this job away: its Shorts must not be used any more, except
     those already on YouTube. `replaced`: the meeting is edited again, so this
-    edit is no meeting of its own any more. Never raises."""
+    edit is no meeting of its own any more. What was said in them goes, too. Never raises."""
     try:
         with _lock, db.connect() as con:
             now = db.now_iso()
@@ -342,7 +377,8 @@ def withdraw(job_id: str, *, replaced: bool = False) -> None:
                                      "AND video.kind='short' AND video.idx=reel.idx WHERE reel.job_id=? "
                                      "AND withdrawn_at IS NULL", job_id):
                 if replaced or not reel["url"]:
-                    db.put(con, "reel", (reel["reel_id"],), withdrawn_at=now, withdrawn_reason="owner", updated_at=now)
+                    db.put(con, "reel", (reel["reel_id"],), withdrawn_at=now, withdrawn_reason="owner", excerpt=None,
+                           updated_at=now)
             if replaced:
                 db.put(con, "meeting", (job_id,), replaced_at=now)
     except Exception:

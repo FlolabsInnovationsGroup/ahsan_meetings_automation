@@ -161,6 +161,8 @@ def detail(row: dict, variant: str = YOUTUBE) -> dict:
     file = {"duration_s": round(row["duration_s"] or 0.0, 2), "sha256": row["sha256"], "size_bytes": row["bytes"]}
     if variant == CLEAN:
         if shelf.path_of(row, CLEAN) is None:
+            if row["cut_at_s"] is not None:  # it is tried again in the next round
+                raise BuddyError("UNAVAILABLE", "The version of this reel for other apps is not ready yet. Try again in a few minutes.")
             raise BuddyError("UNSUPPORTED_OPERATION",
                              f"There is no version of this reel for other apps: {row['clean_problem'] or shelf.OLD_REEL}.")
         file = {"duration_s": round(row["clean_s"] or row["duration_s"] or 0.0, 2), "sha256": row["clean_sha256"],

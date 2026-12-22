@@ -41,6 +41,7 @@ _TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
         "created_at TEXT", "finished_at TEXT", "updated_at TEXT",
         "seen TEXT",  # the state of job.json this row was made from
         "replaced_at TEXT",  # the meeting was edited again: this edit is thrown away
+        "text_left_out INTEGER NOT NULL DEFAULT 0",  # a private meeting: nothing that was said in it is kept
     )),
     "reel": ("PRIMARY KEY (reel_id)", (
         "reel_id TEXT NOT NULL", "job_id TEXT NOT NULL", "idx INTEGER NOT NULL",
@@ -51,10 +52,12 @@ _TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
         "source_stamp TEXT",  # which rendering of the Short is on the shelf
         "file TEXT", "bytes INTEGER", "sha256 TEXT", "srt_file TEXT",
         "clean_file TEXT", "clean_bytes INTEGER", "clean_sha256 TEXT", "clean_s REAL", "clean_problem TEXT",
+        "cut_at_s REAL", "cut_tries INTEGER NOT NULL DEFAULT 0",  # where the clean version is still to be cut
         "shelved_at TEXT", "taken_at TEXT",  # taken: another program downloaded it
         "off_shelf_at TEXT",  # its time was up, or the shelf was full
         # may it be used
         "offered INTEGER NOT NULL DEFAULT 0",  # it was allowed at some time, so others may know it
+        "undecided INTEGER NOT NULL DEFAULT 0",  # its team was not decided when it was last looked at
         "withdrawn_at TEXT", "withdrawn_reason TEXT",
         "withdrawn_told INTEGER NOT NULL DEFAULT 0", "published_told INTEGER NOT NULL DEFAULT 0",
     )),

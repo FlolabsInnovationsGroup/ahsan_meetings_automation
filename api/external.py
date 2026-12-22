@@ -434,7 +434,7 @@ def _index_of(name: str) -> int | None:
 
 
 def _from_the_archive(job: JobRecord, detail: dict) -> dict:
-    """meeting_detail() of a job whose folder is gone: the words its videos went up with and the
+    """meeting_detail() of a job whose files are gone: the words its videos went up with and the
     clips' hooks and times are read from the archive instead of its files."""
     kept = _safe(archive_keep.known, job.job_id)
     if kept is None:
@@ -483,7 +483,7 @@ def meeting_detail(job: JobRecord) -> dict:
                            "youtube_url": (yt_topic.get(i) or {}).get("url")})
     shorts.sort(key=lambda s: s["index"] or 0)
     topics.sort(key=lambda s: s["index"] or 0)
-    here = d.is_dir()
+    here = d.is_dir() and not job.files_deleted  # else only its record is left
     detail = {
         **meeting_summary(job),
         "youtube_title": _safe(describe.full_title, job),

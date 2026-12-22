@@ -288,7 +288,7 @@ What is kept on the server, and how long (side panel):
 | Keep the videos of a meeting that waits for you (`held_keep_days`) | 14 days | Meetings that need attention and Shorts kept back for a person stay this long. Only a full disk removes them sooner, after everything else |
 | Days a finished meeting stays on the autopilot's list (`autopilot_history_days`) | 60 days | Then it moves to `data/state/autopilot.history.jsonl` |
 | Keep every Short for other apps (`reel_keep_days`) | 30 days (1-120) | Each Short, its captions and its version without the YouTube card stay in `data/reels/` this long after the edit, also when the job's own files are deleted |
-| Most space for kept Shorts (`reel_shelf_gb`) | 8 GB (1-40) | Above it the oldest ones another app already fetched go first. An almost full disk takes Shorts off, too |
+| Most space for kept Shorts (`reel_shelf_gb`) | 8 GB (1-40) | Above it the oldest ones another app already fetched go first. An almost full disk takes Shorts off, too, before it touches a meeting that waits for you |
 | Join the hub again every (`buddy_rejoin_minutes`) | 60 minutes | In case the hub lost its list |
 
 **What is remembered for good.** Every finished meeting, its Shorts and its videos
@@ -296,7 +296,9 @@ with their links are written to `data/state/archive.sqlite`, which no clean-up
 touches (a copy is made every day in `data/state-backup/`). At the first start it
 is filled from the jobs that are still there, the upload list and the views
 database. "All meetings so far" in the side panel searches every meeting that was
-posted or skipped, with the reason.
+posted or skipped, with the reason. Of a meeting on the never-post list only the names,
+dates and links are written down: no spoken words, topics, chapters or descriptions,
+and what was kept before it came on the list is taken out.
 
 **When a meeting gets a reel, and when it does not.** A moment becomes a Short only
 when the AI itself scored it high enough; its rank among the meeting's other

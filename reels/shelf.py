@@ -23,6 +23,7 @@ from typing import BinaryIO
 from archive import allowed, db
 from archive.rule import NEVER_POST, TEAM_OFF
 from core.config import get_settings
+from core.errors import RenderAssertError
 from core.logging import get_logger
 from core.models import JobRecord
 from publish import media
@@ -33,6 +34,8 @@ CHUNK = 1 << 20
 KINDS = {"mp4": "file", "srt": "srt_file", "clean": "clean_file"}  # what a link names -> its column
 OLD_REEL = "this Short was made before other apps got their own version"
 BROKEN_CUT = "the closing card could not be cut off"
+MOST_CUTS = 10  # a cut that failed for a passing reason (a busy server) is tried this often, once a round
+NOT_CLEAN = {"clean_file": None, "clean_bytes": None, "clean_sha256": None, "clean_s": None}
 _lock = threading.RLock()
 
 
@@ -121,6 +124,7 @@ def fill() -> int:
     """Put every Short on the shelf that belongs there and is not on it yet."""
     from api.jobs import job_store
 
+    _cut_again()
     return sum(fill_from(job) for job in map(job_store.get, job_store.list_ids()) if job is not None)
 
 
@@ -170,7 +174,7 @@ def put(reel: dict, job: JobRecord) -> bool:
             if source is not None:
                 _copy(source, root() / srt)
         found = {"file": f"{name}.mp4", "bytes": size, "sha256": sha, "srt_file": srt, "source_stamp": stamp,
-                 **_measure(root() / f"{name}.mp4"), **_clean(job, index, name)}
+                 "cut_at_s": None, "cut_tries": 0, **_measure(root() / f"{name}.mp4"), **_clean(job, index, name)}
         if found["clean_file"] == found["file"]:
             found |= {"clean_bytes": size, "clean_sha256": sha, "clean_s": found.get("duration_s") or reel["duration_s"]}
         now = db.now_iso()
@@ -180,11 +184,13 @@ def put(reel: dict, job: JobRecord) -> bool:
 
 
 def _room_for(job: JobRecord, index: int) -> None:
-    settings = get_settings()
-    root().mkdir(parents=True, exist_ok=True)
     artifact = job.artifacts.get(media.short_member(index))
-    # the Short, its clean version, and what a new job needs to start
-    needed = 2 * ((artifact.bytes if artifact else None) or 0) + settings.min_free_disk_bytes
+    _room(2 * ((artifact.bytes if artifact else None) or 0))  # the Short and its clean version
+
+
+def _room(size: int) -> None:
+    root().mkdir(parents=True, exist_ok=True)
+    needed = size + get_settings().min_free_disk_bytes  # what a new job needs to start stays free
     free = shutil.disk_usage(root()).free
     if free < needed:
         raise NoRoom(f"only {free / 1024**3:.1f} GB free, {needed / 1024**3:.1f} GB needed for another Short")
@@ -208,40 +214,69 @@ def _clean(job: JobRecord, index: int, name: str) -> dict:
     """The clean version's columns: made here, or why there is none."""
     from slice.pipeline import clean_name
 
-    from . import clean
-
-    none = {"clean_file": None, "clean_bytes": None, "clean_sha256": None, "clean_s": None}
     row, look, warned = _rendered(job, index)
     dest = root() / f"{name}.clean.mp4"
     if row.get("clean_file"):  # rendered again without the end line
         with _open(job, f"shorts/{clean_name(Path(media.short_member(index))).name}") as source:
             if source is None:
-                return {**none, "clean_problem": "the version without the end line is gone"}
+                return {**NOT_CLEAN, "clean_problem": "the version without the end line is gone"}
             size, sha = _copy(source, dest)
         length = _measure(dest).get("duration_s")
         return {"clean_file": f"{name}.clean.mp4", "clean_bytes": size, "clean_sha256": sha, "clean_s": length,
                 "clean_problem": None}
     if row.get("clean_problem"):
-        return {**none, "clean_problem": row["clean_problem"]}
+        return {**NOT_CLEAN, "clean_problem": row["clean_problem"]}
     speech_s = row.get("speech_s")
     if "speech_s" not in row:  # made before the render said where the speech ends
         speech_s = _speech_before(row, look, warned, root() / f"{name}.mp4")
         if speech_s is False:
-            return {**none, "clean_problem": OLD_REEL}
+            return {**NOT_CLEAN, "clean_problem": OLD_REEL}
     if speech_s is None:  # no card and no line: the Short is clean as it is
         dest.unlink(missing_ok=True)
-        return {**none, "clean_file": f"{name}.mp4", "clean_problem": None}
-    tmp = dest.with_name(f"short_{index:02d}.cut.mp4")
+        return {**NOT_CLEAN, "clean_file": f"{name}.mp4", "clean_problem": None}
+    return _cut(name, speech_s, 1)
+
+
+def _cut(name: str, speech_s: float, tries: int) -> dict:
+    """The clean version's columns, cut from the Short on the shelf. `cut_at_s` stays set
+    while it is worth another try: only a wrong file, or too many tries, is final."""
+    from . import clean
+
+    whole, dest = root() / f"{name}.mp4", root() / f"{name}.clean.mp4"
+    tmp = whole.with_name(f"{whole.stem}.cut.mp4")
     try:
-        length = clean.cut_card(root() / f"{name}.mp4", tmp, float(speech_s))
+        length = clean.cut_card(whole, tmp, float(speech_s))
         tmp.replace(dest)
+        return {"clean_file": f"{name}.clean.mp4", "clean_bytes": dest.stat().st_size, "clean_sha256": _hash(dest),
+                "clean_s": round(length, 3), "clean_problem": None, "cut_at_s": None, "cut_tries": tries}
     except Exception as exc:  # noqa: BLE001 - the Short itself is fine
-        logger.warning("job %s: no clean version of Short %d: %s", job.job_id, index, exc)
-        return {**none, "clean_problem": BROKEN_CUT}
+        again = not isinstance(exc, RenderAssertError) and tries < MOST_CUTS
+        logger.warning("no clean version of %s%s: %s", name, " yet" if again else "", exc)
+        return {**NOT_CLEAN, "clean_problem": BROKEN_CUT, "cut_at_s": speech_s if again else None, "cut_tries": tries}
     finally:
         tmp.unlink(missing_ok=True)
-    return {"clean_file": f"{name}.clean.mp4", "clean_bytes": dest.stat().st_size, "clean_sha256": _hash(dest),
-            "clean_s": round(length, 3), "clean_problem": None}
+
+
+def _cut_again() -> None:
+    """The clean versions that could not be made for a passing reason. The Short on the
+    shelf is all it takes, so this works after its job is gone, too."""
+    with db.connect() as con:
+        waiting = db.rows(con, "SELECT reel_id FROM reel WHERE file IS NOT NULL AND cut_at_s IS NOT NULL "
+                               "AND withdrawn_at IS NULL")
+    for reel_id in (row["reel_id"] for row in waiting):
+        with _lock:
+            with db.connect() as con:
+                reel = db.get(con, "reel", reel_id)
+            if reel is None or reel["cut_at_s"] is None or path_of(reel) is None:
+                continue
+            try:
+                _room(reel["bytes"] or 0)
+            except NoRoom as exc:
+                logger.warning("the shelf: %s", exc)
+                return
+            found = _cut(reel["file"].removesuffix(".mp4"), reel["cut_at_s"], reel["cut_tries"] + 1)
+            with db.connect() as con:
+                db.put(con, "reel", (reel_id,), **found, **({"updated_at": db.now_iso()} if found["clean_file"] else {}))
 
 
 def _rendered(job: JobRecord, index: int) -> tuple[dict, dict, bool]:
@@ -367,13 +402,11 @@ def _sweep_strays(now: datetime) -> None:
             continue
 
 
-def free(want: int, *, taken_only: bool) -> None:
-    """The disk is almost full: take Shorts off until `want` bytes are free. With
-    `taken_only`, just those another program already has or that may not be used."""
+def free(want: int) -> None:
+    """The disk is almost full: take Shorts off until `want` bytes are free, those that may
+    not be used or that another program already has first."""
     with _lock:
         for reel in _on_shelf():
-            if taken_only and reel["withdrawn_at"] is None and reel["taken_at"] is None:
-                return
             if shutil.disk_usage(get_settings().storage_dir).free >= want:
                 return
             logger.warning("low disk: %s is taken off the shelf", reel["reel_id"])

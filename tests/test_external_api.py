@@ -352,6 +352,36 @@ def test_the_youtube_links_stay_for_ever_after_the_job_is_deleted(client):
     assert ask(f"/meetings/{job.job_id}").status_code == 404 and ask("/youtube").json()["videos"] == []
 
 
+def test_the_texts_stay_the_same_when_only_the_files_are_deleted(client):
+    """After "delete files afterwards" the folder still holds job.json."""
+    from archive import keep
+    from publish import delete_job_files as delete_files_only
+    team = _team("Gadget Review")
+    job = _job("Gadget Review")
+    folder = get_settings().jobs_dir / job.job_id
+    (folder / "chapters.json").write_text(json.dumps({"entries": [
+        {"t": 0, "title": "Highlights"}, {"t": 65.0, "title": "The plan"}, {"t": 300.0, "title": "Questions"}]}))
+    row = {"index": 1, "file": "shorts/short_01.mp4", "title": "A made up short", "hook": "Why it works",
+           "screen_hook_shown": "Why it works", "source_start": 10.0, "source_end": 50.0, "text": "it works"}
+    (folder / "shorts" / "shorts.json").write_text(json.dumps([row]))
+    (folder / "manifest.json").write_text(json.dumps({"shorts": [row]}))
+    _posted(job)
+    keep.uploaded(job, "full", None, "The words it went up with.")
+    key, _, _ = _key(teams=[team])
+
+    def ask():
+        return client.get(f"/api/v1/meetings/{job.job_id}", headers=_auth(key)).json()["meeting"]
+    before = ask()
+    assert before["chapters"] and before["hooks"] == ["Why it works"]
+    delete_files_only(job)
+    job_store.update(job)
+    assert folder.is_dir()
+    after = ask()
+    assert after["youtube_title"] == "A made up full" and after["youtube_description"] == "The words it went up with."
+    assert after["chapters"] == before["chapters"] and after["hooks"] == before["hooks"]
+    assert after["shorts"][0]["clip"] == before["shorts"][0]["clip"] == {"start": 10.0, "end": 50.0}
+
+
 def test_transcript_formats(client):
     team = _team("Gadget Review")
     job = _job("Gadget Review")

@@ -18,6 +18,7 @@ connected, network, quota) are raised; the caller turns them into a message.
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime
 
 from autopilot import never_post
 from core.logging import get_logger
@@ -161,18 +162,22 @@ def _team_tier(known) -> tuple[str, str]:
         return "unknown", ""
 
 
-def _tell_archive(videos: list[dict]) -> None:
-    """The scan also says which of our videos are public. Never raises."""
+def _tell_archive(videos: list[dict], started: datetime, truncated: bool) -> None:
+    """The scan also says which of our videos are public and, when it saw the whole channel,
+    which are not there any more. Never raises."""
     try:
         from archive import watch
 
         watch.seen({v["id"]: v["privacy"] for v in videos if v["privacy"]})
+        if videos and not truncated:  # an empty answer is no proof that all of them were deleted
+            watch.gone({v["id"] for v in videos}, started)
     except Exception:
         logger.exception("the archive could not be told what is public")
 
 
 def check_channel(service=None) -> dict:
     """Scan the channel now, save the result and return it."""
+    started = datetime.now(UTC)
     videos, truncated = _videos(service or _build_service())
     posted = {u.video_id: u for u in get_ledger().posted() if u.video_id}
     ours = set(posted)
@@ -206,7 +211,7 @@ def check_channel(service=None) -> dict:
     result = {"checked_at": files.now_iso(), "counts": counts, "listed": listed, "unknown": unknown,
               "archive_public": archive_public, "truncated": truncated}
     files.write_json(_path(), result)
-    _tell_archive(videos)
+    _tell_archive(videos, started, truncated)
     pullback.seen_on_channel({v["id"] for v in videos if v["privacy"] == "private" and not v["publish_at"]},
                              None if truncated else {v["id"] for v in videos})
     logger.info("channel check: %d videos, %d from never-post meetings, %d not uploaded by the app",

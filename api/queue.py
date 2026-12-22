@@ -167,6 +167,7 @@ class JobQueue:
                     self._delete_after.discard(job_id)
                 if delete:
                     delete_job_files(self._store, job_id)
+                    archive_keep.withdraw(job_id)  # it may have finished all the same: its Shorts must not be used
                 with self._cv:
                     self._running = None
                     self._cancel.pop(job_id, None)

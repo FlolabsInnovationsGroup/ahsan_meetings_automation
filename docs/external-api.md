@@ -325,7 +325,7 @@ Use the raw request body, not a re-serialized JSON object.
 
 ## FAQ
 
-**Why can't I download a meeting's video any more?** We keep the videos on our server for a limited time (the retention window). After that the files are removed, you get a `files_removed` answer, and `files_available` is `false`. The meeting stays in every list, and its title, texts and YouTube links stay forever (as long as the video is on YouTube). Download what you need within the window, or use the links.
+**Why can't I download a meeting's video any more?** We keep the videos on our server for a limited time (the retention window). After that the files are removed, you get a `files_removed` answer, and `files_available` is `false`. The meeting stays in every list, and its title, texts and YouTube links stay forever (as long as the video is on YouTube). Only of a private meeting the texts (description and chapters) are not kept after that. Download what you need within the window, or use the links.
 
 **Why don't I see a meeting I know exists?** Your key only sees the teams we ticked for it. A meeting you may not see answers `404`, same as a meeting that doesn't exist. Ask us to add the team.
 

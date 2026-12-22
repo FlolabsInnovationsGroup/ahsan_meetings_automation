@@ -1922,8 +1922,9 @@ def free_space_if_low(want: int | None = None) -> int:
     """Below LOW_DISK_CLEANUP_BYTES free (4 GB), or below `want` bytes when a
     job needs that much room to start, delete the oldest finished jobs one by
     one, with the same care, until there is that much again. Jobs that wait for
-    a person go only when nothing else is left: a full disk would stop every
-    meeting, not just the one that waits. Returns how many were deleted."""
+    a person go only when nothing else is left, the Shorts kept for other
+    programs included: a full disk would stop every meeting, not just the one
+    that waits. Returns how many were deleted."""
     settings = get_settings()
     want = settings.low_disk_cleanup_bytes if want is None else want
     try:
@@ -1937,13 +1938,10 @@ def free_space_if_low(want: int | None = None) -> int:
     oldest_first = sorted((job for job in _finished_jobs() if job.job_id not in in_use),
                           key=lambda job: (keep(job), _aware(job.updated_at or job.created_at) or epoch))
     deleted = 0
-    shelf_asked = False
     for job in oldest_first:
-        if keep(job) and not shelf_asked:
-            shelf_asked = True
-            if _shelf_makes_room(want, taken_only=True):  # Shorts another program already has go before these
-                break
         if keep(job):
+            if _shelf_makes_room(want):  # every Short on the shelf goes before these
+                break
             logger.warning("low disk: deleting job %s although it waits for a person; nothing else is left", job.job_id)
         count, _ = _delete_jobs([job])
         deleted += count
@@ -1953,16 +1951,16 @@ def free_space_if_low(want: int | None = None) -> int:
         except OSError:
             break
     else:  # no job is left: a meeting that can't start is worse than a Short that is gone
-        _shelf_makes_room(want, taken_only=False)
+        _shelf_makes_room(want)
     logger.warning("low disk (%.2f GB free, want %.2f GB): deleted %d finished job(s)",
                    free / 1024**3, want / 1024**3, deleted)
     return deleted
 
 
-def _shelf_makes_room(want: int, *, taken_only: bool) -> bool:
+def _shelf_makes_room(want: int) -> bool:
     """Take Shorts off the shelf for `want` free bytes. Returns whether there is that much now."""
     try:
-        reel_shelf.free(want, taken_only=taken_only)
+        reel_shelf.free(want)
         return shutil.disk_usage(get_settings().storage_dir).free >= want
     except Exception:
         logger.exception("the shelf could not make room")

@@ -216,6 +216,31 @@ def test_deleting_a_job_by_hand_withdraws_only_what_is_not_on_youtube(client, hu
     assert ids == ["pub-1:short_01"]
 
 
+def test_a_running_job_that_is_force_deleted_leaves_no_usable_short(client, hub):
+    """It was past its last checkpoint, so it finished all the same."""
+    import threading
+
+    job, running, go_on = _job("pub-1", status=JobStatus.BUNDLING), threading.Event(), threading.Event()
+
+    def finish():
+        running.set()
+        go_on.wait(10)
+        job.status = JobStatus.DONE
+        job_store.update(job)
+        keep.finishing(job)
+
+    api_main.job_queue.submit("pub-1", finish)
+    assert running.wait(10)
+    try:
+        assert client.delete("/jobs/pub-1?force=true").status_code == 202
+    finally:
+        go_on.set()
+    assert api_main.job_queue.wait_idle(20) and job_store.get("pub-1") is None
+    said = _call(client, hub, "check_reel", {"reel_id": "pub-1:short_01"}).json()["result"]
+    assert said["allowed"] is False and said["reason_code"] == "withdrawn"
+    assert _call(client, hub, "list_reels").json()["result"]["reels"] == []
+
+
 def test_a_new_edit_with_fewer_shorts_withdraws_the_rest_and_changes_the_file(client, hub):
     job = _job("pub-1")
     upkeep.run()
@@ -260,6 +285,34 @@ def test_over_its_limit_the_shelf_lets_the_oldest_used_reel_go(client, hub, monk
     pub_settings.save({"reel_shelf_gb": 1})
     shelf.tidy()
     assert [n for n in (1, 2, 3) if shelf.path_of(_reel(f"pub-{n}:short_01"))] == [1]  # nobody took it yet
+
+
+def _small_disk(monkeypatch, free_gb):
+    """A disk on which every Short on the shelf takes 1 GB and a job's folder nothing."""
+    from types import SimpleNamespace
+    dropped, real = [], shelf._drop
+
+    def drop(reel):
+        dropped.append(reel["reel_id"])
+        return real(reel)
+    monkeypatch.setattr(shelf, "_drop", drop)
+    monkeypatch.setattr(shelf.shutil, "disk_usage", lambda _p: SimpleNamespace(free=(free_gb + len(dropped)) * 1024**3))
+    return dropped
+
+
+def test_on_a_full_disk_the_whole_shelf_goes_before_a_meeting_that_waits(client, hub, monkeypatch):
+    from tests.test_storage import _follow
+    _job("pub-1")
+    upkeep.run()
+    link = _call(client, hub, "get_reel", {"reel_id": "pub-1:short_03"}).json()["result"]["download_url"]
+    assert _get(client, link).status_code == 200
+    delete_job_files(job_store, "pub-1")
+    _job("held-1", title="Harvest Sync")
+    _follow("needs_attention", "held-1", datetime.now(UTC))
+    dropped = _small_disk(monkeypatch, 3)
+    assert api_main.free_space_if_low(5 * 1024**3) == 0
+    assert dropped == ["pub-1:short_03", "pub-1:short_01"]  # the fetched one first, then the oldest, and no more than needed
+    assert job_store.get("held-1") is not None
 
 
 def test_a_reel_stays_as_many_days_as_the_setting_says(client, hub):
@@ -361,6 +414,62 @@ def test_the_clean_file_has_no_card_and_its_own_length(client, hub, tmp_path, ro
     assert max(_reddest_minus_green(tmp_path / "got.mp4")) < 100
     listed = _call(client, hub, "list_reels").json()["result"]["reels"]
     assert next(r for r in listed if r["reel_id"] == "pub-1:short_01")["duration_s"] == whole["duration_s"]
+
+
+def _failing_cut(monkeypatch, *errors):
+    """The first cuts fail with `errors`, the others work. Returns the list of cuts."""
+    from reels import clean
+    left, cuts = list(errors), []
+
+    def cut(_source, dest, speech_s):
+        cuts.append(speech_s)
+        if left:
+            raise left.pop(0)
+        dest.write_bytes(b"no card")
+        return speech_s
+    monkeypatch.setattr(clean, "cut_card", cut)
+    return cuts
+
+
+def _with_card():
+    _job("pub-1")
+    path = get_settings().jobs_dir / "pub-1" / "manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["shorts"] = manifest["shorts"][:1]
+    manifest["shorts"][0].update(style="reel", speech_s=3.0, clean_file=None, clean_problem="")
+    path.write_text(json.dumps(manifest))
+
+
+CLEAN = {"reel_id": "pub-1:short_01", "variant": "clean"}
+
+
+def test_a_cut_that_failed_for_a_passing_reason_is_made_in_the_next_round(client, hub, monkeypatch):
+    cuts = _failing_cut(monkeypatch, TimeoutError("a busy server"))
+    _with_card()
+    upkeep.run()
+    r = _call(client, hub, "get_reel", CLEAN)
+    assert r.status_code == 503 and r.json()["error_code"] == "UNAVAILABLE" and cuts == [3.0]
+    delete_job_files(job_store, "pub-1")  # the Short on the shelf is enough
+    upkeep.run()
+    clean = _call(client, hub, "get_reel", CLEAN).json()["result"]
+    assert _get(client, clean["download_url"]).content == b"no card" and clean["duration_s"] == 3.0
+    upkeep.run()
+    assert cuts == [3.0, 3.0]
+
+
+def test_a_cut_is_not_tried_for_ever(client, hub, monkeypatch):
+    from core.errors import RenderAssertError
+    cuts = _failing_cut(monkeypatch, *[TimeoutError("busy")] * 99)
+    _with_card()
+    for _ in range(shelf.MOST_CUTS + 3):
+        upkeep.run()
+    assert len(cuts) == shelf.MOST_CUTS
+    assert _call(client, hub, "get_reel", CLEAN).json()["error_code"] == "UNSUPPORTED_OPERATION"
+    cuts = _failing_cut(monkeypatch, RenderAssertError("a wrong file"))
+    (get_settings().jobs_dir / "pub-1" / "shorts" / "short_01.mp4").write_bytes(b"another cut")
+    for _ in range(3):
+        upkeep.run()
+    assert len(cuts) == 1  # what is wrong with the file stays wrong
 
 
 @pytest.mark.parametrize(("row", "look", "warnings", "says"), [
@@ -492,6 +601,74 @@ def test_changed_since_gives_what_changed_later_oldest_change_first(client, hub)
     job_store.update(job)
     changed = _call(client, hub, "list_reels", {"changed_since": last}).json()["result"]["reels"]
     assert [r["reel_id"] for r in changed] == ["pub-1:short_02"]
+
+
+def test_a_team_that_is_decided_later_is_news_for_a_caller_that_asks_what_changed(client, hub):
+    pub_settings.save({"series_mode": "allow_list"})
+    _team("Harvest Crew")
+    _job("pub-1", title="Gadget Lab Meeting")  # its team is not decided yet
+    upkeep.run()
+    _job("pub-2", title="Harvest Crew Meeting")
+    upkeep.run()
+    seen = _call(client, hub, "list_reels", {"changed_since": "2020-01-01T00:00:00Z"}).json()["result"]["reels"]
+    assert {r["job_id"] for r in seen} == {"pub-2"}
+    _team("Gadget Lab")
+    assert len(_call(client, hub, "list_reels").json()["result"]["reels"]) == 6  # another caller looked first
+    for _ in range(2):
+        upkeep.run()
+    last = seen[-1]["updated_at"]
+    news = _call(client, hub, "list_reels", {"changed_since": last}).json()["result"]["reels"]
+    assert {r["job_id"] for r in news} == {"pub-1"} and len(news) == 3
+    upkeep.run()
+    assert _call(client, hub, "list_reels", {"changed_since": news[-1]["updated_at"]}).json()["result"]["reels"] == []
+
+
+# ------------------------------------------------------------------ what was said in a private meeting
+
+
+def _text(job_id="pub-1"):
+    with db.connect() as con:
+        meeting = db.get(con, "meeting", job_id)
+        return ([meeting["topics"], meeting["chapters"]]
+                + [r["excerpt"] for r in db.rows(con, "SELECT excerpt FROM reel WHERE job_id=?", job_id)]
+                + [v["description"] for v in db.rows(con, "SELECT description FROM video WHERE job_id=?", job_id)])
+
+
+def _with_words(job_id="pub-1", **changes):
+    """A word every second, so that every Short has some."""
+    job = _job(job_id, **changes)
+    (get_settings().jobs_dir / job_id / "transcript.json").write_text(json.dumps(
+        [{"word": f"w{at}", "start": at, "end": at + 0.5} for at in range(3600)]))
+    return job
+
+
+def test_nothing_said_in_a_private_meeting_is_written_down():
+    _team("Harvest Crew", tier="never")
+    for job_id, title in (("pub-1", "Operations team meeting"), ("pub-2", "Harvest Crew Meeting")):
+        job = _with_words(job_id, title=title)
+        keep.uploaded(job, "full", None, "What we talked about")
+        upkeep.run()
+        assert _reel(f"{job_id}:short_01")["title"] and not any(_text(job_id))
+
+
+def test_a_meeting_put_on_the_never_post_list_loses_its_text_and_gets_it_back_with_its_job():
+    job = _with_words("pub-1", title="Gadget Lab Meeting")
+    keep.uploaded(job, "full", None, "What we talked about")
+    assert _reel()["excerpt"] and "What we talked about" in _text()
+    list_only(["gadget lab"])
+    upkeep.run()
+    assert not any(_text())
+    list_only(["something else"])
+    upkeep.run()
+    assert _reel()["excerpt"] and _text()[0]
+
+
+def test_the_words_of_a_short_thrown_away_by_hand_go_with_it(client):
+    _shorts_on_channel(_with_words("pub-1"))
+    upkeep.run()
+    assert _reel("pub-1:short_02")["excerpt"]
+    client.delete("/jobs/pub-1")
+    assert _reel("pub-1:short_02")["excerpt"] is None and _reel()["excerpt"]  # the first is on YouTube
 
 
 def test_an_unfinished_job_is_not_in_the_archive():
