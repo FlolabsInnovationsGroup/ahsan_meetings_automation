@@ -86,6 +86,15 @@ class Publishing:
     # starting it by hand skips the wait.
     notes_hold_hours: float = 2.0
 
+    # --- how long things are kept (api/main.py, autopilot/store.py) -------
+    # The videos of a meeting (or Short) that waits for a person are kept this
+    # many days, whatever "delete finished jobs after" says; 0 = no longer than
+    # any other finished job.
+    held_keep_days: int = 14
+    # A meeting that was posted or skipped this many days ago leaves the
+    # autopilot's list for its history file.
+    autopilot_history_days: int = 60
+
     # --- the words (publish/describe.py) ----------------------------------
     # "topic_first": the best moment's title, then the team ("Moving the
     # session store to Redis | FloLabs IoT"); "meeting_date": the meeting's
@@ -212,6 +221,9 @@ class Publishing:
     buddy_list_limit: int = 50
     # How often the Editor retries joining the hub while it is not joined.
     buddy_register_minutes: int = 10
+    # How often the Editor joins the hub again while it is joined, in case the
+    # hub lost its list.
+    buddy_rejoin_minutes: int = 60
     # How often queued events (a reel went up) are sent to the hub.
     buddy_events_seconds: int = 5
     # Whether other buddies (Growth) may leave notes for the AI. Off: add_ai_note is refused.
@@ -244,6 +256,8 @@ _RANGES: dict[str, tuple[float, float]] = {
     "hold_over_minutes": (0, 24 * 60),
     "hold_under_minutes": (0, 24 * 60),
     "notes_hold_hours": (0, 48),
+    "held_keep_days": (0, 90),
+    "autopilot_history_days": (14, 365),
     "shorts_hook_seconds": (0, 5),
     "shorts_caption_px": (56, 110),
     "shorts_caption_max_chars": (16, 40),
@@ -263,6 +277,7 @@ _RANGES: dict[str, tuple[float, float]] = {
     "buddy_excerpt_chars": (100, 1500),
     "buddy_list_limit": (1, 100),
     "buddy_register_minutes": (1, 120),
+    "buddy_rejoin_minutes": (5, 1440),
     "buddy_events_seconds": (1, 300),
     "buddy_notes_max": (1, 100),
     "buddy_stats_days": (1, 365),

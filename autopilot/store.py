@@ -1,6 +1,12 @@
 """The meetings the autopilot follows, and its own few settings, in
-storage_dir/state/autopilot.json (rewritten atomically on every change and
-copied to the backup folder, see ledger/files.py).
+storage_dir/state/autopilot.json (rewritten atomically when something changed
+and copied to the backup folder, see ledger/files.py).
+
+The file is read row by row. A row or field this version can't read is set
+aside in autopilot.damaged.json, and the rest (the switch, every other
+meeting) carries on; it comes back by itself once it can be read again.
+Finished meetings older than `autopilot_history_days` move to
+autopilot.history.jsonl, so the file does not grow for ever.
 
 A meeting goes:
   waiting_recording  Zoom is still making the video
@@ -21,8 +27,11 @@ Nothing ever moves a meeting back from "posted".
 
 from __future__ import annotations
 
+import json
+import shutil
 import threading
-from typing import Literal
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -32,6 +41,10 @@ from ledger import files
 logger = get_logger(__name__)
 
 FILE = "autopilot.json"
+# rows and fields this version can't read, as they were
+DAMAGED_FILE = "autopilot.damaged.json"
+# finished meetings that left the list
+HISTORY_FILE = "autopilot.history.jsonl"
 
 MeetingState = Literal[
     "waiting_recording", "waiting_transcript", "ready", "processing", "posting", "posted",
@@ -39,6 +52,8 @@ MeetingState = Literal[
 ]
 # a person can't skip a meeting whose job or uploads are running
 ACTIVE = ("processing", "posting")
+# nothing more happens to these by themselves
+FINISHED = ("posted", "skipped")
 
 
 class Meeting(BaseModel):
@@ -65,6 +80,11 @@ class Meeting(BaseModel):
     # processing runs started (the first one included) and posting rounds
     attempts: int = 0
     post_attempts: int = 0
+    # the last posting round stopped for the whole channel or the network, not
+    # for this meeting (those rounds are counted apart, see engine._another_round)
+    post_wide: bool = False
+    # its job was cut off by a restart this many times (the first few use up no attempt)
+    interruptions: int = 0
     # not before this time (a retry's wait)
     next_try_at: str | None = None
     error: str | None = None
@@ -122,36 +142,193 @@ class State(BaseModel):
     meetings: dict[str, Meeting] = Field(default_factory=dict)
 
 
+def _read_state(data: Any) -> tuple[State, dict]:
+    """The state in `data`, and what of it can't be read:
+    {"meetings": {uuid: row}, "fields": {name: value}} (empty when all is well)."""
+    if not isinstance(data, dict):
+        return State(), {"fields": {"(the whole file)": data}}
+    try:
+        return State.model_validate(data), {}
+    except ValueError:
+        pass
+    values: dict[str, Any] = {}
+    fields: dict[str, Any] = {}
+    rows: dict[str, Any] = {}
+    for name, value in data.items():
+        if name == "meetings" and isinstance(value, dict):
+            good = {}
+            for uuid, row in value.items():
+                try:
+                    good[uuid] = Meeting.model_validate(row)
+                except ValueError as exc:
+                    logger.error("autopilot.json: the meeting %s can't be read and is set aside: %s", uuid, exc)
+                    rows[uuid] = row
+            values[name] = good
+        elif name == "schedule" and isinstance(value, list):
+            values[name] = [found for found in map(_scheduled, value) if found is not None]
+        elif name in State.model_fields:
+            try:
+                values[name] = getattr(State.model_validate({name: value}), name)
+            except ValueError as exc:
+                logger.error("autopilot.json: %s can't be read and is set aside: %s", name, exc)
+                fields[name] = value
+    return State(**values), {**({"meetings": rows} if rows else {}), **({"fields": fields} if fields else {})}
+
+
+def _scheduled(raw: Any) -> ScheduledMeeting | None:
+    try:
+        return ScheduledMeeting.model_validate(raw)
+    except ValueError:  # the next look at Zoom's schedule makes the list again
+        return None
+
+
 class Store:
-    """The state in memory, saved after every change. Callers change it only
-    inside `with store.editing() as state:`."""
+    """The state in memory, saved when a change was made. Callers change it only
+    inside `with store.editing() as state:`, and do nothing slow in there (no
+    AI, Zoom or YouTube call): everyone else waits for that lock."""
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._state: State | None = None
         self._folder = None
+        # the state as it is on the disk (None: write it whatever it holds)
+        self._saved: dict | None = None
+        self._aside: set[str] = set()
+        self._history: dict[str, dict] | None = None
 
     def _ensure(self) -> State:
         folder = files.state_dir().resolve()
         if self._state is None or self._folder != folder:
-            data = files.read_json(folder / FILE, None)
-            try:
-                self._state = State.model_validate(data) if data else State()
-            except ValueError as exc:
-                logger.error("autopilot.json can't be read (%s); starting from an empty list", exc)
-                self._state = State()
+            if self._folder != folder:
+                self._history = None
+            self._state, changed = self._load(folder)
+            self._saved = None if changed else self._state.model_dump(mode="json")
             self._folder = folder
         return self._state
+
+    def _load(self, folder) -> tuple[State, bool]:
+        """(the state, whether it differs from what the file holds)."""
+        path = folder / FILE
+        data = files.read_json(path, None)
+        if data is None:
+            if path.exists():  # neither the file nor its backup is JSON
+                kept = path.with_name(f"autopilot.unreadable-{datetime.now(UTC):%Y%m%d-%H%M%S}.json")
+                shutil.copyfile(path, kept)
+                logger.error("autopilot.json can't be read; kept as %s, starting from an empty list", kept.name)
+            state, bad = State(), {}
+        else:
+            state, bad = _read_state(data)
+        aside = files.read_json(folder / DAMAGED_FILE, {})
+        aside = aside if isinstance(aside, dict) else {}
+        old_rows = aside.get("meetings") if isinstance(aside.get("meetings"), dict) else {}
+        rows = {**old_rows, **bad.get("meetings", {})}
+        back = [uuid for uuid in old_rows if uuid not in bad.get("meetings", {}) and self._restore(state, uuid, old_rows[uuid])]
+        for uuid in back:
+            del rows[uuid]
+        if bad or back:
+            try:
+                files.write_json(folder / DAMAGED_FILE, {
+                    "meetings": rows, "fields": {**(aside.get("fields") or {}), **bad.get("fields", {})}})
+            except OSError as exc:  # a full disk must not stop the rest from being read
+                logger.error("could not write %s: %s", DAMAGED_FILE, exc)
+        self._aside = set(rows)
+        return state, bool(bad or back)
+
+    @staticmethod
+    def _restore(state: State, uuid: str, row: Any) -> bool:
+        """A row set aside earlier that this version can read again."""
+        try:
+            meeting = Meeting.model_validate(row)
+        except ValueError:
+            return False
+        state.meetings.setdefault(uuid, meeting)
+        return True
 
     def read(self) -> State:
         with self._lock:
             return self._ensure().model_copy(deep=True)
 
+    def enabled_now(self) -> bool:
+        """The autopilot's switch, without waiting for anyone (GET /health must
+        answer while the store is locked)."""
+        state = self._state
+        if state is not None and self._folder == files.state_dir().resolve():
+            return state.enabled
+        try:
+            data = json.loads((files.state_dir() / FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return isinstance(data, dict) and data.get("enabled") is True
+
+    def set_aside(self) -> set[str]:
+        """The meetings whose row can't be read (never taken for new ones)."""
+        with self._lock:
+            self._ensure()
+            return set(self._aside)
+
     def editing(self):
         return _Editing(self)
 
     def _save(self) -> None:
-        files.write_json(files.state_dir() / FILE, self._ensure().model_dump(mode="json"))
+        data = self._ensure().model_dump(mode="json")
+        if data == self._saved:
+            return
+        files.write_json(files.state_dir() / FILE, data)
+        self._saved = data
+
+    # ------------------------------------------------------------- finished meetings
+    def _archived(self) -> dict[str, dict]:
+        with self._lock:
+            self._ensure()  # notices a changed folder
+            if self._history is None:
+                self._history = {line["meeting"]["uuid"]: line["meeting"]
+                                 for line in files.read_jsonl(files.state_dir() / HISTORY_FILE)
+                                 if isinstance(line.get("meeting"), dict) and line["meeting"].get("uuid")}
+            return self._history
+
+    def is_archived(self, uuid: str) -> bool:
+        return uuid in self._archived()
+
+    def find(self, uuid: str) -> Meeting | None:
+        """A meeting on the list, or one that moved to the history."""
+        with self._lock:
+            found = self._ensure().meetings.get(uuid)
+            if found is not None:
+                return found.model_copy(deep=True)
+            row = self._archived().get(uuid)
+        try:
+            return Meeting.model_validate(row) if row else None
+        except ValueError:
+            return None
+
+    def archive_finished(self, now: datetime, days: int) -> int:
+        """Move the meetings that were finished more than `days` days ago to the
+        history. The history line is written first, so a crash in between only
+        writes it twice."""
+        cutoff = now - timedelta(days=days)
+        with self.editing() as state:
+            old = [m for m in state.meetings.values() if m.state in FINISHED and _last_touched(m) < cutoff]
+            for m in old:
+                row = m.model_dump(mode="json")
+                files.append_jsonl(files.state_dir() / HISTORY_FILE, {"at": files.now_iso(), "meeting": row})
+                self._archived()[m.uuid] = row
+                del state.meetings[m.uuid]
+        if old:
+            logger.info("autopilot: %d meeting(s) finished over %d days ago moved to the history", len(old), days)
+        return len(old)
+
+
+def _last_touched(m: Meeting) -> datetime:
+    """The latest time something happened to it; an unknown time counts as now."""
+    times = []
+    for raw in (m.updated_at, m.posted_at, m.start_time, m.first_seen_at):
+        try:
+            stamp = datetime.fromisoformat(raw) if raw else None
+        except ValueError:
+            stamp = None
+        if stamp is not None:
+            times.append(stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC))
+    return max(times, default=datetime.now(UTC))
 
 
 class _Editing:
