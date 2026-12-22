@@ -12,12 +12,15 @@ import jwt
 
 from .errors import HTTP_STATUS, BuddyError
 from .keys import BuddyKeys
+from .outbox import EventRefused
 
 log = logging.getLogger("buddy.platform")
 
 HUB_AUDIENCE = "flobrain-hub"
 ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 API = "/hub/api/v2"
+# the hub's answers about an event itself; 401, 404, 429 and 5xx pass by themselves
+REFUSED = ("INVALID_INPUT", "UNSUPPORTED_OPERATION", "ACCESS_DENIED", "CONFLICT")
 
 
 class PlatformClient:
@@ -58,17 +61,25 @@ class PlatformClient:
         except httpx.HTTPError as exc:
             raise BuddyError("UNAVAILABLE", "The platform is not reachable.") from exc
         if resp.status_code >= 400:
-            code = "UNAVAILABLE"
+            code = "INVALID_INPUT" if resp.status_code in (400, 413, 422) else "UNAVAILABLE"
             try:
                 if resp.json().get("error_code") in HTTP_STATUS:
                     code = resp.json()["error_code"]
             except ValueError:
                 pass
-            raise BuddyError(code, f"The platform refused the request ({resp.status_code}).")
+            raise BuddyError(code, f"The platform refused the request ({code}, {resp.status_code}).")
         return resp
 
     def publish_event(self, event: dict) -> None:
-        self._send("POST", f"{API}/platform/events", json=event)
+        """Raises EventRefused when the hub will not take this event, whatever the time; any other error is
+        worth another try."""
+        self.token()  # a hub that does not know us refuses here: about us, not about the event
+        try:
+            self._send("POST", f"{API}/platform/events", json=event)
+        except BuddyError as exc:
+            if exc.code in REFUSED:
+                raise EventRefused(exc.message) from exc
+            raise
 
     def jwks(self) -> dict:
         return self._send("GET", "/hub/.well-known/jwks.json", auth=False).json()

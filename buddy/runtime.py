@@ -38,17 +38,23 @@ class Runtime:
     stop: threading.Event = field(default_factory=threading.Event)
     threads: list[threading.Thread] = field(default_factory=list)
 
-    def try_register(self) -> bool:
-        if self.registered:
+    def try_register(self, *, again: bool = False) -> bool:
+        """Join the hub. `again`: also when we think we are joined (the hub may have lost its list)."""
+        if self.registered and not again:
             return True
         try:
             register(self.settings, self.keys, self.hub_transport)
         except BuddyError as exc:
             level = logging.WARNING if exc.code == "NOT_CONFIGURED" else logging.INFO
-            log.log(level, "not registered yet: %s", exc.message)
+            log.log(level, "not registered%s: %s", " any more" if self.registered else " yet", exc.message)
+            self.registered = False  # tried again every buddy_register_minutes
             return False
         self.registered = True
         log.info("registered with the hub")
+        try:
+            self.outbox.unpark()  # the hub knows our event types now: what it refused gets another chance
+        except OSError:
+            log.exception("parked events could not be offered again")
         return True
 
     def pump_once(self) -> int:
@@ -63,11 +69,11 @@ class Runtime:
         while not self.stop.is_set():
             now = time.monotonic()
             cfg = publishing.current()  # read each pass: a change on the page applies without a restart
-            if (not self.registered and self.settings.configured
-                    and now - last_register >= cfg.buddy_register_minutes * 60):
+            wait_minutes = cfg.buddy_rejoin_minutes if self.registered else cfg.buddy_register_minutes
+            if self.settings.configured and now - last_register >= wait_minutes * 60:
                 last_register = now
                 try:
-                    self.try_register()
+                    self.try_register(again=True)
                 except Exception:
                     log.exception("registration attempt crashed")
             self.pump_once()
@@ -125,6 +131,13 @@ def stop_background() -> None:
     rt = _runtime
     if rt is not None:
         rt.close()
+
+
+def parked_events() -> list[dict]:
+    """The events the hub refused: [{type, reason, since}], oldest first (for the page)."""
+    rt = _runtime
+    return [{"type": entry["event"]["type"], "reason": entry.get("error") or "", "since": entry.get("parked_at")}
+            for entry in rt.outbox.parked()] if rt is not None else []
 
 
 def publish_reel_event(job, index: int) -> None:
