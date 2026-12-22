@@ -176,7 +176,7 @@ def _keep(job: JobRecord, old: bool) -> None:
             for reel in db.rows(con, "SELECT * FROM reel WHERE job_id=? AND withdrawn_at IS NULL", job.job_id):
                 if reel["idx"] not in rendered:
                     db.put(con, "reel", (reel["reel_id"],), withdrawn_at=now, withdrawn_reason="owner", updated_at=now)
-        _keep_videos(con, job, rendered, shorts, rows, old, now)
+        _keep_videos(con, job, rendered, rows, old, now)
 
 
 def _dump(value) -> str | None:
@@ -217,7 +217,7 @@ def _made_at(job: JobRecord, index: int) -> str | None:
     return db.stamp(datetime.fromtimestamp(made, UTC))
 
 
-def _keep_videos(con, job: JobRecord, rendered: set[int], shorts: dict, rows: dict, old: bool, now: str) -> None:
+def _keep_videos(con, job: JobRecord, rendered: set[int], rows: dict, old: bool, now: str) -> None:
     """One row per video, with what we know of how it was made and where it is."""
     from publish import describe
 
@@ -233,48 +233,47 @@ def _keep_videos(con, job: JobRecord, rendered: set[int], shorts: dict, rows: di
             "own_score": _score(row.get("own_score")), "on_camera_share": _number(row.get("on_camera")),
             "duration_s": artifact.duration_s if artifact is not None else None,
         }
-        if kind == "full":
-            if job.youtube_status == "published" and job.youtube_url:
-                fields |= {"url": job.youtube_url, "video_id": job.youtube_video_id}
+        upload = _upload_of(job, kind, index)
+        if upload is not None:  # the upload list is the final word on what is on the channel
+            fields |= _where(upload)
+        elif kind == "full" and job.youtube_status == "published" and job.youtube_url:
+            fields |= {"url": job.youtube_url, "video_id": job.youtube_video_id}
         elif state is not None:
             fields["title"] = state.title or None
             if state.status == "published" and state.url:
                 fields |= {"url": state.url, "video_id": state.video_id, "publish_at": db.when(state.publish_at)}
-        db.save(con, "video", (job.job_id, kind, index), **fields)
-        _on_youtube(con, job, kind, index, old, now)
+        _save_video(con, (job.job_id, kind, index), now, **fields)
+        if old and kind == "short" and fields.get("url"):
+            db.put(con, "reel", (reel_id_of(job.job_id, index),), published_told=1)
 
 
-def _on_youtube(con, job: JobRecord, kind: str, index: int, old: bool, now: str) -> None:
-    """What the upload list says about this video of the job."""
+def _upload_of(job: JobRecord, kind: str, index: int):
+    """This video of the job in the upload list, once it is on YouTube."""
     from ledger import uploads
 
     item = {"full": lambda: uploads.full_item(job), "topic": lambda: uploads.topic_item(job, index),
             "short": lambda: uploads.short_item(job, index)}[kind]()
     upload = uploads.get_ledger().get(item.key)
-    if upload is not None and upload.state == "published" and upload.job_id == job.job_id:
-        keep_upload(con, upload, now)
-    if kind == "short":
-        _told_before(con, job.job_id, index, old)
+    return upload if upload is not None and upload.state == "published" and upload.job_id == job.job_id else None
 
 
-def _told_before(con, job_id: str, index: int, old: bool) -> None:
-    video = db.get(con, "video", job_id, "short", index)
-    if old and video is not None and video["url"] and db.get(con, "reel", reel_id_of(job_id, index)):
-        db.put(con, "reel", (reel_id_of(job_id, index),), published_told=1)
+def _where(upload) -> dict:
+    return {"title": upload.title or None, "url": upload.url, "video_id": upload.video_id,
+            "publish_at": db.when(upload.publish_at), "posted_at": db.when(upload.posted_at),
+            "privacy": upload.privacy or None}
 
 
-def keep_upload(con, upload, now: str | None = None, **more) -> None:
-    """A video of the upload list. `more`: what only the uploader knows (its description)."""
-    now = now or db.now_iso()
-    index = upload.index or 0
-    key = (upload.job_id, upload.kind, index)
-    changed = db.save(con, "video", key, title=upload.title or None, url=upload.url, video_id=upload.video_id,
-                      publish_at=db.when(upload.publish_at), posted_at=db.when(upload.posted_at),
-                      privacy=upload.privacy or None, short_style=upload.style, layout=upload.layout, **more)
-    if changed:
+def _save_video(con, key: tuple[str, str, int], now: str, **fields) -> None:
+    """A change of a Short's video is a change of the reel, too: others ask for what changed."""
+    before = db.get(con, "video", *key) or {}
+    if before.get("video_id") and fields.get("video_id") not in (None, before["video_id"]):  # it went up once more
+        db.put(con, "video", key, public=0, public_at=None, checked_at=None)
+        if key[1] == "short":
+            db.put(con, "reel", (reel_id_of(key[0], key[2]),), published_told=0)
+    if db.save(con, "video", key, **fields):
         db.put(con, "video", key, updated_at=now)
-        if upload.kind == "short":
-            db.put(con, "reel", (reel_id_of(upload.job_id, index),), updated_at=now)
+        if key[1] == "short":
+            db.put(con, "reel", (reel_id_of(key[0], key[2]),), updated_at=now)
 
 
 def _number(value) -> float | None:
@@ -303,15 +302,15 @@ def finishing(job: JobRecord) -> None:
         logger.exception("job %s: could not be written to the archive", job.job_id)
 
 
-def uploaded(job: JobRecord, upload, kind: str, index: int | None, description: str = "") -> None:
-    """A video went up. Never raises into the upload."""
+def uploaded(job: JobRecord, kind: str, index: int | None, description: str = "") -> None:
+    """A video of the job went up. Never raises into the upload."""
     try:
         from publish import settings as publishing
 
         keep(job)
         with db.connect() as con:
-            db.save(con, "video", (job.job_id, kind, index or 0), description=description or None,
-                    title=upload.title or None, title_style=publishing.current().title_style)
+            _save_video(con, (job.job_id, kind, index or 0), db.now_iso(), description=description or None,
+                        title_style=publishing.current().title_style)
     except Exception:
         logger.exception("job %s: an upload could not be written to the archive", job.job_id)
 
@@ -379,6 +378,18 @@ def catch_up() -> None:
                 db.set_meta(con, FILLED, db.now_iso())
 
 
+def follow_uploads() -> None:
+    """What changed on the upload list without a change of the job: a new time to go
+    public (publish/repack.py), a video a person found on YouTube."""
+    from ledger.uploads import get_ledger
+
+    now = db.now_iso()
+    with _lock, db.connect() as con:
+        for upload in get_ledger().posted():
+            if db.get(con, "meeting", upload.job_id) is not None:
+                _save_video(con, (upload.job_id, upload.kind, upload.index or 0), now, **_where(upload))
+
+
 def _from_the_lists() -> None:
     """The first fill, for meetings whose job is gone already: what the upload
     list, the autopilot's record and the views database still know of them."""
@@ -409,7 +420,8 @@ def _from_the_lists() -> None:
                     db.save(con, "reel", (reel_id,), job_id=upload.job_id, idx=upload.index, title=upload.title or None,
                             style=upload.style, source_start=clip[0], source_end=clip[1], created_at=at, updated_at=at,
                             duration_s=round(clip[1] - clip[0], 3) if upload.clip else None, published_told=1)
-            keep_upload(con, upload)
+            _save_video(con, (upload.job_id, upload.kind, upload.index or 0), db.now_iso(), **_where(upload),
+                        short_style=upload.style, layout=upload.layout)
         with views.connect() as known:
             made = [dict(row) for row in known.execute("SELECT * FROM videos WHERE ours=1 AND video_id != ''")]
         for row in made:

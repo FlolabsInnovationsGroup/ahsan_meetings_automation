@@ -25,7 +25,7 @@ def run() -> None:
     if not _running.acquire(blocking=False):
         return
     try:
-        for part in (keep.catch_up, _names, watch.check_withdrawn, shelf.fill, shelf.tidy, watch.look_on_youtube,
+        for part in (keep.catch_up, keep.follow_uploads, _names, watch.check_withdrawn, shelf.fill, shelf.tidy, watch.look_on_youtube,
                      watch.tell_published, _back_up):
             try:
                 part()

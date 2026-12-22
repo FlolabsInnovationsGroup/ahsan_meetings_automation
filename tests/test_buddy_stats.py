@@ -26,7 +26,7 @@ def _seed(video_id, job_id, kind="short", *, views=100, days_ago=3, **extra):
 
 def _shorts_on_channel(job):
     job.youtube_shorts = {1: YoutubeUpload(status="published", video_id="vs1", url="https://youtu.be/vs1")}
-    job.youtube_video_id = "vfull"
+    job.youtube_status, job.youtube_video_id, job.youtube_url = "published", "vfull", "https://youtu.be/vfull"
     from api.main import job_store
     job_store.update(job)
 
@@ -111,7 +111,7 @@ def test_meetings_topics_speakers_ids_and_the_never_post_filter(client, hub):
     got = _call(client, hub, "list_meetings").json()["result"]["meetings"]
     assert [m["job_id"] for m in got] == ["pub-1"]
     m = got[0]
-    assert m["speakers"] == ["Alex", "Sam"] and m["duration_s"] == 2700.0
+    assert m["speakers"] == [] and m["speaker_count"] == 2 and m["duration_s"] == 2700.0
     assert m["topics"] == ["The plan", "Questions"]  # the "Highlights" opener is not a topic
     assert m["reel_ids"] == ["pub-1:short_01", "pub-1:short_02", "pub-1:short_03"]
     assert m["video_ids"] == ["vfull", "vs1"] and m["date"] == "2026-10-05"
@@ -134,7 +134,7 @@ def test_a_note_keeps_its_source_and_expiry_and_is_listed(client, hub):
     assert timedelta(days=6, hours=23) < exp - datetime.now(UTC) < timedelta(days=7, hours=1)
     got = _call(client, hub, "list_ai_notes").json()["result"]["notes"]
     assert got == [{"note_id": out["note_id"], "scope": "general", "team": None, "text": "Focus on pricing.",
-                    "expires_at": out["expires_at"], "source": "growth"}]
+                    "expires_at": out["expires_at"], "source": "growth", "note_key": None}]
     combined = notes_store.for_meeting("Anything")  # the AI sees it, labelled with who left it
     assert "General (from growth): Focus on pricing." in combined
 

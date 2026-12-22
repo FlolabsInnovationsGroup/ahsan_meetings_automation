@@ -53,16 +53,10 @@ def _parse(raw: str | None) -> datetime | None:
 def look_on_youtube(now: datetime | None = None) -> int:
     """Ask YouTube about every video that should be public by now. Returns how many
     turned public. Costs one quota unit for 50 videos, and nothing when none is due."""
-    from ledger.uploads import get_ledger
     from publish import optional, youtube, youtube_extra
 
     now = now or datetime.now(UTC)
     with db.connect() as con:
-        for upload in get_ledger().posted():  # its time may have been moved since (publish/repack.py)
-            row = db.get(con, "video", upload.job_id, upload.kind, upload.index or 0)
-            at = db.when(upload.publish_at)
-            if row is not None and row["video_id"] == upload.video_id and at and row["publish_at"] != at:
-                db.put(con, "video", (upload.job_id, upload.kind, upload.index or 0), publish_at=at)
         waiting = db.rows(con, "SELECT * FROM video WHERE public=0 AND video_id IS NOT NULL AND video_id != ''")
     due = [row["video_id"] for row in waiting if _due(row, now)]
     if not due or not youtube.youtube_status().get("connected"):

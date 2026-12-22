@@ -25,6 +25,7 @@ from buddy.tokens import TokenVerifier
 from core.config import get_settings
 from core.models import YoutubeUpload
 from publish import settings as pub_settings
+from tests.contract_check import check_output, tools_of
 from tests.test_publish import _finished_job
 
 PREFIX = "/buddy"
@@ -49,10 +50,11 @@ class Hub:
         self.registered: dict | None = None
         self.events: list[dict] = []
 
-    def token(self, *, aud="buddy:video-editing", exp_in=60, tool="list_reels", scopes=None, key=None) -> str:
+    def token(self, *, aud="buddy:video-editing", exp_in=60, tool="list_reels", scopes=None, key=None,
+              sub="buddy:social") -> str:
         now = int(time.time())
         claims = {"iss": "flobrain-hub", "aud": aud, "iat": now, "exp": now + exp_in, "jti": str(uuid.uuid4()),
-                  "sub": "buddy:social", "scopes": [f"tool:{tool}"] if scopes is None else scopes}
+                  "sub": sub, "scopes": [f"tool:{tool}"] if scopes is None else scopes}
         return jwt.encode(claims, key or self.pem, algorithm="ES256", headers={"kid": "hub-1"})
 
     def auth(self, **kw) -> dict:
@@ -98,8 +100,16 @@ def client(rt):
     return TestClient(api_main.app)  # no `with`: the background thread stays off
 
 
-def _call(client, hub, name, input_=None, **kw):
-    return client.post(f"{PREFIX}/tools/{name}", json={"input": input_ or {}}, headers=hub.auth(tool=name, **kw))
+INTERFACE = {tool: name for name in ("media.reels.v1", "media.stats.v1", "media.editing.v1") for tool in tools_of(name)}
+
+
+def _call(client, hub, name, input_=None, *, request_id=None, **kw):
+    """Call a tool; whatever it answers must fit the hub's contract."""
+    headers = hub.auth(tool=name, **kw) | ({"X-Request-Id": request_id} if request_id else {})
+    r = client.post(f"{PREFIX}/tools/{name}", json={"input": input_ or {}}, headers=headers)
+    if r.status_code == 200:
+        check_output(INTERFACE[name], name, r.json()["result"])
+    return r
 
 
 def _job(job_id="pub-1", **changes):
@@ -201,7 +211,8 @@ def test_list_reels_shape_order_and_filters(client, hub):
     assert len(ids) == 6 and ids[-1] == "pub-1:short_01"  # newest first
     first = got[0]
     assert set(first) == {"reel_id", "meeting_id", "team", "title", "duration_s", "youtube_url",
-                          "youtube_published_at", "created_at"}
+                          "youtube_published_at", "created_at", "job_id", "width", "height", "youtube_public",
+                          "updated_at", "hook", "style", "own_score", "quality", "experiment_id", "arm"}
     assert first["youtube_url"] is None and first["created_at"].endswith("Z")
     one = _call(client, hub, "list_reels", {"limit": 2}).json()["result"]["reels"]
     assert len(one) == 2
@@ -319,27 +330,27 @@ def test_description_only_once_on_youtube(client, hub):
     assert res["youtube_url"] and isinstance(res["description"], str) and res["description"]
 
 
-# ---- the event when a Short goes up ----
+# ---- the outbox (when an event is made: test_archive_watch.py) ----
 
-def test_a_published_short_queues_the_event_and_the_outbox_sends_it(rt, hub):
-    job = _job("pub-1")
-    job.youtube_shorts[1] = YoutubeUpload(status="published", url="https://youtube.com/shorts/abc",
-                                          publish_at="2026-12-01T10:00:00Z")
-    buddy_runtime.publish_reel_event(job, 1)
+def _news(reel_id="pub-1:short_01"):
+    assert buddy_runtime.queue_event("media.reel.published.v1", {
+        "reel_id": reel_id, "meeting_id": "pub-1", "youtube_url": "https://youtube.com/shorts/abc"}) is True
+
+
+def test_an_event_is_queued_and_the_outbox_sends_it(rt, hub):
+    _news()
     assert len(rt.outbox.pending()) == 1
     assert rt.pump_once() == 1 and rt.outbox.pending() == []
     event = hub.events[0]
     assert event["type"] == "media.reel.published.v1" and event["source"] == "video-editing"
     assert event["data"] == {"reel_id": "pub-1:short_01", "meeting_id": "pub-1",
-                             "youtube_url": "https://youtube.com/shorts/abc", "published_at": "2026-12-01T10:00:00Z"}
+                             "youtube_url": "https://youtube.com/shorts/abc"}
     plat = next(r for r in hub.requests if r.url.path.endswith("/platform/events"))
     assert plat.headers["authorization"] == "Bearer plat"
 
 
 def test_the_outbox_keeps_an_event_while_the_hub_is_down_and_retries(rt, hub):
-    job = _job("pub-1")
-    job.youtube_shorts[1] = YoutubeUpload(status="published", url="https://youtube.com/shorts/abc")
-    buddy_runtime.publish_reel_event(job, 1)
+    _news()
     hub.up = False
     assert rt.pump_once() == 0
     (entry,) = rt.outbox.pending()
@@ -442,30 +453,8 @@ def test_when_joining_again_fails_it_is_tried_every_few_minutes(rt, hub):
     assert rt.try_register() is True
 
 
-def test_no_event_for_never_post_or_an_unpublished_short_and_no_raise(rt, hub):
-    job = _job("pub-1")
-    buddy_runtime.publish_reel_event(job, 1)  # not on YouTube
-    job.youtube_shorts[1] = YoutubeUpload(status="published", url="https://youtube.com/shorts/abc")
-    job.title = "Operations team meeting"
-    buddy_runtime.publish_reel_event(job, 1)
-    assert rt.outbox.pending() == []
-    buddy_runtime.publish_reel_event(None, 1)  # garbage in: logged, not raised
-
-
-def test_publishing_a_short_on_the_real_path_queues_the_event(monkeypatch, rt):
-    from tests.test_publish import FakeYoutube, _connect_fake_channel
-    _connect_fake_channel()
-    FakeYoutube(monkeypatch)
-    job = _finished_job("pub-9")
-    res = TestClient(api_main.app).post(f"/jobs/{job.job_id}/publish",
-                                        json={"shorts": [{"index": 1}], "privacy": "public"})
-    assert res.status_code == 200
-    events = [e["event"] for e in rt.outbox.pending()]
-    assert [e["data"]["reel_id"] for e in events] == ["pub-9:short_01"]
-    assert events[0]["data"]["youtube_url"].startswith("https://youtu")
-
-
 def test_a_broken_buddy_side_does_not_break_publishing(monkeypatch):
+    from archive import upkeep
     from tests.test_publish import FakeYoutube, _connect_fake_channel
     monkeypatch.setattr(buddy_runtime, "get_runtime", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
     _connect_fake_channel()
@@ -474,6 +463,8 @@ def test_a_broken_buddy_side_does_not_break_publishing(monkeypatch):
     res = TestClient(api_main.app).post(f"/jobs/{job.job_id}/publish", json={"shorts": [{"index": 1}], "privacy": "public"})
     assert res.status_code == 200
     assert api_main.job_store.get("pub-9").youtube_shorts[1].status == "published"
+    assert buddy_runtime.queue_event("media.reel.published.v1", {}) is False
+    upkeep.run()  # logged, not raised
 
 
 # ---- /buddy is never public ----
