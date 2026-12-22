@@ -362,3 +362,21 @@ def test_the_critics_call_is_costed_under_its_own_model(claude, monkeypatch, tmp
     assert row["key"] == "ai:critic:j1:topic:1" and row["model"] == "claude-opus-5-6" and row["usd"] == pytest.approx(0.006)
     pub_settings.save({"critic_mode": "off"})
     assert pipeline_module._critic(job, tmp_path, SimpleNamespace(model="x"), get_settings(), {}) is None
+
+
+# ------------------------------------------------------------------ the small check of the prompts
+
+
+def test_the_mini_check_of_the_prompts_runs_and_notices_mistakes():
+    from tools.prompt_eval.mini import run_mini
+
+    cases = run_mini.load()
+    assert len(cases) == 6 and {"conf", "conf?"} <= {x[2] for c in cases.values() for x in c["lines"]}
+    for name, case in cases.items():
+        got = run_mini.score(case, run_mini.FakeAI(case["lines"], case["short"], case["opening"]))
+        assert got["points"] == 100, (name, got["wrong"])
+    case = cases["cache"]
+    labels = [[s, t, {"conf": "k", "r": "k"}.get(label, label)] for s, t, label in case["lines"]]
+    worse = run_mini.score(case, run_mini.FakeAI(labels, False, []))
+    assert worse["wrong"]["private_missed"] == [9] and worse["wrong"]["kept_but_must_go"] and worse["wrong"]["short_wrong"]
+    assert worse["points"] < 80

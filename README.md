@@ -15,6 +15,7 @@ UI.
 Zoom recording / YouTube URL / uploaded file -> [ingest]
       -> [transcribe: reuse Zoom VTT / YouTube captions / uploaded .vtt, else WhisperX]
       -> [decide: LLM keep/remove + highlight score per sentence, re-rank, chapters]
+      -> [privacy: lines a company would not say in public are cut, or hold the meeting]
       -> [edl: snap to sentences and the source frame grid -> EDL + removed ranges]
       -> [deliver: final.mp4, removed.mp4, shorts, report, transcripts, bundle.zip]
 ```

@@ -330,10 +330,60 @@ that look like names and that nobody has settled are listed there: press "Yes, i
 right" or correct them. The list is in `data/state/glossary.json`, never in git; a
 meeting that was already edited keeps its words.
 
+**Private things said aloud.** In every meeting the AI marks the lines a company
+would not say in public, and rules look for amounts of money, passwords and keys,
+addresses, phone numbers and your own private words. A marked line goes with the
+rest of its sentence, out of the full video, the highlights, the Shorts, the topic
+cut, the caption track, the titles and descriptions, and the words other programs
+get. The job's page lists each one under "Private lines", with why. "This was fine"
+or "Private: cut it out" counts for that meeting only; "Make the videos again with
+your answers" uses what the AI already said, so it costs next to nothing. It works
+until something of the meeting is on YouTube. Only what is said is checked: a shared
+screen can still show something private. Publishing panel, "Private things said aloud":
+
+| Setting | Default | What it does |
+|---|---|---|
+| Lines a company would not say in public (`privacy_mode`) | `cut` | `cut`: taken out everywhere. `warn`: they stay in and are only listed. `off`: nobody looks |
+| When a line may be private, but it is not sure (`privacy_unsure`) | `hold` | `hold`: the meeting waits for your answer, and the line stays out of the highlights and Shorts. `cut`: taken out too. `keep`: let through |
+| Private: clients, money, pay, health, complaints, passwords, addresses, what somebody asks not to share (`privacy_clients`, `privacy_money`, `privacy_pay`, `privacy_health`, `privacy_people`, `privacy_secrets`, `privacy_contacts`, `privacy_asked`) | on | One switch per kind. Money means every amount, also a public price |
+| Your own private words (`private_words`) | empty | Names of clients and projects. Kept in `data/state`, never in git |
+| Seconds cut away around a private line (`privacy_margin_s`) | 0.3 (0-2) | The times of words are estimates; the margin makes sure no half word is left |
+
+**Second opinion on reels.** Before a reel is rendered another AI call reads only
+what a stranger would hear and see, and marks it. The same is done for the first
+minute of a topic cut. The verdict stands under the Short on the job's page. A call
+that fails means "not asked", never a stop. Publishing panel:
+
+| Setting | Default | What it does |
+|---|---|---|
+| A second AI that judges every reel (`critic_mode`) | `advise` | `advise`: only shown. `decide`: a reel it turns down is cut tighter or replaced by the next best moment, and a topic cut with a bad start is not made. `off`: nobody asks it |
+| Marks a reel needs (`critic_pass_pct`) | 70 % (0-100) | The weighted share of all marks |
+| Lowest mark for the opening, standing alone and the payoff (`critic_min_part`) | 3 (0-4) | Under it in one of the three it does not pass |
+| Weights (`critic_weight_opening`, `_alone`, `_payoff`, `_takeaway`, `_concrete`) | 25, 25, 20, 15, 15 | Only the proportions matter |
+| Most second opinions per meeting (`critic_max_calls`) | 4 | Reels and topic cuts together |
+
+**What the AI may cost.** Three limits in dollars, each with its own switch; there is
+no other limit in the program. Raising one or switching it off asks for a yes. Close
+to a limit the extras stop one after the other: the second opinion, then designed
+thumbnail cards and translations, then long descriptions. At the daily or monthly
+limit no new meeting starts, and the page and the autopilot's list say why; a meeting
+that is being edited is always finished. What was used stands in "AI costs". A model
+without a price there cannot be counted, and the page says so. Publishing panel:
+
+| Setting | Default | What it does |
+|---|---|---|
+| AI limit per month (`ai_monthly_cap_usd`, switch `ai_monthly_cap_on`) | $25, on | At the limit new meetings wait for the next month |
+| AI limit per day (`ai_daily_cap_usd`, switch `ai_daily_cap_on`) | $4, on | At the limit new meetings wait until midnight, the team's time |
+| AI limit per meeting (`ai_meeting_cap_usd`, switch `ai_meeting_cap_on`) | $1, on | Only stops the extras |
+| Extras stop from (`ai_near_cap_pct`) | 70 % of a limit (0-100) | The second opinion stops here, the others follow until the limit |
+| AI model that cuts the meetings (`ai_model`) | as in `.env` | The choices are Claude models with a known price; they count when `LLM_PROVIDER` is `anthropic` |
+| AI model for reels, for the second opinion, for texts (`reel_model`, `critic_model`, `texts_model`) | the same | One model per job, if you like |
+
 What other apps in the buddy hub get (Publishing panel, "Buddy hub"):
 
 | Setting | Default | What it does |
 |---|---|---|
+| Tell the hub what the AI cost every (`buddy_usage_minutes`) | 10 minutes (1-1440) | Only the model, the numbers and the job's id go along |
 | Share the names of the people who spoke (`buddy_share_speaker_names`) | off | Off: only how many people spoke is shared, and no name stays in the archive. On: the names go along |
 | Share the Shorts of Archive teams (`buddy_share_archive_reels`) | off | Off: Shorts of a team set to Archive (unlisted on YouTube) are not given to an app that posts in public |
 
