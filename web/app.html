@@ -1803,6 +1803,7 @@ async function poll(jobId) {
 
   if (job.status === "decided") {
     setBusy(false);
+    renderPrivate(jobId);
     renderPicks(jobId, true);
     return;
   }
@@ -1862,7 +1863,7 @@ function showPrivate(body) {
   });
   privateApply.style.display = body.changes && body.can_render ? "block" : "none";
   privateApply.disabled = false;
-  privateNote.textContent = !body.changes ? "" : body.can_render
+  privateNote.textContent = !body.changes ? "" : body.before_render ? "Your answers count when you press Render now." : body.can_render
     ? "The videos on the server are still the old ones. Making them again reuses what the AI already said."
     : "Something of this meeting is on YouTube or its files are gone, so the videos can't be made again here.";
   privateWrap.classList.toggle("visible", body.lines.length > 0);

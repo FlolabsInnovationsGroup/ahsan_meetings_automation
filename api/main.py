@@ -1444,7 +1444,9 @@ class PrivateAnswer(BaseModel):
 def _private_view(job: JobRecord) -> dict:
     found = private_lines.overview(get_settings().jobs_dir / job.job_id, ledger_uploads.source_of(job))
     return {**found, "can_render": not job.files_deleted and job.status in (JobStatus.DONE, JobStatus.SKIPPED_EMPTY)
-            and not already_on_youtube(ledger_uploads.source_of(job))}
+            and not already_on_youtube(ledger_uploads.source_of(job)),
+            # stopped at the AI's picks: the answers count once it is rendered
+            "before_render": job.status == JobStatus.DECIDED}
 
 
 @app.get("/jobs/{job_id}/private")

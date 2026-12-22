@@ -440,6 +440,7 @@ def test_this_was_fine_puts_a_line_back_for_that_meeting(world, monkeypatch):
     web = TestClient(api_main.app)
     view = web.get(f"/jobs/{job.job_id}/private").json()
     assert (view["open"], view["changes"], view["can_render"]) == (1, 0, True)
+    assert view["before_render"] is False
     price, slow = view["lines"]
     assert price["why"] == "money" and price["action"] == "cut" and slow["action"] == "hold"
 
