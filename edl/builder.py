@@ -193,8 +193,14 @@ def build_edl(
     min_gap_s: float | None = None,
     silences: list[tuple[float, float]] | None = None,
     silence_pad_s: tuple[float, float] | None = None,
+    never: list[tuple[float, float]] | None = None,
 ) -> EditDecisionList:
     """Turn keep/remove decisions into a validated EDL.
+
+    `never` (source seconds, sorted; frame grid only): stretches that are not in
+    the output whatever the rules below say (private lines, decide/privacy.py).
+    They win over everything: over a kept line that overlaps them, over joining
+    short gaps and short keeps, and over the "nothing was kept" fallback.
 
     Without `fps` this is the original seconds-based builder. With `fps` (v2)
     every boundary is additionally snapped to the source frame grid and the
@@ -249,7 +255,7 @@ def build_edl(
     else:
         edl = _finish_frame_edl(
             ranges, source_duration, parse_rate(fps), fade_frames, settings, min_segment_s, full_video_fallback,
-            total_frames, min_gap_s,
+            total_frames, min_gap_s, never or [],
         )
     # only the cuts that are still cuts (a short keep can be merged across one)
     kept = [(r.start, r.end) for r in edl.ranges]
@@ -346,9 +352,23 @@ def _fix_short_keeps(
     return fr, absorbed
 
 
+def _without(fr: list[tuple[int, int]], never, to_f, d: int) -> list[tuple[int, int]]:
+    """Keeps (frames) with the `never` stretches (seconds) taken out: each at least
+    as long as a dissolve needs, and what is left between two of them dropped when
+    it is too short to dissolve in and out of."""
+    cuts = []
+    for s, e in never:
+        a, b = to_f(s), to_f(e)
+        if b > a:
+            short = d + 1 - (b - a)
+            cuts.append((a - max(0, short), b))  # the gap grows into the line before it
+    left, _ = _subtract(fr, cuts)
+    return [(s, e) for s, e in left if e - s >= 2 * d] if len(left) > 1 else left
+
+
 def _finish_frame_edl(
     ranges, source_duration, fps: Fraction, d: int, settings, min_segment_s, full_video_fallback, total_frames,
-    min_gap_s,
+    min_gap_s, never=(),
 ) -> EditDecisionList:
     if d % 2:
         raise ValueError(f"fade_frames must be even, got {d}")
@@ -375,6 +395,8 @@ def _finish_frame_edl(
     fr, absorbed = _fix_short_keeps(fr, min_keep, min_gap, to_f(settings.removed_video_min_gap_s), total)
     merged_count += len(absorbed)
     merged_frames += sum(absorbed)
+    if never:
+        fr = _without(fr, never, to_f, d)
 
     fallback = False
     if not fr:
@@ -382,14 +404,16 @@ def _finish_frame_edl(
             return EditDecisionList(ranges=[], source_duration=source_duration, fps=rate_str(fps),
                                     fade_frames=d, total_frames=total)
         logger.warning("EDL ended up empty after filtering — falling back to full-video KEEP range")
-        fr = [(0, total)]
+        fr = _without([(0, total)], never, to_f, d) if never else [(0, total)]
+        if not fr:
+            raise ValueError("nothing is left of the recording once the private parts are out")
         fallback = True
 
     # A removed sliver at the very start/end shorter than h can't be seen
     # anyway — keep the file edge instead of cutting a few frames.
-    if fr[0][0] < h:
+    if fr[0][0] < h and not any(to_f(s) < fr[0][0] for s, _ in never):
         fr[0] = (0, fr[0][1])
-    if total - fr[-1][1] < h:
+    if total - fr[-1][1] < h and not any(to_f(e) > fr[-1][1] for _, e in never):
         fr[-1] = (fr[-1][0], total)
 
     edl = EditDecisionList(

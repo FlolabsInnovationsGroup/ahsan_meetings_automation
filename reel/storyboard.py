@@ -407,16 +407,6 @@ def build(data: dict, toks: list[_Tok], clip: ShortClip, *, min_s: float, max_s:
         k = bisect_left(kept, min(max(int(value), 1), n) - 1)
         return kept[k] if k < len(kept) else None
 
-    def reel_time(t: float) -> float:
-        acc = 0.0
-        for _, _, s, e in spans:
-            if t < s:
-                return acc
-            if t <= e:
-                return acc + t - s
-            acc += e - s
-        return acc
-
     boards: list[Board] = []
     raw_boards = data.get("boards")
     for raw in (raw_boards if isinstance(raw_boards, list) else [])[: 2 * MAX_BOARDS]:
@@ -430,13 +420,33 @@ def build(data: dict, toks: list[_Tok], clip: ShortClip, *, min_s: float, max_s:
         if board is not None:
             boards.append(board)
 
-    # one board at a time, each at least MIN_BOARD_S of the reel; the first
-    # starts with the first kept word
+    hook = _text(data.get("hook"), HOOK_CHARS, HOOK_WORDS, names, sentence=True)
+    takeaway = _text(data.get("takeaway"), TAKEAWAY_CHARS, TAKEAWAY_WORDS, names, sentence=True)
+    return Storyboard(
+        keep=keep, boards=_settled(boards, spans, toks[kept[0]].start),
+        hook=hook if hook and not said.unsaid(hook, spoken) else spoken_hook(clip, spoken),
+        takeaway="" if said.unsaid(takeaway, spoken) else takeaway)
+
+
+def _settled(boards: list[Board], spans, first_word: float) -> list[Board]:
+    """The boards in order: one at a time, each at least MIN_BOARD_S of the reel, the
+    first from the first kept word on, and every item on its own board."""
+
+    def reel_time(t: float) -> float:
+        acc = 0.0
+        for _, _, s, e in spans:
+            if t < s:
+                return acc
+            if t <= e:
+                return acc + t - s
+            acc += e - s
+        return acc
+
     end_t = reel_time(spans[-1][3])
     while boards:
         boards.sort(key=lambda b: b.start)
         boards = [b for k, b in enumerate(boards) if k == 0 or b.start > boards[k - 1].start]
-        boards[0].start = toks[kept[0]].start
+        boards[0].start = first_word
         length = [(reel_time(boards[k + 1].start) if k + 1 < len(boards) else end_t) - reel_time(b.start)
                   for k, b in enumerate(boards)]
         short = next((k for k, d in enumerate(length) if d < MIN_BOARD_S), None)
@@ -467,13 +477,48 @@ def build(data: dict, toks: list[_Tok], clip: ShortClip, *, min_s: float, max_s:
         for i in b.items:
             i.at = round(i.at, 3)
         b.start = round(b.start, 3)
+    return final
 
-    hook = _text(data.get("hook"), HOOK_CHARS, HOOK_WORDS, names, sentence=True)
-    takeaway = _text(data.get("takeaway"), TAKEAWAY_CHARS, TAKEAWAY_WORDS, names, sentence=True)
+
+# ------------------------------------------------------------------ cutting a plan shorter
+
+
+def kept_words(storyboard: Storyboard, toks: list[_Tok]) -> list[int]:
+    """The indexes of the words the reel keeps."""
+    return [i for i, t in enumerate(toks) if any(a <= (t.start + t.end) / 2 < b for a, b in storyboard.keep)]
+
+
+def trim(storyboard: Storyboard, clip: ShortClip, toks: list[_Tok], first: int, last: int, *, min_s: float,
+         max_s: float) -> Storyboard:
+    """The same plan from word `first` to word `last` only (reel/critic.py). The rules
+    of a plan still hold: whole sentences, and nothing on the picture that is not said
+    in what is left. Raises NotForReel when that can't be done."""
+    pairs = _merged([(i, i) for i in kept_words(storyboard, toks) if first <= i <= last])
+    if not pairs:
+        raise NotForReel(NO_SENTENCES)
+    pairs = _whole_sentences(pairs, toks, clip.start, clip.end, min_s, max_s)
+    spans = _spans(pairs, toks, clip.start, clip.end)
+    if not spans:
+        raise NotForReel(NO_SENTENCES)
+    kept = sorted({i for a, b, _, _ in spans for i in range(a, b + 1)})
+    spoken = said.Spoken(" ".join(toks[i].text for i in kept))
+    begin, end = toks[kept[0]].start, toks[kept[-1]].end
+    boards: list[Board] = []
+    for k, b in enumerate(storyboard.boards):
+        ends = storyboard.boards[k + 1].start if k + 1 < len(storyboard.boards) else float("inf")
+        if ends <= begin or b.start >= end:
+            continue
+        items = [Item(i.label, max(i.at, begin), i.icon, i.side) for i in b.items
+                 if i.at < end and not said.unsaid(i.label, spoken, strict=True)]
+        title = "" if said.unsaid(b.title, spoken, strict=True) else b.title
+        if ((b.kind == "number" and not (title and said.numbers_ok(b.value, spoken.text)))
+                or (b.kind == "quote" and not _word_set(b.title) <= _word_set(spoken.text))):
+            continue
+        boards.append(Board(b.kind, max(b.start, begin), items, title, b.value, b.loop, b.full))
     return Storyboard(
-        keep=keep, boards=final,
-        hook=hook if hook and not said.unsaid(hook, spoken) else spoken_hook(clip, spoken),
-        takeaway="" if said.unsaid(takeaway, spoken) else takeaway)
+        keep=[(round(s, 3), round(e, 3)) for _, _, s, e in spans], boards=_settled(boards, spans, begin),
+        hook=storyboard.hook if storyboard.hook and not said.unsaid(storyboard.hook, spoken) else spoken_hook(clip, spoken),
+        takeaway="" if said.unsaid(storyboard.takeaway, spoken) else storyboard.takeaway)
 
 
 def spoken_hook(clip: ShortClip, spoken: said.Spoken) -> str:

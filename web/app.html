@@ -688,6 +688,14 @@
           <button class="submit" id="renderBtn" type="button">Render now</button>
         </div>
 
+        <div class="picks" id="privateWrap">
+          <p class="picks-title">Private lines</p>
+          <p class="picks-summary" id="privateSummary"></p>
+          <div id="privateList"></div>
+          <button class="submit" id="privateApply" type="button" style="display:none">Make the videos again with your answers</button>
+          <p class="side-empty" id="privateNote" role="status"></p>
+        </div>
+
         <div class="result" id="result">
           <p class="marked-transcript-label">Final video</p>
           <p class="marked-transcript-legend" id="finalNote"></p>
@@ -1381,6 +1389,7 @@ async function launch(request) {
   topicsWrap.classList.remove("visible");
   markedTranscriptWrap.classList.remove("visible");
   picksEl.classList.remove("visible");
+  privateWrap.classList.remove("visible");
   chaptersWrap.classList.remove("visible");
   resetPublish();
   renderWarnings([]);
@@ -1781,6 +1790,7 @@ async function poll(jobId) {
   if (job.status === "skipped_empty") {
     // no one speaks in it: kept on the server, never cut or posted
     showError(job.error || "No meeting to post: nobody speaks in this recording.");
+    renderPrivate(jobId);
     setBusy(false);
     return;
   }
@@ -1802,6 +1812,7 @@ async function poll(jobId) {
     renderResults(job);
     resultEl.classList.add("visible");
     renderMarkedTranscript(jobId);
+    renderPrivate(jobId);
     renderPicks(jobId, false);
     renderChapters(jobId);
     loadPublish(jobId);
@@ -1809,6 +1820,100 @@ async function poll(jobId) {
   }
 
   pollTimer = setTimeout(() => poll(jobId), 3000);
+}
+
+// What the privacy pass found (GET /jobs/{id}/private), with a person's answers.
+const privateWrap = document.getElementById("privateWrap");
+const privateNote = document.getElementById("privateNote");
+const privateApply = document.getElementById("privateApply");
+const PRIVATE_DONE = {
+  cut: "cut out of every video, caption and text",
+  hold: "waits for you: it is in the full video, not in the highlights or Shorts",
+  keep: "may be private; left in, as your settings say",
+  warn: "left in, as your settings say",
+};
+let privateJob = null;
+
+function showPrivate(body) {
+  const list = document.getElementById("privateList");
+  const cut = body.lines.filter((l) => l.action === "cut").length;
+  document.getElementById("privateSummary").textContent = [
+    cut ? `${cut} line${cut === 1 ? " was" : "s were"} cut out.` : "",
+    body.open ? `${body.open} line${body.open === 1 ? "" : "s"} may be private: the meeting waits for your answer.` : "",
+    "Your answers count for this meeting only.",
+  ].filter(Boolean).join(" ");
+  list.textContent = "";
+  body.lines.forEach((l) => {
+    const row = sideEl("div", "side-row");
+    row.appendChild(sideEl("div", "what", `"${l.text}"`));
+    row.appendChild(sideEl("div", "when", `${clock(l.start)} · ${l.speaker ? l.speaker + " · " : ""}${l.why}${l.sure ? "" : " (not sure)"}`));
+    const waits = l.action === "hold" && !l.answer;
+    row.appendChild(sideEl("div", "state" + (waits ? " attention" : ""), PRIVATE_DONE[l.action] || l.action));
+    const acts = sideEl("div", "acts");
+    if (l.answer) {
+      row.appendChild(sideEl("div", "state done", l.answer === "fine" ? "You said: this was fine" : "You said: this is private"));
+      sideButton(acts, "Take that back", () => answerPrivate([l.id], null));
+    } else {
+      sideButton(acts, "This was fine", () => answerPrivate([l.id], "fine"));
+      if (l.action !== "cut") sideButton(acts, "Private: cut it out", () => answerPrivate([l.id], "private"));
+    }
+    row.appendChild(acts);
+    list.appendChild(row);
+  });
+  privateApply.style.display = body.changes && body.can_render ? "block" : "none";
+  privateApply.disabled = false;
+  privateNote.textContent = !body.changes ? "" : body.can_render
+    ? "The videos on the server are still the old ones. Making them again reuses what the AI already said."
+    : "Something of this meeting is on YouTube or its files are gone, so the videos can't be made again here.";
+  privateWrap.classList.toggle("visible", body.lines.length > 0);
+}
+
+async function renderPrivate(jobId) {
+  privateJob = jobId;
+  try {
+    const res = await fetch(`/jobs/${jobId}/private`);
+    if (res.ok && privateJob === jobId) showPrivate(await res.json());
+  } catch (e) {
+    /* an older job has no list */
+  }
+}
+
+async function privateSend(path, payload) {
+  let res, body;
+  try {
+    res = await fetch(`/jobs/${privateJob}/private${path}`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: payload ? JSON.stringify(payload) : undefined });
+    body = await res.json().catch(() => ({}));
+  } catch (e) {
+    privateNote.textContent = "Can't reach the server: " + e.message;
+    return null;
+  }
+  if (!res.ok) { privateNote.textContent = detailText(body) || startErrorMessage(res.status, body); return null; }
+  return body;
+}
+
+async function answerPrivate(lines, answer) {
+  const body = await privateSend("", { lines, answer });
+  if (body) showPrivate(body);
+}
+
+privateApply.addEventListener("click", async () => {
+  privateApply.disabled = true;
+  const body = await privateSend("/apply");
+  if (!body) { privateApply.disabled = false; return; }
+  privateWrap.classList.remove("visible");
+  resultEl.classList.remove("visible");
+  setBusy(true);
+  poll(privateJob);
+});
+
+function criticText(c) {
+  if (!c || !c.state) return "";
+  if (c.state === "not_checked") return `Second opinion: not asked (${c.reason}).`;
+  const marks = `${c.percent}%`;
+  if (c.state === "pass") return `Second opinion: good (${marks}).`;
+  return c.state === "fix" ? `Second opinion (${marks}): ${c.decided ? "cut tighter, as it asked" : "would cut it tighter"}; it ${c.reason}.`
+    : `Second opinion (${marks}): would not post it; it ${c.reason}.` + (c.unclear ? ` Unclear: ${c.unclear}` : "");
 }
 
 function artifactUrl(jobId, name, download) {
@@ -1937,6 +2042,7 @@ async function loadShortTitles(jobId, available) {
     const list = await res.json();
     shortsGrid.querySelectorAll("figure").forEach((fig) => {
       const item = list.find((s) => s.file === fig.dataset.name);
+      if (item && criticText(item.critic)) fig.querySelector("figcaption").appendChild(sideEl("div", "hint", criticText(item.critic)));
       if (!item || !item.title) return;
       const title = document.createElement("div");
       title.textContent = item.title;
@@ -2945,6 +3051,10 @@ const PUB_CATEGORIES = [["28", "Science & Technology"], ["27", "Education"], ["2
   ["24", "Entertainment"], ["25", "News & Politics"], ["26", "Howto & Style"], ["20", "Gaming"], ["10", "Music"],
   ["1", "Film & Animation"], ["2", "Autos & Vehicles"], ["15", "Pets & Animals"], ["17", "Sports"],
   ["19", "Travel & Events"], ["23", "Comedy"]];
+// the Claude models of decide/pricing.py, dollars per million tokens (in / out)
+const AI_MODELS = (same) => [["", same], ["claude-sonnet-5-6", "Claude Sonnet 5.6 ($2 / $10)"], ["claude-sonnet-5-5", "Claude Sonnet 5.5 ($2 / $10)"],
+  ["claude-opus-5-6", "Claude Opus 5.6 ($4 / $20)"], ["claude-opus-5-5", "Claude Opus 5.5 ($4 / $20)"],
+  ["claude-haiku-5-5", "Claude Haiku 5.5 ($0.10 / $0.50)"], ["claude-haiku-4-5", "Claude Haiku 4.5 ($1 / $5)"]];
 // [heading, [[name, kind, label, help, options]]]; kind: check | number | text | area | select
 const PUB_GROUPS = [
   ["When videos go public", [
@@ -3057,6 +3167,47 @@ const PUB_GROUPS = [
     ["playlist_shorts_template", "text", "Shorts playlist name", "Must contain {series} once (the team name); no < or >."],
     ["playlist_cuts_template", "text", "Topic-cuts playlist name", "Must contain {series} once (the team name); no < or >."],
   ]],
+  ["Private things said aloud", [
+    ["privacy_mode", "select", "Lines a company would not say in public", "Looked for in every meeting, by the AI and by rules. Cut: they are taken out of the videos, captions, titles and descriptions. Only tell me: they stay in and are listed on the job's page. Off: nobody looks.",
+      [["cut", "Cut them out (recommended)"], ["warn", "Leave them in, only tell me"], ["off", "Don't look for them"]]],
+    ["privacy_unsure", "select", "When a line may be private, but it is not sure", "Hold: the meeting waits until you have answered, and the line stays out of the highlights and Shorts. Cut: it is taken out like the others. Let through: it stays in and is listed.",
+      [["hold", "Hold the meeting for me (recommended)"], ["cut", "Cut it out"], ["keep", "Let it through"]]],
+    ["privacy_clients", "check", "Private: clients", "A client in trouble, or what a named client said, wants or pays."],
+    ["privacy_money", "check", "Private: money", "Every amount of money, and budgets, debts and invoices. Public prices are cut as well, because a rule can't tell them apart."],
+    ["privacy_pay", "check", "Private: pay", "What a person earns or asks for."],
+    ["privacy_health", "check", "Private: health and private life", "Somebody's health or family matters."],
+    ["privacy_people", "check", "Private: complaints about a person", "Also how well somebody works."],
+    ["privacy_secrets", "check", "Private: passwords and keys", "A password, key, code or login read out loud."],
+    ["privacy_contacts", "check", "Private: addresses and phone numbers", "Email and home addresses, phone numbers."],
+    ["privacy_asked", "check", "Private: what somebody asks not to share", "\"Don't share this\", \"off the record\". The lines around it are shown to you, as they may be what was meant."],
+    ["private_words", "area", "Your own private words", "Names of clients and projects, separated by commas or lines. A sentence with one of them is private, and none of them stands in a title or description. Kept on the server only."],
+    ["privacy_margin_s", "number", "Seconds cut away around a private line", "0-2. The times of words are estimates; a little more on both sides makes sure no half word is left."],
+  ]],
+  ["Second opinion on reels", [
+    ["critic_mode", "select", "A second AI that judges every reel before it is made", "It reads only what a stranger would hear and see. Advise: its verdict is shown beside the reel, nothing else happens. Decide: a reel it turns down is cut tighter or replaced by the next best moment, and a topic cut with a bad start is not made. Off: nobody asks it.",
+      [["advise", "Advise only (recommended to start with)"], ["decide", "Let it decide"], ["off", "Off"]]],
+    ["critic_pass_pct", "number", "Marks a reel needs (%)", "0-100. The share of all marks, weighted as below."],
+    ["critic_min_part", "number", "Lowest mark for the opening, standing alone and the payoff", "0-4. Under this in one of the three it does not pass, whatever the total."],
+    ["critic_weight_opening", "number", "Weight: the first two seconds", "0-100. How much each mark counts; only the proportions matter."],
+    ["critic_weight_alone", "number", "Weight: makes sense without the meeting", "0-100."],
+    ["critic_weight_payoff", "number", "Weight: gets to its point", "0-100."],
+    ["critic_weight_takeaway", "number", "Weight: something to take away", "0-100."],
+    ["critic_weight_concrete", "number", "Weight: an example, a number, an object", "0-100."],
+    ["critic_max_calls", "number", "Most second opinions per meeting", "Reels and topic cuts together. Each costs about a cent or less."],
+  ]],
+  ["What the AI may cost", [
+    ["ai_monthly_cap_on", "check", "Limit per month", "Off: no limit per month."],
+    ["ai_monthly_cap_usd", "number", "AI limit per month ($)", "At the limit no new meeting is started until the next month; one that is being edited is finished. Raising it asks for a yes."],
+    ["ai_daily_cap_on", "check", "Limit per day", "Off: no limit per day."],
+    ["ai_daily_cap_usd", "number", "AI limit per day ($)", "At the limit new meetings wait until midnight, the team's time."],
+    ["ai_meeting_cap_on", "check", "Limit per meeting", "Off: no limit per meeting."],
+    ["ai_meeting_cap_usd", "number", "AI limit per meeting ($)", "A meeting is always finished. Close to this limit it goes without the extras: first the second opinion, then designed thumbnail cards and translations, then long descriptions."],
+    ["ai_near_cap_pct", "number", "Extras stop from (% of a limit)", "0-100. At this share the second opinion stops; the other extras follow one by one until the limit."],
+    ["ai_model", "select", "AI model that cuts the meetings", "It decides what is kept, scores the moments and writes the chapters. By far the most of the cost.", AI_MODELS("As set up on the server")],
+    ["reel_model", "select", "AI model that plans the reels", "What to keep of a reel and what to draw.", AI_MODELS("The same as above")],
+    ["critic_model", "select", "AI model for the second opinion", "Another model than the one that chose sees other things.", AI_MODELS("The same as the one that cuts")],
+    ["texts_model", "select", "AI model for descriptions, cards and translations", "Used when a video is uploaded.", AI_MODELS("The same as the one that cuts")],
+  ]],
   ["Private meetings", [
     ["pull_back_days", "number", "Take down videos posted in the last (days)", "0-3650, 0 = no limit. A video of a meeting that is now on the never-post list, or of a team set to Never, is made private when it went up within this many days. An older one is listed at the top of the Autopilot panel for you to make private."],
   ]],
@@ -3101,6 +3252,7 @@ const PUB_GROUPS = [
     ["buddy_stats_limit", "number", "Videos in a stats list", "1-500. How many videos a stats list answers with when the buddy names no number."],
     ["buddy_meeting_topics", "number", "Topics listed per meeting", "1-30. The most topics shared for one meeting."],
     ["buddy_share_speaker_names", "check", "Share the names of the people who spoke", "Off: other buddies only learn how many people spoke, and no name is kept once the meeting's files are gone. On: the names go along, so the Growth buddy can show results by speaker."],
+    ["buddy_usage_minutes", "number", "Tell the hub what the AI cost every (minutes)", "1-1440. Only the model, the numbers and the job's id go along."],
     ["buddy_share_archive_reels", "check", "Share the Shorts of Archive teams", "A team set to Archive goes on YouTube unlisted. Off: its Shorts are not given to the Social buddy, which posts in public. On: they are."],
   ]],
 ];
@@ -3136,7 +3288,7 @@ function pubBuild() {
         el = sideEl("select");
         options.forEach(([v, t]) => { const o = sideEl("option", "", t); o.value = v; el.appendChild(o); });
       } else if (kind === "area") {
-        el = sideEl("textarea"); el.rows = 3; el.maxLength = 1000; el.spellcheck = false;
+        el = sideEl("textarea"); el.rows = 3; el.maxLength = name === "private_words" ? 5000 : 1000; el.spellcheck = false;
       } else {
         el = sideEl("input"); el.type = kind === "check" ? "checkbox" : kind;
         if (kind === "number") { el.step = "any"; el.inputMode = "decimal"; }
@@ -3163,7 +3315,7 @@ function pubBuild() {
     if (!pubDefaults) return;
     // The links, language and category are the owner's own content, not a
     // recommendation, so resetting the schedule must not wipe them.
-    const keep = ["links_text", "language", "category_id", "series_mode", "translation_languages", "shorts_end_line",
+    const keep = ["links_text", "private_words", "language", "category_id", "series_mode", "translation_languages", "shorts_end_line",
       "playlist_full_template", "playlist_shorts_template", "playlist_cuts_template"];
     pubFill(Object.fromEntries(Object.entries(pubDefaults).filter(([k]) => !keep.includes(k))));
     pubStatus.textContent = "Recommended settings filled in (your links, language and category are kept). Press Save to keep them.";
@@ -3236,13 +3388,24 @@ async function savePublishing() {
     else changes[name] = el.value;
   }));
   let res, body;
-  try {
-    res = await fetch("/publishing/settings", {
+  const send = async (yes) => {
+    res = await fetch("/publishing/settings" + (yes ? "?confirmed=true" : ""), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(changes),
     });
     body = await res.json().catch(() => ({}));
+  };
+  try {
+    await send(false);
+    // an AI limit was raised or switched off: only with a yes
+    if (res.status === 409 && body.needs_yes) {
+      if (!window.confirm(`The AI may then cost more:\n\n${body.needs_yes.join("\n")}\n\nSave this?`)) {
+        pubStatus.textContent = "Nothing was saved.";
+        return;
+      }
+      await send(true);
+    }
   } catch (e) {
     pubStatus.textContent = "Can't reach the server: " + e.message;
     return;
@@ -4003,6 +4166,13 @@ urlInput.addEventListener("keydown", (e) => {
     document.getElementById("costsCount").textContent = `· ${usd(t.ai_usd)} in ${days} day${days === 1 ? "" : "s"}`;
     body.appendChild(sideEl("div", "cost-total", usd(t.ai_usd)));
     body.appendChild(sideEl("p", "side-empty", `${r.range.start} to ${r.range.end}, today included`));
+    const b = r.budget || {};
+    [b.daily, b.monthly].filter(Boolean).forEach((x) => body.appendChild(line(
+      `Of the ${x.label}`, x.limit_usd === null ? `${usd(x.spent_usd)}, no limit` : `${usd(x.spent_usd)} of ${usd(x.limit_usd)}`, x.state === "reached")));
+    if (b.text) body.appendChild(sideEl("p", "cost-warn", b.text));
+    if (b.not_counted && b.not_counted.length) {
+      body.appendChild(sideEl("p", "cost-warn", `The limits can't count ${b.not_counted.join(", ")}: its price is not known. Add it below.`));
+    }
     body.appendChild(line("AI calls", `${num(t.calls)} (${num(t.input_tokens)} in / ${num(t.output_tokens)} out tokens)`));
     body.appendChild(line("Meetings", String(r.meetings.count)));
     if (r.meetings.count) body.appendChild(line("Per meeting", usd(r.meetings.avg_usd)));

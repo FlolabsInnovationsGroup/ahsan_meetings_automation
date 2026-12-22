@@ -27,6 +27,8 @@ from pathlib import Path
 from core import ai_notes
 from core.config import get_settings
 from core.logging import get_logger
+from costs import budget
+from decide import privacy
 
 logger = get_logger(__name__)
 
@@ -175,7 +177,7 @@ def meeting_text(job, limit: int) -> str:
         rows = [r for r in clean["lines"] if isinstance(r, dict) and r.get("section", "meeting") != "highlights"]
     if not rows:
         segs = _read_json(folder / "segments.json")
-        rows = [r for r in segs if isinstance(r, dict)] if isinstance(segs, list) else []
+        rows = privacy.public_rows(folder, [r for r in segs if isinstance(r, dict)]) if isinstance(segs, list) else []
     parts = [str(r.get("text") or "").strip() for r in rows]
     parts = [p for p in parts if p]
     total = sum(len(p) + 1 for p in parts)
@@ -238,9 +240,9 @@ def ask(job, *, kind: str, title: str, team: str, text: str, chapters: list[str]
     """The raw answer of the one AI call ("" on any failure). Cost is recorded
     under "ai:description:<job>:<video>"."""
     try:
-        from decide.gemini_client import make_caller
+        from decide.gemini_client import make_texts_caller
 
-        caller = caller or make_caller()
+        caller = caller or make_texts_caller()
         payload = json.dumps({"kind": {"full": "full meeting", "topic": "topic cut of a meeting",
                                        "short": "short clip of a meeting"}[kind],
                               "title": title, "team": team, "chapters": chapters[:40], "said": text},
@@ -257,9 +259,10 @@ def ask(job, *, kind: str, title: str, team: str, text: str, chapters: list[str]
                 used = _usage_since(before, _usage_now(caller))
                 if used.get("calls"):
                     try:
-                        from costs.record import record_call
+                        from costs.record import model_of_caller, record_call
 
-                        record_call(f"ai:description:{job_id}:{kind}", used, job_id=job_id, meeting=meeting)
+                        record_call(f"ai:description:{job_id}:{kind}", used, job_id=job_id, meeting=meeting,
+                                    **model_of_caller(caller))
                     except Exception as exc:  # noqa: BLE001 - the meter must not break a description
                         logger.warning("long description: cost not recorded (%s)", type(exc).__name__)
 
@@ -298,6 +301,9 @@ def body_for(job, *, kind: str, index: int | None = None, title: str, team: str,
         body = clean_body(cached["body"], kind=kind, title=title, names=names, notes=notes)  # re-checked: the lists may have grown
         if body:
             return body
+    if not budget.allows("description", _job_id(job)):
+        logger.info("long description: no room in the AI budget; %s of job %s gets the template summary", key, _job_id(job))
+        return ""
     raw = ask(job, kind=kind, title=title, team=team, text=text, chapters=chapters, meeting=meeting, caller=caller,
               notes=notes)
     body = clean_body(raw, kind=kind, title=title, names=names, notes=notes) if raw else ""

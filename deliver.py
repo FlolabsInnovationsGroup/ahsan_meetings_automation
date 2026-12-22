@@ -39,6 +39,7 @@ from core.logging import get_logger
 from core.models import ArtifactInfo, JobRecord, JobStatus, Moment, RenderManifest, Word
 from core.timeline import parse_rate
 from core.version import PIPELINE_VERSION
+from decide import privacy
 from decide.chapters import ChapterResult, finalize_chapters, format_chapters
 from decide.pricing import estimate_cost_usd
 from outputs import RenderInputs, RenderOutputs, render_outputs
@@ -155,7 +156,7 @@ def deliver(job: JobRecord, update: Callable[[JobRecord], None], inp: DeliverInp
                  "style": r.style, "layout": r.layout_kind, "gain_db": r.gain_db,
                  "length_type": r.clip.length_type,
                  "screen_hook_shown": r.hook_text if r.style in ("new", "reel") else "",
-                 "trimmed_s": r.trimmed_s, "speech_s": r.speech_s}
+                 "trimmed_s": r.trimmed_s, "speech_s": r.speech_s, "critic": r.critic or None}
                 for row, r in zip(shorts_rows, out.shorts, strict=True)])
             job.artifacts["shorts/shorts.json"] = ArtifactInfo(path="shorts/shorts.json", kind="json")
 
@@ -359,7 +360,7 @@ def shorts_manifest_rows(shorts_rows, clips, words: list[Word], results=None,
                    speech_s=r.speech_s, clean_file=r.clean_path.name if r.clean_path else None,
                    clean_problem=r.clean_problem, on_camera=r.layout_metrics.get("on_camera"),
                    quality_state=r.quality_state or None, quality_notes=list(r.quality_notes),
-                   own_score=(own_scores or {}).get(r.clip.moment_id))
+                   own_score=(own_scores or {}).get(r.clip.moment_id), critic=r.critic or None)
     return rows
 
 
@@ -407,6 +408,7 @@ def _manifest(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, highlights
             "merged_back_count": inp.render.edl.merged_gap_count,
             "merged_back_s": round(inp.render.edl.merged_gap_seconds, 3),
         },
+        "private": {"lines_cut": job.private_cut, "lines_to_answer": job.private_open},
         "warnings": job.warnings,
         "stage_timings": job.stage_timings,
         "llm_usage": job.llm_usage,
@@ -592,7 +594,7 @@ def _topic_cuts(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, chapters
     A cut that cannot be made (an update is waiting to restart the app, the disk
     is short, the render fails) is skipped or marked failed with a warning: this
     never fails the job."""
-    from decide.topics import pick_cuts
+    from decide.topics import OPEN_MIN_S, pick_cuts
     from publish import series
     from publish.settings import current as publishing
 
@@ -604,6 +606,9 @@ def _topic_cuts(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, chapters
             return []
         with _stage(job, "render_topic"):
             cuts = pick_cuts(out.cleaned, chapters, inp.moments, cfg, segments=inp.segments)
+            for cut in cuts:  # the opening is cut from the recording itself: it stops at a private line
+                window = privacy.clear_of(*cut.open_span, inp.render.private) if cut.open_span else None
+                cut.open_span = window if window and window[1] - window[0] >= OPEN_MIN_S else None
             rows = [_one_topic_cut(job, inp, out, cut, chapters, clean_words, update) for cut in cuts]
             return [row for row in rows if row is not None]
     except Exception as exc:
@@ -674,6 +679,13 @@ def _one_topic_cut(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, cut, 
     text = (clip_text(clean_words, cut.cleaned_start_s, cut.cleaned_end_s, room)
             or clip_text(inp.render.words, start_s, end_s, room))
     card_title = _card_title(job, cut, text)
+    verdict = _second_opinion(inp.render, cut, number, text, clean_words)
+    if verdict.get("decided"):
+        job.artifacts[name] = ArtifactInfo(path=name, status="skipped", reason=f"the second opinion: it {verdict['reason']}")
+        job.warnings.append(f"topic cut {number} not made: the second opinion says it {verdict['reason']}")
+        return None
+    if verdict.get("state") == "drop":
+        job.warnings.append(f"topic cut {number}: the second opinion would not post it: it {verdict['reason']}")
     try:
         result = render_topic_cut(
             inp.render, cut, card_title, describe.series_label(job), target, work, find_font(),
@@ -709,9 +721,22 @@ def _one_topic_cut(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, cut, 
         "own_score": best.raw_score,
         "stands_alone": best.stands_alone,
         "category": best.category,
+        "critic": verdict or None,
         "thumb_src_s": round(cut.thumb_src_s, 3),
         "text": text,
     }
+
+
+OPENING_S = 60.0  # how much of a topic cut the second opinion reads
+
+
+def _second_opinion(render: RenderInputs, cut, number: int, text: str, clean_words: list[Word]) -> dict:
+    """The critic on how a topic cut starts: its cold open and its first minute. {} when it is switched off."""
+    if render.critic is None:
+        return {}
+    opening = clip_text(render.words, *cut.open_span) if cut.open_span else ""
+    first = clip_text(clean_words, cut.cleaned_start_s, min(cut.cleaned_start_s + OPENING_S, cut.cleaned_end_s))
+    return render.critic.topic(number, cut.title, opening, first or text[:900]).as_dict()
 
 
 def _topic_thumbnails(job: JobRecord, job_dir: Path, source, topics: list[dict]) -> None:

@@ -29,6 +29,7 @@ from pathlib import Path
 
 from core.config import get_settings
 from core.logging import get_logger
+from costs import budget
 
 from .describe import (
     _ANY_NUMBER,
@@ -223,14 +224,18 @@ def localizations(title: str, description: str, langs: list[str], *, cache_key: 
     if not langs or not (title or "").strip():
         return {}
     try:
-        from decide.gemini_client import llm_model, make_caller
+        from decide.gemini_client import llm_model, make_texts_caller, model_of
 
-        model = getattr(caller, "model", None) or llm_model(get_settings())
+        settings = get_settings()
+        model = getattr(caller, "model", None) or (
+            model_of("texts") if settings.llm_provider.strip().lower() == "anthropic" else llm_model(settings))
         path = _cache_path(title, description, langs, str(model))
         cached = _read_cache(path)
         if cached is not None:
             return {k: v for k, v in cached.items() if k in langs and isinstance(v, dict)}
-        caller = caller or make_caller()
+        if not budget.allows("translation", job_id):
+            return {}
+        caller = caller or make_texts_caller()
         body, kept = _split(description, links_text)
         keep = sorted(protected_tokens(f"{title}\n{body}", series))
         payload = json.dumps({"languages": langs, "KEEP": keep, "title": title, "description": body},
@@ -247,8 +252,9 @@ def localizations(title: str, description: str, langs: list[str], *, cache_key: 
                 used = _usage_since(before, _usage_now(caller))
                 if cache_key and used.get("calls"):
                     try:
-                        from costs.record import record_call
-                        record_call(f"ai:translate:{cache_key}", used, job_id=job_id, meeting=meeting)
+                        from costs.record import model_of_caller, record_call
+                        record_call(f"ai:translate:{cache_key}", used, job_id=job_id, meeting=meeting,
+                                    **model_of_caller(caller))
                     except Exception as exc:  # noqa: BLE001 - the meter must not break an upload
                         logger.warning("translations: cost not recorded (%s)", type(exc).__name__)
             result: dict[str, dict[str, str]] = {}

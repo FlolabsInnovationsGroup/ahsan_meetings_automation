@@ -87,7 +87,7 @@ def _fixture(tmp_path, monkeypatch, *, tier="public", deploying=False, **setting
     job_dir.mkdir(parents=True, exist_ok=True)
     words = [Word(word="Sensors", start=2.0, end=3.0, speaker="A"), Word(word="drift.", start=3.0, end=4.0, speaker="A"),
              Word(word="outside", start=29.0, end=29.5, speaker="A")]
-    inp = deliver.DeliverInputs(render=SimpleNamespace(job_dir=job_dir, words=words), moments=[_moment()], segments=[])
+    inp = deliver.DeliverInputs(render=SimpleNamespace(job_dir=job_dir, words=words, private=[], critic=None), moments=[_moment()], segments=[])
     manifest = RenderManifest(kind="full", fps="30", width=640, height=360,
                               pieces=[RenderPiece(src_start_frame=0, src_end_frame=900, out_start_frame=0)])
     out = SimpleNamespace(cleaned=manifest, loudness_gain_db=2.5, full_hd=True)
@@ -160,7 +160,7 @@ def test_the_manifest_row_has_the_agreed_shape(tmp_path, monkeypatch):
     assert set(row) == {"file", "source_start", "source_end", "cleaned_start", "cleaned_end", "duration_s", "open_s",
                         "card_s", "title", "card_title", "hook", "screen_hook", "chapters", "best_score", "own_score",
                         "stands_alone",
-                        "category", "thumb_src_s", "text"}
+                        "category", "critic", "thumb_src_s", "text"}
     assert row["file"] == "topic/topic_01.mp4"
     assert (row["source_start"], row["source_end"]) == (2.0, pytest.approx(700 / 30, abs=1e-3))
     assert (row["cleaned_start"], row["cleaned_end"]) == (10.0, 30.0)

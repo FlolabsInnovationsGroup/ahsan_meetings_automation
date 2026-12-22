@@ -81,5 +81,9 @@ class PlatformClient:
                 raise EventRefused(exc.message) from exc
             raise
 
+    def report_usage(self, usage: dict) -> None:
+        """What some AI calls cost. The same `usage_id` twice counts once."""
+        self._send("POST", f"{API}/platform/usage", json=usage)
+
     def jwks(self) -> dict:
         return self._send("GET", "/hub/.well-known/jwks.json", auth=False).json()

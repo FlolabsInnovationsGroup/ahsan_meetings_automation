@@ -18,6 +18,7 @@ from pathlib import Path
 
 from core.models import RemovedRange, RenderManifest, Word
 from core.timeline import fmt_clock, parse_rate
+from decide.prompts import REMOVAL_LABELS
 from slice.transcript import MIN_OVERLAP_S, merge_spans
 
 
@@ -79,6 +80,13 @@ def removed_entries(removed: list[RemovedRange], words: list[Word], removed_mani
     return entries
 
 
+def nothing_said(e: RemovedEntry) -> str:
+    """What stands where an entry has no words."""
+    if e.reason == REMOVAL_LABELS["confidential"]:
+        return "private: the words are only on the meeting's page"
+    return "no one speaking" if e.silence else "no speech"
+
+
 def _kept_s(w: Word, removed: list[RemovedRange], starts: list[float]) -> float:
     """Seconds of the word that are NOT removed (the removed ranges are the
     exact complement of the kept ones)."""
@@ -129,7 +137,7 @@ def write_removed_transcript(txt_path: Path, json_path: Path, entries: list[Remo
         where = f"  [in removed.mp4 at {fmt_clock(e.removed_video_at)}]" if e.removed_video_at is not None else ""
         body.append(f"[{_span(e.start, e.end)}] ({e.duration:.1f}s) {e.reason or 'removed'}{where}")
         if not e.lines:
-            body.append("    (no one speaking)" if e.silence else "    (no speech)")
+            body.append(f"    ({nothing_said(e)})")
         speaker = None
         for line in e.lines:
             who = _who(line["speaker"]) if line["speaker"] != speaker else ""

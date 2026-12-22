@@ -9,6 +9,7 @@ from dataclasses import asdict
 from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache, partial
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -61,6 +62,8 @@ from core.models import (
 from core.naming import FINAL_KEY, download_stem
 from core.proc import run_checked
 from core.version import PIPELINE_VERSION
+from costs import budget
+from decide import privacy as private_lines
 from ingest import zoom
 from ingest.store import store_transcript, store_video, title_from_filename
 from ledger import prefs
@@ -245,6 +248,15 @@ def _busy_response() -> JSONResponse:
     )
 
 
+def _over_budget() -> JSONResponse | None:
+    """The answer when the AI limit of the day or month is reached: nothing new starts."""
+    why = budget.new_work()
+    if why is None:
+        return None
+    wait = max(60, int((datetime.fromisoformat(why["until"]) - datetime.now(UTC)).total_seconds()))
+    return _error_response(429, "ai_budget", why["text"], retryable=True, retry_after_s=wait)
+
+
 def _has_capacity() -> bool:
     max_depth = get_settings().max_queue_depth
     return max_depth <= 0 or job_queue.depth() < max_depth
@@ -352,6 +364,18 @@ def _can_continue(job: JobRecord) -> bool:
     return bool(job.source_path) and Path(job.source_path).is_file()
 
 
+def _render_again(job_id: str) -> str:
+    """Make a finished job's videos again from what it saved: "started", "busy" or "gone"."""
+    with _zoom_submit_lock:
+        job = _safe_get_job(job_id)
+        if (job is None or job.files_deleted or job.status not in (JobStatus.DONE, JobStatus.FAILED, JobStatus.SKIPPED_EMPTY)
+                or not (get_settings().jobs_dir / job_id / "segments.json").is_file()):
+            return "gone"
+        if job.youtube_busy or not _has_capacity():
+            return "busy"
+        return "started" if _run_again(job) else "busy"
+
+
 def _continue_job(job_id: str) -> str:
     """Start a failed job again from what it saved: "started", "busy" or "gone"."""
     with _zoom_submit_lock:
@@ -372,6 +396,7 @@ autopilot_engine = Engine(Hooks(
     retire_job=_retire_job,
     continue_job=_continue_job,
     can_continue=_can_continue,
+    render_again=_render_again,
 ))
 autopilot_loop.set_engine(autopilot_engine)
 
@@ -465,6 +490,8 @@ def create_job(
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if (refused := _over_budget()) is not None:
+        return refused
     if not _has_capacity():
         return _busy_response()
     job_id = uuid.uuid4().hex
@@ -499,6 +526,8 @@ async def create_youtube_job(body: YoutubeJobRequest):
     url = body.url.strip()
     if not url:
         raise HTTPException(status_code=400, detail="url is required")
+    if (refused := _over_budget()) is not None:
+        return refused
     if not _has_capacity():
         return _busy_response()
 
@@ -607,6 +636,8 @@ def create_zoom_job(body: ZoomJobRequest):
         existing = _find_zoom_job(meeting_uuid, options_hash) or _autopilot_job(meeting_uuid)
         if existing is not None:
             return _zoom_job_response(existing, deduplicated=True)
+        if (refused := _over_budget()) is not None:
+            return refused
         if not _has_capacity():
             return _busy_response()
         info = zoom.meeting_info(meeting, choice)
@@ -788,8 +819,13 @@ def _open_problems() -> list[dict]:
                    "text": f"The hub refused {len(parked)} message(s) of the Editor; they are kept and offered again "
                            f"when the Editor joins the hub anew. The first reason: {parked[0]['reason']}"}
 
+    def ai_budget():
+        why = budget.new_work()
+        if why:
+            yield {"kind": "ai_budget", "since": None, "url": None, "text": why["text"]}
+
     found = []
-    for source in (taken_back, unreadable, refused_events):
+    for source in (taken_back, unreadable, refused_events, ai_budget):
         try:
             found.extend(source())
         except Exception:
@@ -1104,12 +1140,18 @@ _PUBLISHING_BODY = Body(...)
 
 
 @app.post("/publishing/settings")
-def set_publishing_settings(changes: dict = _PUBLISHING_BODY) -> dict:
+def set_publishing_settings(changes: dict = _PUBLISHING_BODY, confirmed: bool = False):
     """Saves the changed choices; a refused value answers 400 in plain words
-    and nothing is saved."""
+    and nothing is saved. Raising an AI limit or switching it off needs a yes:
+    without ?confirmed=true it answers 409 with what it would change."""
     from publish import settings as publishing_settings
 
     try:
+        more = budget.loosened(publishing_settings.current(), publishing_settings.checked(changes))
+        if more and not confirmed:
+            return JSONResponse(status_code=409, content={
+                "error_code": "needs_yes", "needs_yes": more,
+                "detail": "The AI may then cost more: " + "; ".join(more) + ". Nothing was saved yet."})
         publishing_settings.save(changes)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1377,6 +1419,8 @@ def edit_job_again(job_id: str) -> dict:
         return {"ok": True, "autopilot": True}
     if already_on_youtube(f"zoom:{meeting_uuid}"):
         raise HTTPException(status_code=409, detail="Its videos are already on YouTube, so it can't be edited again here.")
+    if (refused := _over_budget()) is not None:
+        return refused
     _retire_job(job_id)
     try:
         new_id = _autopilot_submit(meeting_uuid, job.options.allow_asr)
@@ -1385,6 +1429,74 @@ def edit_job_again(job_id: str) -> dict:
     if new_id is None:
         return _busy_response()
     return {"ok": True, "job_id": new_id}
+
+
+# ------------------------------------------------------------------ private lines
+
+
+class PrivateAnswer(BaseModel):
+    """A person's word about lines of the privacy list: "fine", "private", or null to take it back."""
+
+    lines: list[str] = Field(min_length=1, max_length=1000)
+    answer: Literal["fine", "private"] | None = None
+
+
+def _private_view(job: JobRecord) -> dict:
+    found = private_lines.overview(get_settings().jobs_dir / job.job_id, ledger_uploads.source_of(job))
+    return {**found, "can_render": not job.files_deleted and job.status in (JobStatus.DONE, JobStatus.SKIPPED_EMPTY)
+            and not already_on_youtube(ledger_uploads.source_of(job))}
+
+
+@app.get("/jobs/{job_id}/private")
+def get_private_lines(job_id: str) -> dict:
+    """What the privacy pass found in this meeting (decide/privacy.py): each line with
+    its time, why, what was done with it, and what a person said about it."""
+    return _private_view(_get_job_or_404(job_id))
+
+
+@app.post("/jobs/{job_id}/private")
+def answer_private_lines(job_id: str, body: PrivateAnswer) -> dict:
+    """Keep a person's answers. They count for this meeting, also when it is edited
+    again; the videos change only with POST /jobs/{id}/private/apply."""
+    job = _get_job_or_404(job_id)
+    known = {line.get("id") for line in private_lines.load(get_settings().jobs_dir / job_id)["lines"]}
+    if not set(body.lines) <= known:
+        raise HTTPException(status_code=404, detail="That line is not on this meeting's list.")
+    private_lines.answer(ledger_uploads.source_of(job), body.lines, body.answer)
+    view = _private_view(job)
+    if job.status == JobStatus.DONE and job.private_open != view["open"]:
+        job.private_open = view["open"]
+        job_store.update(job)
+    return view
+
+
+@app.post("/jobs/{job_id}/private/apply")
+def apply_private_answers(job_id: str) -> dict:
+    """Make the videos again with the answers: from the saved transcript and judgment,
+    so the AI is asked next to nothing. Refused once anything of it is on YouTube."""
+    job = _get_job_or_404(job_id)
+    if job_queue.contains(job_id) or job.youtube_busy or job.status not in TERMINAL_STATUSES:
+        raise HTTPException(status_code=409, detail="This job is still running.")
+    if job.zoom_meeting_uuid and _followed_job(job):
+        try:
+            autopilot_engine.render_again(job.zoom_meeting_uuid)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"ok": True, "job_id": job_id}
+    if already_on_youtube(ledger_uploads.source_of(job)):
+        raise HTTPException(status_code=409, detail="Its videos are already on YouTube, so they can't be made again here.")
+    how = _render_again(job_id)
+    if how == "busy":
+        return _busy_response()
+    if how == "gone":
+        raise HTTPException(status_code=409, detail="The files of this meeting are no longer on the server.")
+    return {"ok": True, "job_id": job_id}
+
+
+def _followed_job(job: JobRecord) -> bool:
+    """The autopilot follows this meeting, and with this job."""
+    m = autopilot_store.read().meetings.get(job.zoom_meeting_uuid or "")
+    return m is not None and m.job_id == job.job_id
 
 
 # ------------------------------------------------------------------ the teams panel
@@ -1784,7 +1896,7 @@ class CostSettingsRequest(BaseModel):
 def get_costs(days: int = 30) -> dict:
     """What the AI tokens cost over the last `days` days (today is day 1)."""
     try:
-        return costs.report(days)
+        return {**costs.report(days), "budget": budget.status()}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

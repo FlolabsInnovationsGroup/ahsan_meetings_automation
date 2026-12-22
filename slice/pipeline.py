@@ -556,6 +556,7 @@ class ShortResult:
     # what the checks say: "" (nothing to say), "warn", or "hold" (a person looks first)
     quality_state: str = ""
     quality_notes: list[str] = field(default_factory=list)
+    critic: dict = field(default_factory=dict)  # the second opinion (reel/critic.py), {} = none was asked
 
 
 def clean_name(short: Path) -> Path:
@@ -714,6 +715,7 @@ def render_short_clip(
     card_picture: Path | None = None,
     reel_plan: Callable | None = None,
     plain_reason: str = "",
+    critic=None,
 ) -> ShortResult:
     """One vertical short cut from the SOURCE at [clip.start, clip.end]
     (plan D7): blurred background, captions burned in (and written as .srt),
@@ -722,13 +724,14 @@ def render_short_clip(
     style='reel' (and a look and a `reel_plan`) the reel: the speaker on white
     over drawings. A technical failure of the reel falls back to the new look;
     a plan that says "this is no reel" raises reel.storyboard.NotForReel, unless
-    `plain_reason` (what it said before) asks for the reel without drawings."""
+    `plain_reason` (what it said before) asks for the reel without drawings.
+    `critic` (reel/critic.Critic) looks at the finished plan before it is rendered."""
     if style == "reel":
         return _render_short_reel(source, audio_flac, clip, media, words, out_path, srt_path, work_dir, font,
                                   width=width, height=height, burn_captions=burn_captions, look=look,
                                   recording_type=recording_type, job_id=job_id, index=index, silences=silences,
                                   card_title=card_title, card_picture=card_picture, reel_plan=reel_plan,
-                                  plain_reason=plain_reason)
+                                  plain_reason=plain_reason, critic=critic)
     if style == "new" and look is not None:
         return _render_short_new(source, audio_flac, clip, media, words, out_path, srt_path, work_dir, font,
                                  width=width, height=height, burn_captions=burn_captions, look=look,
@@ -853,7 +856,7 @@ MAX_SAVED_PLANS = 8  # of the moments tried before, in the same file
 
 def _render_short_reel(source, audio_flac, clip, media, words, out_path, srt_path, work_dir, font, *, width, height,
                        burn_captions, look, recording_type, job_id, index, silences, card_title, card_picture,
-                       reel_plan, plain_reason="") -> ShortResult:
+                       reel_plan, plain_reason="", critic=None) -> ShortResult:
     """The reel look. With a note on the result: without drawings when the AI gave
     no plan, the new look when the reel itself can't be made. Raised is only what
     is_fatal says (cancelled, disk full...) and NotForReel: a clip the plan calls
@@ -868,7 +871,7 @@ def _render_short_reel(source, audio_flac, clip, media, words, out_path, srt_pat
         card_s = look.end_card_seconds if getattr(look, "end_card", False) else 0.0
         max_s = max(REEL_MIN_S, get_settings().shorts_max_s - card_s)
         word_times = _aligned_times(audio_flac, words, clip.start, clip.end)
-        plain, storyboard = plain_reason, None
+        plain, storyboard, verdict = plain_reason, None, None
         try:
             if not plain_reason:
                 storyboard = _reel_storyboard(clip, words, word_times, reel_plan, out_path, max_s)
@@ -877,6 +880,8 @@ def _render_short_reel(source, audio_flac, clip, media, words, out_path, srt_pat
                 raise
             logger.exception("short %s: the reel could not be planned", clip.index)
             storyboard, plain = None, f"{type(exc).__name__}: {exc}"
+        if storyboard is not None and critic is not None:
+            storyboard, verdict = critic.reel(clip, storyboard, words, word_times, min_s=REEL_MIN_S, max_s=max_s)
         if storyboard is None:
             # still a reel, without drawings: the speaker on white and the captions
             storyboard = _plain_storyboard(clip, words)
@@ -888,6 +893,14 @@ def _render_short_reel(source, audio_flac, clip, media, words, out_path, srt_pat
                              card_title=card_title, card_picture=card_picture, word_times=word_times)
         if plain:
             result.notes.append(f"reel made without drawings ({plain})")
+        if verdict is not None:
+            result.critic = verdict.as_dict()
+            if verdict.state == "not_checked":
+                result.notes.append(f"no second opinion: {verdict.reason}")
+            elif note := verdict.note():
+                result.quality_notes.append(note)
+                if not verdict.decided:
+                    result.quality_state = "warn"
         return result
     except Exception as exc:
         if is_fatal(exc) or isinstance(exc, NotForReel):

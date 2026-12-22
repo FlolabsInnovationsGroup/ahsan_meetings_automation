@@ -16,8 +16,10 @@ with the topic.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import asdict, dataclass, fields
 
+from decide.pricing import MODELS
 from ledger import prefs
 
 # Every choice setting: name -> the values it accepts.
@@ -35,6 +37,15 @@ _CHOICES: dict[str, tuple[str, ...]] = {
     "shorts_link_target": ("topic", "full"),
     "reel_no_plan": ("skip", "plain"),
     "reel_low_camera": ("warn", "hold"),
+    "privacy_mode": ("off", "warn", "cut"),
+    "privacy_unsure": ("hold", "cut", "keep"),
+    "critic_mode": ("off", "advise", "decide"),
+    # "" = the model the server was set up with (ANTHROPIC_MODEL), or for the other
+    # three the one that cuts the meetings
+    "ai_model": ("", *MODELS),
+    "reel_model": ("", *MODELS),
+    "critic_model": ("", *MODELS),
+    "texts_model": ("", *MODELS),
 }
 TITLE_STYLES = _CHOICES["title_style"]
 
@@ -125,6 +136,62 @@ class Publishing:
     # ...as long as the shelf holds no more than this; above it the oldest ones
     # another program already took go first.
     reel_shelf_gb: float = 8.0
+
+    # --- private things said aloud (decide/privacy.py) ---------------------
+    # What happens to a line a company would not say in public: "cut" takes it
+    # out of everything that can go public, "warn" only lists it, "off" doesn't look.
+    privacy_mode: str = "cut"
+    # A line that may be private: "hold" makes the meeting wait for a person (and
+    # keeps the line out of the highlights and Shorts), "cut" takes it out, "keep"
+    # lets it through.
+    privacy_unsure: str = "hold"
+    # What counts as private, kind by kind.
+    privacy_clients: bool = True
+    privacy_money: bool = True
+    privacy_pay: bool = True
+    privacy_health: bool = True
+    privacy_people: bool = True
+    privacy_secrets: bool = True
+    privacy_contacts: bool = True
+    privacy_asked: bool = True
+    # The owner's own words (client and project names): a line with one is private.
+    # Separated by commas or lines; kept in the data folder, never in git.
+    private_words: str = ""
+    # Seconds cut away on both sides of a private line: the times of words are estimates.
+    privacy_margin_s: float = 0.3
+
+    # --- the critic (reel/critic.py) ---------------------------------------
+    # A second AI opinion on the finished words of a reel, before it is rendered:
+    # "advise" only writes it down, "decide" lets it turn a reel down, "off" doesn't ask.
+    critic_mode: str = "advise"
+    # To pass: this share (%) of the weighted marks, and at least this mark (0-4) for
+    # the opening, for standing alone and for the payoff.
+    critic_pass_pct: float = 70.0
+    critic_min_part: float = 3.0
+    critic_weight_opening: float = 25.0
+    critic_weight_alone: float = 25.0
+    critic_weight_payoff: float = 20.0
+    critic_weight_takeaway: float = 15.0
+    critic_weight_concrete: float = 15.0
+    # The most critic calls for one meeting (reels and topic cuts together).
+    critic_max_calls: int = 4
+
+    # --- what the AI may cost, and which model does what (costs/budget.py) --
+    # Dollars. Each limit has its own switch; off = no limit. Close to a limit the
+    # extras stop first; at the daily or monthly one new meetings wait.
+    ai_meeting_cap_on: bool = True
+    ai_meeting_cap_usd: float = 1.0
+    ai_daily_cap_on: bool = True
+    ai_daily_cap_usd: float = 4.0
+    ai_monthly_cap_on: bool = True
+    ai_monthly_cap_usd: float = 25.0
+    # "Close to a limit" starts at this share (%) of it: the critic stops there, then
+    # the designed thumbnail cards, then the long descriptions.
+    ai_near_cap_pct: float = 70.0
+    ai_model: str = ""
+    reel_model: str = ""
+    critic_model: str = ""
+    texts_model: str = ""
 
     # --- private meetings (publish/pullback.py) ---------------------------
     # A video of a meeting that must not be public is made private when it went
@@ -279,6 +346,8 @@ class Publishing:
     # Whether the reels of a team set to Archive (its videos are unlisted) are
     # handed to the programs that post them in public.
     buddy_share_archive_reels: bool = False
+    # How often the hub is told what the AI cost since the last time.
+    buddy_usage_minutes: int = 10
 
 
 DEFAULTS = Publishing()
@@ -311,6 +380,20 @@ _RANGES: dict[str, tuple[float, float]] = {
     "reel_keep_days": (1, 120),
     "reel_shelf_gb": (1, 40),
     "pull_back_days": (0, 3650),
+    "privacy_margin_s": (0, 2),
+    "critic_pass_pct": (0, 100),
+    "critic_min_part": (0, 4),
+    "critic_weight_opening": (0, 100),
+    "critic_weight_alone": (0, 100),
+    "critic_weight_payoff": (0, 100),
+    "critic_weight_takeaway": (0, 100),
+    "critic_weight_concrete": (0, 100),
+    "critic_max_calls": (0, 1000),
+    # the owner's money: no ceiling of ours, only a check against a slip of the finger
+    "ai_meeting_cap_usd": (0, 1_000_000),
+    "ai_daily_cap_usd": (0, 1_000_000),
+    "ai_monthly_cap_usd": (0, 1_000_000),
+    "ai_near_cap_pct": (0, 100),
     "shorts_hook_seconds": (0, 5),
     "shorts_caption_px": (56, 110),
     "shorts_caption_max_chars": (16, 40),
@@ -336,12 +419,14 @@ _RANGES: dict[str, tuple[float, float]] = {
     "buddy_stats_days": (1, 365),
     "buddy_stats_limit": (1, 500),
     "buddy_meeting_topics": (1, 30),
+    "buddy_usage_minutes": (1, 1440),
 }
 END_LINE_LIMIT = 40  # characters
 PLAYLIST_LIMIT = 150  # characters, with a 50-character series filled in
 _PLAYLIST_TEMPLATES = ("playlist_full_template", "playlist_shorts_template", "playlist_cuts_template")
 _CATEGORIES = {"1", "2", "10", "15", "17", "19", "20", "22", "23", "24", "25", "26", "27", "28"}
 LINKS_LIMIT = 1000  # characters
+PRIVATE_WORDS_LIMIT = 5000  # characters
 
 
 def _check(name: str, value):
@@ -398,6 +483,16 @@ def _check(name: str, value):
         if not (2 <= len(value) <= 8 and all(c.isalnum() or c == "-" for c in value)):
             raise ValueError("language: a language code such as en or en-GB.")
         return value
+    if name == "private_words":
+        words = [" ".join(w.split()) for w in re.split(r"[,\n]", str(value))]
+        words = list(dict.fromkeys(w for w in words if w))
+        for word in words:
+            if len(re.sub(r"\W", "", word)) < 2:
+                raise ValueError(f"private_words: '{word}' is too short; at least two letters.")
+        value = "\n".join(words)
+        if len(value) > PRIVATE_WORDS_LIMIT:
+            raise ValueError(f"private_words: at most {PRIVATE_WORDS_LIMIT} characters.")
+        return value
     if name == "links_text":
         value = str(value).replace("\r\n", "\n").strip()
         if len(value) > LINKS_LIMIT:
@@ -420,6 +515,8 @@ def _cross_check(values: dict) -> None:
         raise ValueError("A topic cut's shortest length must be less than its longest.")
     if values["quota_reserve_units"] >= values["quota_daily_units"]:
         raise ValueError("The quota kept in reserve must be less than the daily quota.")
+    if sum(values[f"critic_weight_{part}"] for part in ("opening", "alone", "payoff", "takeaway", "concrete")) <= 0:
+        raise ValueError("At least one of the critic's weights must be more than 0.")
     main = str(values["language"]).split("-")[0].lower()
     if any(c.split("-")[0].lower() == main for c in str(values["translation_languages"]).split(",")):
         raise ValueError("Translations can't include the video's own language.")
@@ -526,9 +623,9 @@ def current() -> Publishing:
     return Publishing(**values)
 
 
-def save(changes: dict) -> Publishing:
-    """Check and save `changes` (any subset of the fields). Raises ValueError
-    with a plain message and saves nothing when a value is wrong."""
+def checked(changes: dict) -> Publishing:
+    """What the choices would be with `changes` (any subset of the fields); nothing is
+    saved. Raises ValueError with a plain message when a value is wrong."""
     names = {f.name for f in fields(Publishing)}
     unknown = sorted(set(changes) - names)
     if unknown:
@@ -539,6 +636,12 @@ def save(changes: dict) -> Publishing:
     if "translation_languages" not in changes:
         _without_main_language(values)  # only an explicit list is refused for clashing
     _cross_check(values)
+    return Publishing(**values)
+
+
+def save(changes: dict) -> Publishing:
+    """Check and save `changes`, as checked() does."""
+    values = asdict(checked(changes))
     defaults = asdict(DEFAULTS)
     stored = {k: v for k, v in values.items() if v != defaults[k]}
     stored[_RULES_KEY] = RULES_VERSION

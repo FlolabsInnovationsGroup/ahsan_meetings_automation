@@ -31,7 +31,7 @@ from reportlab.platypus import (
 
 from core.timeline import fmt_clock
 
-from .text import RemovedEntry
+from .text import RemovedEntry, nothing_said
 
 ACCENT = colors.HexColor("#1e3a8a")
 MUTED = colors.HexColor("#6b7280")
@@ -253,7 +253,7 @@ def build_report(path: Path, data: ReportData, *, font: Path | None = None, bold
         if len(excerpt) > EXCERPT_CHARS:
             excerpt = excerpt[: EXCERPT_CHARS - 1].rstrip() + "…"
         rows.append([P(str(e.index)), P(f"{fmt_clock(e.start)}–{fmt_clock(e.end)}"), P(f"{e.duration:.1f}s"),
-                     P(e.reason or "—"), P(excerpt or ("(no one speaking)" if e.silence else "(no speech)")),
+                     P(e.reason or "—"), P(excerpt or f"({nothing_said(e)})"),
                      P(fmt_clock(e.removed_video_at) if e.removed_video_at is not None else "—")])
     story.append(table(rows, [9 * mm, 27 * mm, 15 * mm, 30 * mm, width - 102 * mm, 21 * mm]))
 

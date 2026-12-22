@@ -27,6 +27,16 @@ def _llm_now() -> tuple[str, str]:
     return (settings.llm_provider or "").strip().lower(), llm_model(settings)
 
 
+def model_of_caller(caller) -> dict:
+    """provider and model for record_call, when this caller asks another model than
+    the one that cuts the meetings ({}: the configured one)."""
+    from decide.anthropic_client import AnthropicCaller
+
+    if isinstance(caller, AnthropicCaller) and caller.model != _llm_now()[1]:
+        return {"provider": "anthropic", "model": caller.model}
+    return {}
+
+
 def record_job(job: JobRecord) -> None:
     """Record (or update) the job's AI usage. Safe to call as
     often as you like: the rows are keyed by job, so it never counts twice."""

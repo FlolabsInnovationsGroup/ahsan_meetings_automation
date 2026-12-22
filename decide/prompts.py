@@ -19,14 +19,20 @@ sentence vs ~10 for a line).
 The keep/remove rules are the light-cleanup prompt that was stress-tested on
 the real 98-minute meeting (see SESSION_HANDOFF.md), plus three rules added
 after reviewing the v2 output (transitions/praise, bare answers, sentence
-tails) — change them carefully.
+tails) — change them carefully. Before changing any prompt here, run
+tools/prompt_eval/mini/run_mini.py with the old and the new text.
 """
 
 from __future__ import annotations
 
 from core.models import Segment
 
-# wire code -> internal category name
+# Version 2 (E4): the reason comes before the score, and two lines a Short could
+# open on, each with a score for its first two seconds.
+RERANK_PROMPT_VERSION = 2
+
+# wire code -> internal category name. Private lines have a code of their own,
+# "conf:<kind>" (decide/privacy.py), asked for only when the owner wants the pass.
 REMOVAL_CODES = {
     "fill": "filler",
     "greet": "greeting_small_talk",
@@ -57,6 +63,7 @@ REMOVAL_LABELS = {
     "tangent": "off-topic tangent",
     "repetition": "repetition",
     "dead_air": "dead air",
+    "confidential": "private",
     "none": "removed",
 }
 
@@ -145,7 +152,16 @@ or debated with substance, belongs here). Score independently of \
 keep/remove; small talk, thanks and scheduling are 0-2 even inside a good stretch.
 - highlight code when the score is 3 or more, the best fit: {highlight_codes}
 - Every line has all five fields in this order: number, k or r, score (a number), removal \
-code or -, highlight code or -. Use only the codes listed above, never invent one."""
+code or -, highlight code or -. Use only the codes listed above, never invent one.{private}"""
+
+PRIVATE_TEMPLATE = """
+
+PRIVATE LINES. The video is public. Remove every line a company would not say in public, however \
+good it is, with the removal code conf:<kind> ("313 r 0 conf:pay -"). Kinds: {kinds}. Not sure it \
+is private? Decide k or r by the rules above and put the code with a question mark in the removal \
+place, also on a kept line ("314 k 5 conf:client? idea"). Talking ABOUT such a subject is not \
+private: how passwords are stored, what a cloud service costs everybody, a pricing page. Mark every \
+line that gives the private thing away, also the one that answers or repeats it."""
 
 RESCORE_NOTE = (
     "Your previous answer scored every kept line 0. Re-read the scoring anchors: routine status is 0-2, but "
@@ -159,7 +175,9 @@ the core. Highlight-worthy means: {highlights_criteria}.
 
 Compare the candidates WITH EACH OTHER. Answer in plain text with exactly one line for EVERY \
 candidate id (even weak ones), nothing else:
-<id>|<score>|<code>|<a>|<b>|<y or n>|<title>|<why>|<hook>|<stands_alone>|<short_start>
+<id>|<why>|<score>|<code>|<a>|<b>|<y or n>|<title>|<hook>|<stands_alone>|<openings>
+- why: first of all, one sentence (at most 140 characters) on what a stranger gets out of it, or \
+what is missing, no "|". Then score what you wrote
 - score 0-10, spread across the candidates: the best ~15% get 8-10, the weakest 1-3. Rank \
 highest what a viewer can learn from or would find new: clear explanations, new \
 architectures or features, insights, decisions with their reasons, and new or trending \
@@ -189,17 +207,18 @@ company: internal logistics, who does which task, an intern's setup, Notion or t
 admin, budgets, money amounts, credits, API keys, passwords, access or permissions, hiring, \
 client names. A moment about how a tool or technique works stays outsider-worthy even when it \
 came up in a work update: rank it on what it teaches
-- why: one sentence (at most 140 characters) on why it is worth watching, no "|"
 - hook: the words a Short of this moment shows on screen in its first seconds: at most 6 words \
 and 40 characters, made only of words and numbers actually said in the clip, no clickbait, \
 no people's names, no "|"; "-" when the moment is not short-worthy
 - stands_alone: 0-10, how well the clip makes sense to someone who never saw the meeting \
 (10 = names what it is about and explains it fully; 0 = only makes sense with the rest)
-- short_start: the line number where a Short of this moment should start: on the claim or \
-the question itself, with at most one sentence of setup before it (the reel clip a-b keeps its \
-full setup; a Short is tighter); it must be between a and b; "-" when not short-worthy
+- openings: the two best lines a Short of this moment could START on, each as line:score, for \
+example 404:9,406:6. The score 0-10 is only for the first two seconds: 9-10 a claim, a question or \
+a number a stranger wants to hear more about; 5 plain setup; 0-2 a greeting, "so", "this" or a word \
+that points at something said before. At most one sentence of setup before the point (the reel clip \
+a-b keeps its full setup; a Short is tighter); both between a and b; "-" when not short-worthy
 - b must be a line that finishes a complete sentence and the thought: never end on a line without a final . ? or !; if the thought runs on, pick a later b so a and b span the complete thought
-Example: 12|8|arch|402|409|y|Moving the session store to Redis|Cuts API latency from 800 to 120 ms.|Redis cut our latency|8|404"""
+Example: 12|Shows how one change cut API latency from 800 to 120 ms.|8|arch|402|409|y|Moving the session store to Redis|Redis cut our latency|8|404:9,402:5"""
 
 CHAPTERS_TEMPLATE = """You are writing YouTube chapters for an edited meeting recording. You \
 get the kept transcript as lines "[n mm:ss] text" in order.
@@ -223,11 +242,14 @@ def _codes(mapping: dict[str, str]) -> str:
     return ", ".join(f'"{k}" {v.replace("_", " ")}' for k, v in mapping.items())
 
 
-def judge_prompt(highlights_criteria: str) -> str:
+def judge_prompt(highlights_criteria: str, private_kinds: dict[str, str] | None = None) -> str:
+    """`private_kinds`: what counts as private, kind -> in words (none: not asked for)."""
+    kinds = "; ".join(f"{kind} = {what}" for kind, what in (private_kinds or {}).items())
     return JUDGE_TEMPLATE.format(
         removal_codes=_codes(REMOVAL_CODES),
         highlight_codes=_codes(HIGHLIGHT_CODES),
         highlights_criteria=highlights_criteria.strip(),
+        private=PRIVATE_TEMPLATE.format(kinds=kinds) if kinds else "",
     )
 
 

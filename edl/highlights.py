@@ -313,7 +313,7 @@ def _finish_sentence(first: int, last: int, judgments: list[SegmentJudgment], mi
     for _ in range(max_steps):
         if k + 1 >= n or judgments[k + 1].speaker != judgments[last].speaker:
             break
-        if judgments[k + 1].end - judgments[first].start > max_s:
+        if judgments[k + 1].walled or judgments[k + 1].end - judgments[first].start > max_s:
             break
         k += 1
         if _ends_sentence(judgments[k]):
@@ -469,13 +469,12 @@ def _short_clip(m: Moment, judgments: list[SegmentJudgment], min_s: float, max_s
 def _short_start_index(m: Moment, first: int, last: int, judgments: list[SegmentJudgment], min_s: float) -> int:
     """The line a Short starts on: the re-rank's short_start (the claim or the
     question itself) when it lies inside the clip and the Short still lasts
-    `min_s`; otherwise `first`. Only ever moves the start later, so the end and
-    the max length are untouched."""
-    if m.short_start is None:
-        return first
-    for k in range(first + 1, last + 1):
-        if abs(judgments[k].start - m.short_start) < 0.01:
-            return k if judgments[last].end - judgments[k].start >= min_s else first
+    `min_s` (else the next best line it offered); otherwise `first`. Only ever
+    moves the start later, so the end and the max length are untouched."""
+    for start in [m.short_start, *(at for at, _ in m.openings)]:
+        k = next((k for k in range(first, last + 1) if start is not None and abs(judgments[k].start - start) < 0.01), None)
+        if k is not None and judgments[last].end - judgments[k].start >= min_s:
+            return k
     return first
 
 
@@ -495,7 +494,7 @@ def _strip_junk(first: int, last: int, judgments: list[SegmentJudgment], min_s: 
 def _fit_window(first: int, last: int, judgments: list[SegmentJudgment], min_s: float, max_s: float,
                 peak: int | None = None):
     """Grow [first, last] one sentence at a time (alternating after/before)
-    until it lasts >= min_s without exceeding max_s. If the core itself is
+    until it lasts >= min_s without exceeding max_s, never onto a private line. If the core itself is
     longer than max_s, keep the part around `peak` (or the core's middle),
     dropping sentences from the side farther from it. Returns None when not
     even one sentence fits in max_s."""
@@ -515,8 +514,8 @@ def _fit_window(first: int, last: int, judgments: list[SegmentJudgment], min_s: 
             return None
     grow_after = True
     while dur(first, last) < min_s:
-        can_after = last + 1 < n and dur(first, last + 1) <= max_s
-        can_before = first > 0 and dur(first - 1, last) <= max_s
+        can_after = last + 1 < n and not judgments[last + 1].walled and dur(first, last + 1) <= max_s
+        can_before = first > 0 and not judgments[first - 1].walled and dur(first - 1, last) <= max_s
         if not (can_after or can_before):
             break
         if (grow_after and can_after) or not can_before:

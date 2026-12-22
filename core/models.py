@@ -36,7 +36,7 @@ class Decision(BaseModel):
 
 RemovalCategory = Literal[
     "none", "filler", "greeting_small_talk", "ceremony_intros", "housekeeping", "crosstalk", "tangent",
-    "repetition", "dead_air",
+    "repetition", "dead_air", "confidential",
 ]
 HighlightCategory = Literal[
     "none", "funny", "new_architecture", "new_feature", "concept", "decision", "insight",
@@ -59,6 +59,16 @@ class SegmentJudgment(BaseModel):
     removal_category: RemovalCategory = "none"
     highlight_score: int = Field(default=0, ge=0, le=10)
     highlight_category: HighlightCategory = "none"
+    # The AI says the line is private: about what ("" = it is not), and whether it is
+    # sure. `private` is what the privacy pass did with it (decide/privacy.py).
+    private_kind: str = ""
+    private_sure: bool = True
+    private: Literal["", "cut", "hold", "keep", "warn"] = ""
+
+    @property
+    def walled(self) -> bool:
+        """A line no highlight and no Short may run across: it is private, or may be."""
+        return self.private in ("cut", "hold")
 
     def to_decision(self) -> "Decision":
         return Decision(start=self.start, end=self.end, decision=self.decision, reason=self.reason)
@@ -88,6 +98,9 @@ class Moment(BaseModel):
     screen_hook: str | None = None
     stands_alone: float | None = None
     short_start: float | None = None
+    # the lines the re-rank offered to open a Short on: (source time, its 0-10 score
+    # for the first two seconds), best first; short_start is the first of them
+    openings: list[tuple[float, float]] = Field(default_factory=list)
 
     @property
     def duration(self) -> float:
@@ -349,6 +362,10 @@ class JobRecord(BaseModel):
     # The autopilot holds such a meeting for a person.
     nothing_kept: bool = False
     removed_pct: float | None = None
+    # Private lines (decide/privacy.py): how many were cut out, and how many may be
+    # private and wait for a person's answer (the autopilot holds the meeting).
+    private_cut: int = 0
+    private_open: int = 0
     # Why there is no Short of this meeting, in one sentence ("" = there is one,
     # or none was asked for). A normal result, not a warning.
     no_short_reason: str = ""

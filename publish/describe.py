@@ -903,8 +903,11 @@ _LEAK = re.compile(
 
 def _leaks(text: str) -> bool:
     """Whether a line of a public description would give away money amounts,
-    API keys, passwords or who has access to what."""
-    return _LEAK.search(text or "") is not None
+    API keys, passwords or who has access to what, or holds one of the owner's
+    private words (decide/privacy.py)."""
+    from decide import privacy
+
+    return _LEAK.search(text or "") is not None or privacy.named(text)
 
 
 def _redacted_chapters(text: str) -> str:

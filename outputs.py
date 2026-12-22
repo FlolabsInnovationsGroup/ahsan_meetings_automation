@@ -40,6 +40,7 @@ from core.models import (
 from core.timeline import parse_rate, round_half_up
 from edl.builder import validate_edl
 from edl.highlights import second_is_as_strong
+from reel.critic import STOPS as critic_stops
 from reel.storyboard import NotForReel
 from slice.ffmpeg_wrapper import (
     drawtext,
@@ -65,6 +66,7 @@ from slice.profile import MediaInfo, assert_concat_compatible
 
 logger = get_logger(__name__)
 
+GIVES_AWAY = critic_stops["private"]
 StatusFn = Callable[[JobStatus], None]
 ProgressFn = Callable[[int, int], None]
 
@@ -92,6 +94,11 @@ class RenderInputs:
     # (clip, words, word_times, max_s) -> a reel storyboard, or None; built by the
     # pipeline on a Claude caller (reel/storyboard.py). None = no reels.
     reel_plan: Callable | None = None
+    # the second opinion on a reel's plan and on a topic cut's opening (reel/critic.Critic)
+    critic: object | None = None
+    # what neither a Short nor the opening of a topic cut may contain: private stretches
+    # of the recording (source seconds, with their margin)
+    private: list[tuple[float, float]] = field(default_factory=list)
     # moments that take the place of a Short whose plan says "this is no reel", best
     # first, and how many Shorts to make at most (None = as many as `shorts`)
     spares: list[ShortClip] = field(default_factory=list)
@@ -379,6 +386,7 @@ def _render_shorts(inp: RenderInputs, out: RenderOutputs, look, flac: Path, work
                 silences=silences, card_title=inp.title, reel_plan=inp.reel_plan,
                 card_picture=_card_picture(inp.job_dir, inp.source, clip, work) if look.end_card else None,
                 **({"plain_reason": plain_reason} if plain_reason else {}),
+                **({"critic": inp.critic} if inp.critic is not None and not plain_reason else {}),
             )
             _low_camera(result, cfg)
             out.shorts.append(result)
@@ -415,9 +423,10 @@ def _render_shorts(inp: RenderInputs, out: RenderOutputs, look, flac: Path, work
                    for c, why in refused]
     if taken or not refused:
         return
-    best, why = refused[0]
-    if cfg.reel_no_plan == "plain":
-        make(best.model_copy(update={"index": 1}), plain_reason=why)
+    _, why = refused[0]
+    fit = next(((c, w) for c, w in refused if w != GIVES_AWAY), None)  # that one is not made in any look
+    if cfg.reel_no_plan == "plain" and fit is not None:
+        make(fit[0].model_copy(update={"index": 1}), plain_reason=fit[1])
         return
     out.no_short_reason = (f"No reel: the best moment {why}." if len(refused) == 1 else
                            f"No reel: {len(refused)} moments were tried. The best one {why}.")
@@ -430,7 +439,7 @@ def _low_camera(result: ShortResult, cfg) -> None:
     if result.style != "reel" or share is None or result.layout_metrics.get("screen"):
         return
     if 100 * share < cfg.reel_min_on_camera_pct:
-        result.quality_state = cfg.reel_low_camera
+        result.quality_state = cfg.reel_low_camera if cfg.reel_low_camera == "hold" else result.quality_state or "warn"
         result.quality_notes.append(f"the speaker is to be seen for only {round(100 * share)}% of it")
 
 

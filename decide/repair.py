@@ -26,6 +26,10 @@ def _is_fragment(j: SegmentJudgment) -> bool:
     return (j.end - j.start) <= MAX_FRAGMENT_S or len(j.text.split()) <= MAX_FRAGMENT_WORDS
 
 
+def _private(j: SegmentJudgment) -> bool:
+    return j.private == "cut"  # never put back (decide/privacy.py)
+
+
 def _ends_sentence(text: str) -> bool:
     return bool(_SENTENCE_END.search(text.strip()))
 
@@ -38,7 +42,7 @@ def _tail(out: list[SegmentJudgment], i: int) -> list[int]:
     prev = out[i]
     while not _ends_sentence(prev.text):
         k = i + len(found) + 1
-        if (k >= len(out) or out[k].decision != "remove" or out[k].speaker != prev.speaker
+        if (k >= len(out) or out[k].decision != "remove" or _private(out[k]) or out[k].speaker != prev.speaker
                 or out[k].start - prev.end > MAX_JOIN_GAP_S or out[k].end - out[i].end > MAX_TAIL_S):
             return []
         found.append(k)
@@ -65,7 +69,7 @@ def repair_fragments(judgments: list[SegmentJudgment]) -> tuple[list[SegmentJudg
             for k in _tail(out, i):
                 keep(k)
     for i, j in enumerate(out):
-        if j.decision != "remove" or not _is_fragment(j):
+        if j.decision != "remove" or _private(j) or not _is_fragment(j):
             continue
         prev = out[i - 1] if i > 0 else None
         nxt = out[i + 1] if i + 1 < len(out) else None

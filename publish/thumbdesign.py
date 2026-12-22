@@ -21,6 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 
 from core.logging import get_logger
+from costs import budget
 from publish import thumbart
 
 logger = get_logger(__name__)
@@ -156,11 +157,14 @@ def ask(job, *, title: str, hook: str, team: str, excerpt: str, corpus: str, cos
         meeting: str = "", caller=None, timeout_s: float = TIMEOUT_S) -> dict | None:
     """The design call. Never raises: any error, refusal, bad JSON or timeout
     gives None. The AI cost is recorded under "ai:thumbnail:<cost_key>" in the
-    cost meter, also when the answer is unusable."""
+    cost meter, also when the answer is unusable. Without room in the AI budget
+    nothing is asked."""
+    if not budget.allows("card", job_id):
+        return None
     try:
-        from decide.gemini_client import make_caller
+        from decide.gemini_client import make_texts_caller
 
-        caller = caller or make_caller()
+        caller = caller or make_texts_caller()
         payload = json.dumps({"title": title, "description": hook, "team": team, "said": excerpt[:EXCERPT_CHARS]},
                              ensure_ascii=False)
 
@@ -174,9 +178,10 @@ def ask(job, *, title: str, hook: str, team: str, excerpt: str, corpus: str, cos
                 used = _usage_since(before, _usage_now(caller))
                 if cost_key and used.get("calls"):
                     try:
-                        from costs.record import record_call
+                        from costs.record import model_of_caller, record_call
 
-                        record_call(f"ai:thumbnail:{cost_key}", used, job_id=job_id, meeting=meeting)
+                        record_call(f"ai:thumbnail:{cost_key}", used, job_id=job_id, meeting=meeting,
+                                    **model_of_caller(caller))
                     except Exception as exc:  # noqa: BLE001 - the meter must not break a thumbnail
                         logger.warning("thumbnail design: cost not recorded (%s)", type(exc).__name__)
 

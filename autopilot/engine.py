@@ -33,6 +33,7 @@ from core.config import get_settings
 from core.errors import PipelineError
 from core.logging import get_logger
 from core.models import JobRecord, JobStatus
+from costs import budget
 from ingest import zoom
 from ledger import files
 from ledger import uploads as ledger_uploads
@@ -112,6 +113,8 @@ class Hooks:
     continue_job: Callable[[str], str] | None = None
     # whether continue_job could carry this one on
     can_continue: Callable[[JobRecord], bool] | None = None
+    # make a finished job's videos again from what it saved: "started", "busy" or "gone"
+    render_again: Callable[[str], str] | None = None
 
 
 def iso(stamp: datetime) -> str:
@@ -653,11 +656,16 @@ class Engine:
             m.error = explain(m, f"Held for a person: {why}",
                               why=f"{why}; unusual meetings wait so a mistake doesn't go on the channel",
                               done="the videos are made but nothing was uploaded",
-                              todo='check the job\'s videos; press "Post it after all" if they should go up, otherwise Skip')
+                              todo=("open its job and answer each line under Private lines; then press \"Post it after all\", "
+                                    "or make the videos again without the private ones") if job.private_open else
+                              'check the job\'s videos; press "Post it after all" if they should go up, otherwise Skip')
             m.updated_at = iso(self.clock())
             return True
 
     def _hold_reason(self, uuid: str, job: JobRecord, cfg, describe) -> str | None:
+        if job.private_open:
+            lines = "a line" if job.private_open == 1 else f"{job.private_open} lines"
+            return f"{lines} of what is said may be private"
         if job.nothing_kept and cfg.hold_nothing_kept:
             return "the AI kept nothing of this meeting, so the video is the whole recording"
         if job.removed_pct is not None and 0 < cfg.hold_over_removed_pct < job.removed_pct:
@@ -1081,6 +1089,10 @@ class Engine:
             return
         if self.hooks.worker_busy() or deploying():
             return
+        why = budget.new_work()
+        if why is not None:
+            self._wait_for_budget(why)
+            return
         carried_on = self._carry_on(m)
         if carried_on == "busy":
             return
@@ -1115,6 +1127,17 @@ class Engine:
             current.not_found_since = None
         logger.info("autopilot: %s job %s for %r (%s transcript)", "carried on" if carried_on == "started" else "started",
                     job_id, m.topic, m.transcript)
+
+    def _wait_for_budget(self, why: dict) -> None:
+        """The AI limit of the day or month is reached: every meeting that is ready
+        says so. They start by themselves once there is room again."""
+        with self.store.editing() as state:
+            for m in state.meetings.values():
+                if m.state != "ready" or (m.error or "").startswith(BUDGET_WAIT) or _notes_hold(m, self.clock()):
+                    continue
+                m.error = explain(m, BUDGET_WAIT, why=why["text"], done="nothing is edited yet, and nothing is lost",
+                                  todo="nothing, or raise the limit under Publishing")
+                m.updated_at = iso(self.clock())
 
     def _carry_on(self, m: Meeting) -> str:
         """Start the meeting's own failed job again from what it saved:
@@ -1210,6 +1233,43 @@ class Engine:
             with self._posting_lock:
                 self._posting.discard(uuid)
 
+    def render_again(self, uuid: str) -> Meeting:
+        """Make the videos of an edited meeting again from what its job saved (the
+        transcript and the AI's judgment, so next to nothing is paid twice), with a
+        person's answers about private lines. Refused like edit_again."""
+        with self._posting_lock:
+            if uuid in self._posting:
+                raise ValueError("This meeting is posting right now.")
+            self._posting.add(uuid)
+        try:
+            with self.store.editing() as state:
+                m = state.meetings.get(uuid)
+                if m is None:
+                    raise KeyError(uuid)
+                why = never_post.match(m.topic, m.meeting_id)
+                if why is not None:
+                    raise ValueError(f"This meeting can't be posted: {why}. Take it off the list first.")
+                if m.state != "skipped":  # skipped: nothing was left of it, and an answer may change that
+                    self._may_edit_again(m)
+                job_id = m.job_id
+            if already_on_youtube(f"zoom:{uuid}"):
+                raise ValueError("Its videos are already on YouTube; a new edit would not replace them. "
+                                 "Change them in YouTube Studio.")
+            how = self.hooks.render_again(job_id) if job_id and self.hooks.render_again is not None else "gone"
+            if how == "busy":
+                raise ValueError("The server is busy with another meeting. Try again when it is done.")
+            if how == "gone":
+                raise ValueError("The files of this meeting are no longer on the server. Press Edit again instead.")
+            with self.store.editing() as state:
+                m = state.meetings[uuid]
+                m.state, m.job_id, m.by_hand, m.post_attempts, m.post_wide = "processing", job_id, False, 0, False
+                m.next_try_at, m.error, m.hold_cleared = None, None, False
+                m.updated_at = iso(self.clock())
+                return m.model_copy()
+        finally:
+            with self._posting_lock:
+                self._posting.discard(uuid)
+
     @staticmethod
     def _may_edit_again(m: Meeting) -> None:
         if m.state not in ("ready", "needs_attention", "posting", "posted"):
@@ -1293,6 +1353,8 @@ class Engine:
 
 # ------------------------------------------------------------------ helpers
 
+# the headline of a meeting that waits for room in the AI budget (costs/budget.py)
+BUDGET_WAIT = "Waiting: the AI budget is used up"
 # How api/main.py's Stop everything words a job it cancelled, and the headline
 # a meeting it stopped carries.
 _STOPPED_BY_ALL = ("Cancelled by Stop everything", "Stopped by Stop everything")

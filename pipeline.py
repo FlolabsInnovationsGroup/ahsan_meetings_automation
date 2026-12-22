@@ -26,7 +26,7 @@ from core.models import (
 )
 from core.naming import final_video_name, meeting_date
 from core.timeline import fade_frames_for
-from decide import build_segments
+from decide import build_segments, privacy
 from decide.chapters import generate_chapters
 from decide.content import check_content
 from decide.gemini_client import (
@@ -117,6 +117,7 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
     job.chapters_path = job.output_video_path = None
     job.final_offset_s = job.intro_s = job.outro_s = 0.0
     job.nothing_kept, job.removed_pct, job.no_short_reason = False, None, ""
+    job.private_cut = job.private_open = 0
 
     try:
         check_disk()
@@ -190,12 +191,22 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
             unjudged = sum(j.reason == UNJUDGED for j in judgments)
             if unjudged:
                 job.warnings.append(f"the AI gave no answer for {unjudged} line(s) of the transcript; they were kept in")
+            found = _private_lines(job, job_dir, judgments)
+            judgments = found.judgments
+            if judgments and job.private_cut == len(judgments):
+                job.status = JobStatus.SKIPPED_EMPTY
+                job.error = "No meeting to post: everything that was said in it looks private (see Private lines)."
+                job.error_code = "no_content"
+                job.llm_usage = _add_usage(prior_usage, caller.usage.as_dict())
+                update(job)
+                return
+            words = privacy.public_words(words, found.spans("cut"))  # from here on nothing is made from a private line
             judgments, repaired = repair_fragments(judgments)
             if repaired:
                 logger.info("job %s: kept %d sentence fragment(s) that finish kept sentences", job.job_id, repaired)
             job.decisions_path = str(job_dir / "decisions.json")
             moments, rerank_note = _rerank(job_dir, judgments, caller, opts, settings)
-            moments = calibrate_by_rank(moments, settings.highlights_min_raw_score)
+            moments = calibrate_by_rank(privacy.split_moments(moments, judgments), settings.highlights_min_raw_score)
             job.llm_usage = _add_usage(prior_usage, caller.usage.as_dict())
             if rerank_note:
                 job.warnings.append(rerank_note)
@@ -209,6 +220,11 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
             fade = fade_frames_for(media.fps, settings.transition_target_s) if transitions else 0
             with _stage(job, "silence"):
                 silences = _detect_silences(job, job_dir, source_path, media, duration, opts, settings, words)
+            from publish.settings import current as publishing
+
+            margin = publishing().privacy_margin_s
+            never = privacy.widened(found.spans("cut"), margin)
+            never_shown_off = privacy.widened(found.spans("cut", "hold"), margin)
             edl = build_edl(
                 [j.to_decision() for j in judgments],
                 words,
@@ -217,11 +233,15 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
                 fade_frames=fade,
                 total_frames=media.total_frames,
                 silences=silences,
+                never=never,
             )
             _write_json(job_dir / "edl.json", edl.model_dump())
             job.edl_path = str(job_dir / "edl.json")
             removed = complement(edl)
             label_removed(removed, judgments, words, silences)
+            for r in removed:  # the video of the removed parts leaves the private ones out
+                if any(a < r.end and r.start < b for a, b in found.spans("cut")):
+                    r.tier = "transcript_only"
             _write_json(job_dir / "edl_removed.json", [r.model_dump() for r in removed])
             job.removed_edl_path = str(job_dir / "edl_removed.json")
             if silences is not None:
@@ -233,7 +253,7 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
                 job.warnings.append("nothing was kept after filtering; the output is the full video")
                 moments = []
             reel, reel_edl, shorts, spares = _select(job, job_dir, judgments, moments, words, media, fade, duration,
-                                                     opts, settings, silences)
+                                                     opts, settings, silences, never_shown_off)
 
         if opts.decide_only:
             job.status = JobStatus.DECIDED
@@ -252,6 +272,7 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
                 job.llm_usage = _add_usage(prior_usage, caller.usage.as_dict())
 
         reel_plan = _reel_planner(job, caller, settings, prior_usage)
+        critic = _critic(job, job_dir, caller, settings, prior_usage)
 
         # looked up per job, so a clip the owner swaps in is used by the next job
         clips = find_intro_outro(settings, opts.intro_outro)
@@ -278,6 +299,8 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
                 recording_type=(job.zoom_meeting or {}).get("recording_type"),
                 job_id=job.job_id,
                 reel_plan=reel_plan,
+                critic=critic,
+                private=never_shown_off,
             ),
             reel=reel,
             chapter_fn=chapter_fn if settings.chapters_enabled else None,
@@ -304,18 +327,58 @@ def _reel_planner(job: JobRecord, caller, settings, prior_usage: dict):
     own it is added to the job's usage when that runs on the same model, and
     otherwise recorded in the cost meter under its own model, so no call is
     priced at another model's rate."""
-    made: dict = {}
+    ask = _side_calls(job, caller, settings, prior_usage, lambda: _reel_caller(caller, settings))
+    planned: dict[int, float] = {}  # Short number -> where the first moment planned for it starts
 
     def reel_plan(clip, words, word_times, max_s):
         from reel.storyboard import plan_reel
 
+        key = f"reel:{job.job_id}:{clip.index}"
+        if planned.setdefault(clip.index, clip.start) != clip.start:
+            key += f":{clip.start:.0f}"  # the next best moment for the same Short is a call of its own
+        return ask(key, lambda rc: plan_reel(clip, words, word_times, caller=rc, max_s=max_s,
+                                             notes=job.options.ai_notes))
+
+    # slice/pipeline.py puts this in the saved plan's key, so a changed note plans again
+    reel_plan.notes_hash = ai_notes.digest(job.options.ai_notes)
+    return reel_plan
+
+
+def _private_lines(job: JobRecord, job_dir: Path, judgments) -> privacy.Review:
+    """The privacy pass (decide/privacy.py) over what the AI judged, written down for
+    the page and on the job. An error here fails the job: a meeting nobody checked is
+    not published."""
+    from ledger.uploads import source_of
+    from publish.settings import current as publishing
+
+    found = privacy.review(judgments, publishing(), privacy.answers(source_of(job)))
+    privacy.save(job_dir, found)
+    job.private_cut, job.private_open = found.count("cut"), found.count("hold")
+    listed = "see Private lines on the job's page"
+    if job.private_cut:
+        job.warnings.append(f"{job.private_cut} private line(s) were cut out ({listed})")
+    if job.private_open:
+        job.warnings.append(f"{job.private_open} line(s) may be private and wait for your answer ({listed})")
+    if warned := found.count("warn"):
+        job.warnings.append(f"{warned} line(s) look private and are in the video ({listed})")
+    logger.info("job %s: privacy pass (%s): %d line(s) cut, %d to be answered, %d only noted", job.job_id, found.mode,
+                job.private_cut, job.private_open, warned)
+    return found
+
+
+def _side_calls(job: JobRecord, caller, settings, prior_usage: dict, choose):
+    """Runs the short AI calls made while rendering, `ask(key, fn(caller))`, on the
+    caller `choose` gives (made on first use) and counts what each one cost."""
+    made: dict = {}
+
+    def ask(key: str, fn):
         if "caller" not in made:
-            made["caller"], made["own"] = _reel_caller(caller, settings)
+            made["caller"], made["own"] = choose()
         rc = made["caller"]
         rc.start_stage("reels", settings.reels_max_wall_s)
         before = rc.usage.as_dict()
         try:
-            return plan_reel(clip, words, word_times, caller=rc, max_s=max_s, notes=job.options.ai_notes)
+            return fn(rc)
         finally:
             used = {k: v - before.get(k, 0) for k, v in rc.usage.as_dict().items()}
             if not made["own"]:
@@ -329,24 +392,47 @@ def _reel_planner(job: JobRecord, caller, settings, prior_usage: dict):
                 else:
                     from costs.record import record_call
 
-                    record_call(f"ai:reel:{job.job_id}:{clip.index}", used, job_id=job.job_id, meeting=job.title,
-                                provider="anthropic", model=rc.model)
+                    record_call(f"ai:{key}", used, job_id=job.job_id, meeting=job.title, provider="anthropic",
+                                model=rc.model)
 
-    # slice/pipeline.py puts this in the saved plan's key, so a changed note plans again
-    reel_plan.notes_hash = ai_notes.digest(job.options.ai_notes)
-    return reel_plan
+    return ask
 
 
-def _reel_caller(caller, settings):
-    """(the caller for reel plans, whether it is a separate one)."""
-    if (settings.llm_provider or "").strip().lower() == "anthropic":
+def _critic(job: JobRecord, job_dir: Path, caller, settings, prior_usage: dict):
+    """The second opinion on this job's reels and topic cuts, None when it is switched off."""
+    from costs import budget
+    from decide.gemini_client import model_of
+    from publish.settings import current as publishing
+    from reel.critic import Critic
+
+    cfg = publishing()
+    if cfg.critic_mode == "off":
+        return None
+    ask = _side_calls(job, caller, settings, prior_usage, lambda: _reel_caller(caller, settings, "critic"))
+    own = _has_claude(settings)
+    return Critic(cfg, job_dir, model=model_of("critic") if own else caller.model,
+                  call=lambda key, fn: ask(f"critic:{job.job_id}:{key}", fn),
+                  allowed=lambda: budget.allows("critic", live=budget.Live(job.job_id, job.llm_usage, caller.model)))
+
+
+def _has_claude(settings) -> bool:
+    return (settings.llm_provider or "").strip().lower() == "anthropic" or bool((settings.anthropic_api_key or "").strip())
+
+
+def _reel_caller(caller, settings, what: str = "reel"):
+    """(the caller for reel plans, or for the critic; whether it is a separate one)."""
+    from decide.gemini_client import model_of
+    from publish.settings import current as publishing
+
+    model, chosen = model_of(what), getattr(publishing(), f"{what}_model")
+    if (settings.llm_provider or "").strip().lower() == "anthropic" and chosen in ("", caller.model):
         return caller, False
     if (settings.anthropic_api_key or "").strip():
         from decide.anthropic_client import AnthropicCaller
         from decide.gemini_client import _api_key
 
         return AnthropicCaller(
-            _api_key(settings.anthropic_api_key, "ANTHROPIC_API_KEY"), settings.anthropic_model,
+            _api_key(settings.anthropic_api_key, "ANTHROPIC_API_KEY"), model,
             settings.anthropic_rpm, settings.reels_max_wall_s, timeout_s=settings.anthropic_request_timeout_s,
             max_output_tokens=settings.reels_max_output_tokens), True
     return caller, False
@@ -457,6 +543,7 @@ def _rerank(job_dir: Path, judgments, caller, opts, settings) -> tuple[list[Mome
             "candidates": [m.model_dump() for m in candidates],
             "context": settings.rerank_context_segments,
             **({"notes": ai_notes.digest(opts.ai_notes)} if opts.ai_notes else {}),
+            **({"private": walls} if (walls := [j.index for j in judgments if j.walled]) else {}),
         }, sort_keys=True).encode()
     ).hexdigest()
     saved = job_dir / "rerank.json"
@@ -505,10 +592,12 @@ def _detect_silences(job: JobRecord, job_dir: Path, source_path: Path, media: Me
     return reach_end(found.ranges, found.audio_s, duration)
 
 
-def _select(job, job_dir, judgments, moments, words, media, fade, duration, opts, settings, silences=None):
+def _select(job, job_dir, judgments, moments, words, media, fade, duration, opts, settings, silences=None,
+            private=None):
     """Choose the highlights reel and the shorts; write selection.json and
     edl_highlights.json. Returns (reel moments, reel EDL or None, shorts, spare
-    shorts). Without a Short the reason goes on the job.
+    shorts). Without a Short the reason goes on the job. `private`: stretches of the
+    recording none of them may contain (decide/privacy.py).
 
     Silence is taken out of the reel too, in a second pass over the finished
     reel ranges with the normal (not the reel's 12 s / 2 s) minimums: with
@@ -541,6 +630,7 @@ def _select(job, job_dir, judgments, moments, words, media, fade, duration, opts
             full_video_fallback=False,
             total_frames=media.total_frames,
             min_gap_s=HIGHLIGHT_MIN_GAP_S,
+            never=private,
         )
         if silences and reel_edl.ranges:
             reel_edl = build_edl(
@@ -552,6 +642,7 @@ def _select(job, job_dir, judgments, moments, words, media, fade, duration, opts
                 full_video_fallback=False,
                 total_frames=media.total_frames,
                 silences=silences,
+                never=private,
             )
         if not reel_edl.ranges:
             reel_edl = None
@@ -592,6 +683,11 @@ def _select(job, job_dir, judgments, moments, words, media, fade, duration, opts
             s.start, s.end, silences, settings.silence_pad_after_s, settings.silence_pad_before_s,
             min_end=s.end), strict=True)))
             for s in clips] for clips in (shorts, spares))
+    if private:
+        shorts, spares = _off_private(shorts, private), _off_private(spares, private)
+        shorts = [s.model_copy(update={"index": k}) for k, s in enumerate(shorts, 1)]
+        if count > 0 and not shorts and not job.no_short_reason:
+            job.no_short_reason = "No reel: something private is said in the middle of the best moment."
 
     reel_ids = {m.id for m in reel}
     short_ids = {s.moment_id for s in shorts}
@@ -611,6 +707,17 @@ def _select(job, job_dir, judgments, moments, words, media, fade, duration, opts
     _write_json(job_dir / "selection.json", selection)
     job.selection_path = str(job_dir / "selection.json")
     return reel, reel_edl, shorts, spares
+
+
+def _off_private(clips: list, private) -> list:
+    """The clips with their ends moved off the private stretches; one with a private
+    stretch in the middle (two people talking at once) is left out."""
+    kept = []
+    for clip in clips:
+        window = privacy.clear_of(clip.start, clip.end, private)
+        if window is not None:
+            kept.append(clip.model_copy(update={"start": window[0], "end": window[1]}))
+    return kept
 
 
 def _most_shorts(opts) -> int:

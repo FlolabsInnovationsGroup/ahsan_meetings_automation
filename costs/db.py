@@ -24,6 +24,7 @@ from core.config import get_settings
 from decide.pricing import PRICES
 
 MAX_ROWS = 50
+NEW_IN_2 = ("claude-sonnet-5-6", "claude-opus-5-6")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -64,6 +65,14 @@ CREATE TABLE IF NOT EXISTS fixed_costs (
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS reported (
+    key TEXT PRIMARY KEY,
+    calls INTEGER NOT NULL DEFAULT 0,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    usd REAL NOT NULL DEFAULT 0,
+    waiting TEXT
 );
 """
 
@@ -132,14 +141,20 @@ def connect():
 
 
 def _seed(con: sqlite3.Connection) -> None:
-    """Once per database (PRAGMA user_version): the built-in model prices. Seeding once, not on every start, lets the owner
-    delete a row for good."""
-    if con.execute("PRAGMA user_version").fetchone()[0] >= 1:
+    """Once per database and version (PRAGMA user_version): the built-in model prices.
+    Seeding once, not on every start, lets the owner delete a row for good. Version 2
+    brought the models of December 2026, and the hub is told of the use from then on:
+    what is in the meter already counts as reported (buddy/usage.py)."""
+    version = con.execute("PRAGMA user_version").fetchone()[0]
+    if version >= 2:
         return
     stamp = now_iso()
     for model, (inp, out, read, write) in PRICES.items():
-        con.execute("INSERT OR IGNORE INTO prices VALUES (?,?,?,?,?,?)", (model, inp, out, read, write, stamp))
-    con.execute("PRAGMA user_version=1")
+        if version < 1 or model in NEW_IN_2:
+            con.execute("INSERT OR IGNORE INTO prices VALUES (?,?,?,?,?,?)", (model, inp, out, read, write, stamp))
+    con.execute("INSERT OR IGNORE INTO reported (key, calls, input_tokens, output_tokens, usd) "
+                "SELECT key, calls, input_tokens, output_tokens, COALESCE(usd, 0) FROM events WHERE kind='ai'")
+    con.execute("PRAGMA user_version=2")
 
 
 # ------------------------------------------------------------------ prices

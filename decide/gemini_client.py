@@ -41,6 +41,9 @@ from core.errors import PipelineError
 from core.logging import get_logger
 from core.models import Decision, Moment, Segment, SegmentJudgment
 
+from .privacy import CATEGORY as PRIVATE
+from .privacy import KINDS as PRIVATE_KINDS
+from .privacy import kinds_on
 from .prompts import (
     HIGHLIGHT_CODES,
     REMOVAL_CODES,
@@ -301,7 +304,7 @@ class LazyCaller:
 
     def generate(self, system_prompt: str, contents: str, schema: dict | None = None):
         if self._real is None:
-            self._real = make_caller()
+            self._real = with_model(make_caller(), self.model)
             self._real.usage = self.usage
             self._real.start_stage(*self._stage)
         return self._real.generate(system_prompt, contents, schema)
@@ -316,13 +319,40 @@ def _provider(settings: Settings) -> str:
 
 
 def llm_model(settings: Settings) -> str:
-    """The model the configured provider will use ("" for an unknown
-    provider, which make_caller reports)."""
+    """The model that cuts the meetings: the owner's choice on the page, else the
+    configured provider's from .env ("" for an unknown provider, which make_caller
+    reports). The choices are Claude models, so they only count with Anthropic."""
+    from publish.settings import current as publishing
+
     return {
-        "anthropic": settings.anthropic_model,
+        "anthropic": publishing().ai_model or settings.anthropic_model,
         "openai": settings.openai_model,
         "gemini": settings.gemini_model,
     }.get(_provider(settings), "")
+
+
+def model_of(what: str) -> str:
+    """The Claude model for one of the smaller jobs ("reel", "critic" or "texts"):
+    the owner's choice, else the one that cuts the meetings, else (another provider
+    does that) the Claude model from .env."""
+    from publish.settings import current as publishing
+
+    cfg, settings = publishing(), get_settings()
+    return getattr(cfg, f"{what}_model") or cfg.ai_model or settings.anthropic_model
+
+
+def with_model(caller, model: str):
+    """The caller, asking this Claude model. A caller of another provider stays as it is."""
+    from .anthropic_client import AnthropicCaller
+
+    if isinstance(caller, AnthropicCaller) and model:
+        caller.model = model
+    return caller
+
+
+def make_texts_caller():
+    """The caller for the texts made at upload time: descriptions, thumbnail cards, translations."""
+    return with_model(make_caller(), model_of("texts"))
 
 
 def _api_key(value: str, name: str) -> str:
@@ -348,7 +378,7 @@ def make_caller() -> GeminiCaller | OpenAICaller | AnthropicCaller:
 
         key = _api_key(settings.anthropic_api_key, "ANTHROPIC_API_KEY")
         return AnthropicCaller(
-            key, settings.anthropic_model, settings.anthropic_rpm, settings.decide_max_wall_s,
+            key, llm_model(settings), settings.anthropic_rpm, settings.decide_max_wall_s,
             timeout_s=settings.anthropic_request_timeout_s, max_output_tokens=settings.anthropic_max_output_tokens,
         )
     if provider == "openai":
@@ -402,6 +432,8 @@ def _answer_lines(raw: str) -> list[str]:
 # or -> <highlight code or ->", and Claude Haiku copies the "->" (seen on a
 # real meeting: every retry and every split repeated it until the job failed).
 _NO_CODE = frozenset({"-", "->", "→", "–", "—"})
+# "conf:pay" is private for sure, "conf:pay?" may be; the kind is sometimes left out
+_PRIVATE_CODE = re.compile(r"conf(?::([a-z]*))?(\?)?")
 
 
 def parse_judge_lines(raw: str) -> list[dict]:
@@ -416,19 +448,22 @@ def parse_judge_lines(raw: str) -> list[dict]:
             raise ValueError(f"unparsable judgment line {line[:60]!r}")
         n, d, score, codes = m.groups()
         removal = highlight = "-"
+        private = None
         for token in codes.split():
             token = token.lower()
             if token in REMOVAL_CODES:
                 removal = token
             elif token in HIGHLIGHT_CODES:
                 highlight = token
+            elif m := _PRIVATE_CODE.fullmatch(token):
+                private = (m[1] or "", not m[2])
             elif token.isdigit():
                 continue  # the model occasionally repeats a number ("126 k 4 4 idea"); the first one is the score
             elif token in _NO_CODE:
                 continue
             else:
                 raise ValueError(f"unknown code {token!r} in {line[:60]!r}")
-        items.append({"i": int(n), "d": d.lower(), "s": int(score), "c": removal, "h": highlight})
+        items.append({"i": int(n), "d": d.lower(), "s": int(score), "c": removal, "h": highlight, "p": private})
     if not items:
         raise ValueError("empty answer")
     return items
@@ -467,10 +502,15 @@ def _parse_judgments(raw: str, chunk: list[tuple[int, Segment]]) -> list[Segment
         if score < 3:
             category = "none"
         removal = REMOVAL_CODES.get(item.get("c", ""), "none") if decision == "remove" else "none"
+        kind, sure = item.get("p") or ("", True)
+        if item.get("p"):
+            kind = kind if kind in PRIVATE_KINDS else "client"  # a kind it made up: private all the same
+            if decision == "remove" and removal == "none":
+                removal = PRIVATE  # removed for nothing else: decide/privacy.py has the last word
         out.append(SegmentJudgment(
             index=i, start=seg.start, end=seg.end, speaker=seg.speaker, text=seg.text,
             decision=decision, reason="", removal_category=removal, highlight_score=score,
-            highlight_category=category,
+            highlight_category=category, private_kind=kind, private_sure=sure,
         ))
     return out
 
@@ -617,7 +657,10 @@ def judge_segments(
         return []
     settings = get_settings()
     caller = caller or make_caller()
-    system_prompt = judge_prompt(highlights_criteria or settings.highlights_criteria)
+    from publish.settings import current as publishing
+
+    system_prompt = judge_prompt(highlights_criteria or settings.highlights_criteria,
+                                 {kind: PRIVATE_KINDS[kind][1] for kind in kinds_on(publishing())})
     size = max(1, settings.gemini_max_segments_per_call)
     context = max(0, settings.gemini_context_segments)
     notes = ai_notes.clean_combined(notes)
@@ -702,6 +745,9 @@ class RerankResult:
     raw: list = field(default_factory=list)
 
 
+CUT_LINE = "~(a part was taken out here: a and b must both be before it or both after it)"
+
+
 def _rerank_contents(candidates: list[Moment], judgments: list[SegmentJudgment], ctx: int) -> str:
     last = len(judgments) - 1
     blocks = []
@@ -710,6 +756,10 @@ def _rerank_contents(candidates: list[Moment], judgments: list[SegmentJudgment],
         lines = [f"#{m.id} core {m.first_index}-{m.last_index}"]
         prev_speaker = None
         for j in judgments[lo : hi + 1]:
+            if j.walled:  # what is private, or may be, is not even shown
+                if lines[-1] != CUT_LINE:
+                    lines.append(CUT_LINE)
+                continue
             mark = "" if m.first_index <= j.index <= m.last_index else "~"
             who = f"{j.speaker}: " if j.speaker and j.speaker != prev_speaker else ""
             prev_speaker = j.speaker or prev_speaker
@@ -718,6 +768,10 @@ def _rerank_contents(candidates: list[Moment], judgments: list[SegmentJudgment],
     return "\n\n".join(blocks)
 
 
+# version 2 of the prompt: the reason right after the id
+_RERANK_LINE_2 = re.compile(r"^#?(\d+)\s*\|([^|]*)\|\s*(\d{1,2})\s*\|\s*(\w+)\s*\|\s*~?\[?(\d+)\]?\s*\|\s*~?\[?(\d+)\]?"
+                            r"\s*\|\s*([yn])\w*\s*\|([^|]*)\|?(.*)$", re.IGNORECASE)
+_OPENING = re.compile(r"~?\[?(\d+)\]?\s*:\s*(\d{1,2}(?:\.\d+)?)")
 _RERANK_LINE = re.compile(r"^#?(\d+)\s*\|\s*(\d{1,2})\s*\|\s*(\w+)\s*\|\s*~?\[?(\d+)\]?\s*\|\s*~?\[?(\d+)\]?"
                           r"\s*\|\s*([yn])\w*\s*\|([^|]*)\|?(.*)$", re.IGNORECASE)
 
@@ -752,13 +806,29 @@ def _split_short_fields(rest: str) -> tuple[str, str | None, float | None, int |
     return parts[0].strip(" |\t"), None, None, None
 
 
+def _split_new_fields(rest: str) -> tuple[str | None, float | None, list[tuple[int, float]]]:
+    """'<hook>|<stands_alone>|<openings>', each judged on its own."""
+    parts = [p.strip() for p in rest.strip().split("|")] + ["", "", ""]
+    stands = float(parts[1]) if re.fullmatch(r"\d{1,2}(\.\d+)?", parts[1]) and float(parts[1]) <= 10 else None
+    openings = [(int(n), float(s)) for n, s in _OPENING.findall(parts[2]) if float(s) <= 10]
+    return _clean_screen_hook(parts[0]), stands, openings
+
+
 def parse_rerank_lines(raw: str) -> list[dict]:
-    """'<id>|<score>|<code>|<a>|<b>|<y/n>|<title>|<why>' lines, optionally
-    followed by '|<hook>|<stands_alone>|<short_start>'. Lines that don't fit
-    are skipped (the candidate then counts as unanswered)."""
+    """'<id>|<why>|<score>|<code>|<a>|<b>|<y/n>|<title>|<hook>|<stands_alone>|<openings>'
+    lines, or those of the first version ('<id>|<score>|<code>|<a>|<b>|<y/n>|<title>|<why>',
+    optionally '|<hook>|<stands_alone>|<short_start>'). Lines that don't fit are
+    skipped (the candidate then counts as unanswered)."""
     items = []
     for line in _answer_lines(raw):
         m = _RERANK_LINE.match(line)
+        if not m and (new := _RERANK_LINE_2.match(line)):
+            cid, why, score, code, a, b, short, title, rest = new.groups()
+            hook, stands, openings = _split_new_fields(rest)
+            items.append({"id": int(cid), "s": int(score), "h": code.lower(), "a": int(a), "b": int(b),
+                          "sh": short.lower() == "y", "t": title.strip(" |\t"), "k": why.strip(),
+                          "hk": hook, "sa": stands, "ss": None, "op": openings})
+            continue
         if m:
             cid, score, code, a, b, short, title, rest = m.groups()
             # the model sometimes closes the line with a stray "|" ("...for sharing.|")
@@ -771,6 +841,21 @@ def parse_rerank_lines(raw: str) -> list[dict]:
 
 def _hook_words(text: str) -> list[str]:
     return re.findall(r"[\w']+", text.lower())
+
+
+def _best_openings(item: dict, first: int, last: int, judgments: list[SegmentJudgment]) -> list[tuple[float, float]]:
+    """The offered lines a Short may open on, as (source time, score), best first:
+    inside the answer's own a..b and the final window, and one that leans on something
+    said before it ("which", "so") only after those that do not. Equal ones: the
+    earlier, which leaves more of the thought."""
+    lo, hi = max(first, int(item["a"])), min(last, int(item["b"]))
+    found = {n: score for n, score in item.get("op") or [] if lo <= n <= hi and not judgments[n].walled}
+
+    def leans(n: int) -> bool:
+        text = judgments[n].text.strip()
+        return text[:1].islower() or _CONNECTIVE.match(text) is not None
+
+    return [(judgments[n].start, score) for n, score in sorted(found.items(), key=lambda x: (leans(x[0]), -x[1], x[0]))]
 
 
 def _apply_rerank(m: Moment, item: dict, judgments: list[SegmentJudgment], ctx: int) -> Moment:
@@ -787,7 +872,8 @@ def _apply_rerank(m: Moment, item: dict, judgments: list[SegmentJudgment], ctx: 
     # Short fields: a short_start outside the answer's own a..b (or the final
     # window) is ignored, and an on-screen hook with a word nobody said in the
     # clip is dropped (it must not promise what the clip does not contain).
-    short_start = None
+    openings = _best_openings(item, first, last_i, judgments)
+    short_start = openings[0][0] if openings else None
     ss = item.get("ss")
     if ss is not None and int(item["a"]) <= ss <= int(item["b"]) and first <= ss <= last_i:
         short_start = judgments[ss].start
@@ -800,6 +886,7 @@ def _apply_rerank(m: Moment, item: dict, judgments: list[SegmentJudgment], ctx: 
         "screen_hook": screen_hook or None,
         "stands_alone": item.get("sa"),
         "short_start": short_start,
+        "openings": openings,
         "first_index": first,
         "last_index": last_i,
         "start": judgments[first].start,

@@ -12,7 +12,7 @@ import httpx
 
 from publish import settings as publishing
 
-from . import signing
+from . import signing, usage
 from .config import BuddySettings, load_settings
 from .errors import BuddyError
 from .keys import BuddyKeys, load_or_create_keys
@@ -63,8 +63,15 @@ class Runtime:
             log.exception("outbox pass failed")
             return 0
 
+    def report_usage(self) -> int:
+        try:
+            return usage.send_new(self.platform.report_usage)
+        except Exception:
+            log.exception("the AI's use could not be reported")
+            return 0
+
     def _loop(self) -> None:
-        last_register = float("-inf")
+        last_register = last_usage = float("-inf")
         while not self.stop.is_set():
             now = time.monotonic()
             cfg = publishing.current()  # read each pass: a change on the page applies without a restart
@@ -76,6 +83,9 @@ class Runtime:
                 except Exception:
                     log.exception("registration attempt crashed")
             self.pump_once()
+            if self.registered and now - last_usage >= cfg.buddy_usage_minutes * 60:
+                last_usage = now
+                self.report_usage()
             self.stop.wait(cfg.buddy_events_seconds)
 
     def start(self) -> None:

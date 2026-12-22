@@ -401,7 +401,10 @@ def _segments_text(job) -> tuple[str, str]:
     rows = _read_json(_job_dir(job) / "segments.json")
     if not isinstance(rows, list):
         return "", ""
-    texts = [(row.get("start"), str(row.get("text") or "")) for row in rows if isinstance(row, dict)]
+    from decide import privacy
+
+    rows = privacy.public_rows(_job_dir(job), [row for row in rows if isinstance(row, dict)])
+    texts = [(row.get("start"), str(row.get("text") or "")) for row in rows]
     everything = " ".join(t for _s, t in texts)[:400_000]
     moment = ""
     try:

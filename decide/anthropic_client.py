@@ -58,10 +58,21 @@ def _model_params(model: str) -> dict:
     the one-line-per-sentence answers need no reasoning. It also gets the
     server-side refusal fallback: if a safety classifier declines a chunk, the
     API re-runs it on a fallback model in the same call instead of failing.
-    Haiku 4.5 doesn't think unless asked, so it needs neither."""
+    Haiku 4.5 doesn't think unless asked, so it needs neither.
+
+    The other models the owner can choose (decide/pricing.MODELS) cannot stop
+    thinking: they are asked for as little of it as possible."""
     if model.startswith("claude-sonnet-5-5"):
         return {"thinking": {"type": "between_tools"}, "betas": [FALLBACK_BETA], "fallbacks": "default"}
+    if model.startswith(("claude-sonnet-5-6", "claude-opus-5-5", "claude-opus-5-6")):
+        return {"output_config": {"effort": "low"}, "betas": [FALLBACK_BETA], "fallbacks": "default"}
+    if model.startswith("claude-haiku-5-5"):
+        return {"output_config": {"effort": "low"}}
     return {}
+
+
+# thinking counts as output: a small limit made for the answer alone would cut it off
+MIN_TOKENS_WHEN_THINKING = 8000
 
 
 @dataclass
@@ -91,8 +102,10 @@ def request_params(model: str, system_prompt: str, contents: str, schema: dict |
         "messages": [{"role": "user", "content": contents}],
         **_model_params(model),
     }
+    if "output_config" in params:
+        params["max_tokens"] = max(max_output_tokens, MIN_TOKENS_WHEN_THINKING)
     if schema is not None:
-        params["output_config"] = {"format": {"type": "json_schema", "schema": schema}}
+        params["output_config"] = {**params.get("output_config", {}), "format": {"type": "json_schema", "schema": schema}}
     return params
 
 
@@ -117,6 +130,8 @@ def parse_message(message) -> ClaudeResponse:
     if stop == "refusal":
         details = getattr(message, "stop_details", None)
         logger.warning("claude refused to answer (%s)", getattr(details, "category", None))
+        texts = []
+    if stop == "schema_enforcement_failed":  # the text does not follow the schema: no answer
         texts = []
     finish = "MAX_TOKENS" if stop == "max_tokens" else stop
     usage = message.usage.model_dump() if getattr(message, "usage", None) is not None else {}

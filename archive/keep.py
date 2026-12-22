@@ -140,6 +140,10 @@ def _keep(job: JobRecord, old: bool) -> None:
     here = not job.files_deleted  # else only job.json is left: what is known stays
     words = _read_json(folder / "transcript.json") if here else None
     names = _speakers(words)
+    if isinstance(words, list):  # what the privacy pass cut out is not written down here either
+        from decide import privacy
+
+        words = privacy.public_rows(folder, [w for w in words if isinstance(w, dict)])
     team_key, team = _team(topic, job.title)
     verdict = allowed(topic, meeting_id, team_key, title=job.title)
     private = verdict.reason in (NEVER_POST, TEAM_OFF)  # nothing that was said in it is written down
