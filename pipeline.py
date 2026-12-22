@@ -57,6 +57,7 @@ from slice.silence import SilenceParams, find_silences, reach_end, trim_to_speec
 from transcribe import (
     fetch_youtube_transcript,
     flag_overlaps,
+    glossary,
     load_uploaded_transcript,
     segments_to_words,
     transcribe,
@@ -148,7 +149,8 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
         with _stage(job, "transcribing"):
             job.status = JobStatus.TRANSCRIBING
             update(job)
-            words, segments = _load_saved_transcript(job, job_dir) or _transcribe(job, source_path, duration)
+            words, segments = (_load_saved_transcript(job, job_dir)
+                               or _with_glossary(job, *_transcribe(job, source_path, duration)))
             _write_json(job_dir / "transcript.json", [w.model_dump() for w in words])
             _write_json(job_dir / "segments.json", [s.model_dump() for s in segments])
             job.transcript_path = str(job_dir / "transcript.json")
@@ -400,6 +402,23 @@ def _transcribe(job: JobRecord, source_path: Path, duration: float) -> tuple[lis
     words = transcribe(source_path)
     words = flag_overlaps(words)
     return words, build_segments(words)
+
+
+def _with_glossary(job: JobRecord, words: list[Word], segments: list[Segment]) -> tuple[list[Word], list[Segment]]:
+    """The transcript with the owner's names and terms written right
+    (transcribe/glossary.py), before anything is made from it."""
+    try:
+        fixer = glossary.for_topic((job.zoom_meeting or {}).get("topic") or job.title)
+        if not fixer:
+            return words, segments
+        if job.transcript_source == "asr":  # single words: a name of two of them becomes one
+            words = fixer.words(words)
+            return words, build_segments(words)
+        return fixer.words(words), [s.model_copy(update={"text": fixer.text(s.text)}) for s in segments]
+    except Exception:  # a list that can't be read must not cost the meeting
+        logger.exception("job %s: the glossary could not be applied", job.job_id)
+        job.warnings.append("the list of names and terms could not be applied to this meeting")
+        return words, segments
 
 
 def _load_saved_transcript(job: JobRecord, job_dir: Path):

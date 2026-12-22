@@ -129,14 +129,14 @@ class Spoken:
         low = unicodedata.normalize("NFKC", word).lower().replace("’", "'").split("'")[0]
         if low in self._words or _stem(low) in self._stems:
             return True
-        if _shaped(word) and len(low) >= 3:
+        if shaped(word) and len(low) >= 3:
             if any(c.isdigit() for c in low) or not word.isupper():
                 return low in self._compact
             return low in self._initials
         return False
 
 
-def _shaped(word: str) -> bool:
+def shaped(word: str) -> bool:
     """A word that looks like a name wherever it stands: "ESP32", "FloBrain", "MQTT"."""
     if any(c.isdigit() for c in word):
         return any(c.isupper() for c in word) and re.fullmatch(r"\d+(?:st|nd|rd|th|x|k|m|s|ms|v|w|g|gb|mb|kb)",
@@ -169,7 +169,7 @@ def unsaid(text: str, spoken: str | Spoken, *, strict: bool = False) -> str:
         first = i == 0 or _NEW_SENTENCE.search(text[words[i - 1].end(): w.start()]) is not None
         # "Initech Labs setup": a first word that belongs to a name of two words
         pair = first and capital[i] and i + 1 < len(words) and capital[i + 1] and not every_word
-        named = _shaped(word) or (capital[i] and (strict or pair or not (first or every_word)))
+        named = shaped(word) or (capital[i] and (strict or pair or not (first or every_word)))
         if named and not spoken.has(word):
             return word
     return ""

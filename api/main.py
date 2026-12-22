@@ -70,6 +70,7 @@ from pipeline import run_pipeline, run_youtube_pipeline, run_zoom_pipeline
 from publish import run as publish_run
 from publish import youtube
 from reels import shelf as reel_shelf
+from transcribe import glossary
 
 from . import external, notify
 from .auth import ApiKeyMiddleware, auth_enabled
@@ -1286,6 +1287,58 @@ def delete_buddy_note(note_id: str) -> dict:
     if not ai_notes_store.delete_buddy(note_id):
         raise HTTPException(status_code=404, detail="There is no such note.")
     return {"buddy_notes": ai_notes_store.buddy_list()}
+
+
+# ------------------------------------------------------------------ names and terms
+
+
+class GlossaryRequest(BaseModel):
+    heard: str = Field(max_length=glossary.MAX_HEARD * 2)
+    write: str = Field(max_length=glossary.MAX_WRITE * 2)
+    team: str | None = Field(default=None, max_length=200)
+    id: str | None = Field(default=None, max_length=64)
+
+
+class GlossaryWordRequest(BaseModel):
+    word: str = Field(max_length=200)
+
+
+@app.get("/glossary")
+def get_glossary() -> dict:
+    """The names and terms the transcripts are corrected with, and the words that
+    look like names and are not settled yet."""
+    from publish import series
+
+    teams = {row.key: row.label for row in series.rows()}
+    return {"entries": [{**e, "team_label": teams.get(e["team"] or "", e["team"])} for e in glossary.entries()],
+            "offers": glossary.offers(), "teams": [{"key": k, "label": label} for k, label in sorted(teams.items())]}
+
+
+@app.post("/glossary")
+def save_glossary_entry(body: GlossaryRequest) -> dict:
+    """Add an entry, or change the one with `id`. Counts from the next meeting on."""
+    try:
+        glossary.save(body.heard, body.write, body.team or None, body.id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="There is no such entry or team.") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return get_glossary()
+
+
+@app.delete("/glossary/{entry_id}")
+def delete_glossary_entry(entry_id: str) -> dict:
+    if not glossary.remove(entry_id):
+        raise HTTPException(status_code=404, detail="There is no such entry.")
+    return get_glossary()
+
+
+@app.post("/glossary/fine")
+def settle_glossary_word(body: GlossaryWordRequest) -> dict:
+    """An offered word is right as it is: never offer it again."""
+    if not glossary.is_fine(body.word):
+        raise HTTPException(status_code=404, detail="That word is not on the list.")
+    return get_glossary()
 
 
 @app.post("/autopilot/meetings/edit-again")

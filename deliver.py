@@ -51,6 +51,7 @@ from report.text import (
 )
 from slice.fonts import find_font
 from slice.transcript import remap_transcript
+from transcribe import glossary
 
 logger = get_logger(__name__)
 
@@ -158,6 +159,11 @@ def deliver(job: JobRecord, update: Callable[[JobRecord], None], inp: DeliverInp
                 for row, r in zip(shorts_rows, out.shorts, strict=True)])
             job.artifacts["shorts/shorts.json"] = ArtifactInfo(path="shorts/shorts.json", kind="json")
 
+        # names nobody has settled yet, in what is about to be published: offered for the owner's list
+        glossary.offer_from(job, words, [
+            *(t for r in out.shorts for t in (r.clip.title, r.hook_text, r.said or clip_text(words, r.clip.start, r.clip.end))),
+            *(t for row in topics for t in (row["title"], row["hook"])), *(c.title for c in chapter_list),
+            *(row[3] for row in highlights)])
         _thumbnails(job, job_dir, inp.render.source, out, highlights, shorts_rows, reel=inp.reel)
         _topic_thumbnails(job, job_dir, inp.render.source, topics)
 

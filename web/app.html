@@ -817,6 +817,26 @@
           <div id="seriesList"></div>
         </div>
       </details>
+      <details class="side-section" id="glossarySection">
+        <summary class="side-sub">Names and terms <span class="side-count" id="glossaryCount"></span></summary>
+        <div class="retention pub-set glossary">
+          <p class="side-empty">How a name is heard, and how it is written. Used on every transcript before anything is made from it, so captions, titles, drawings and descriptions agree. Counts from the next meeting on.</p>
+          <label for="glossaryHeard">Heard as</label>
+          <input type="text" id="glossaryHeard" maxlength="200" spellcheck="false" aria-describedby="glossaryHeardHelp" />
+          <p class="pub-help" id="glossaryHeardHelp">Whole words; capitals don't matter. Several ways are separated by commas.</p>
+          <label for="glossaryWrite">Write as</label>
+          <input type="text" id="glossaryWrite" maxlength="60" spellcheck="false" />
+          <label for="glossaryTeam">For</label>
+          <select id="glossaryTeam"></select>
+          <div class="pub-actions">
+            <button type="button" class="small-btn" id="glossarySave">Add</button>
+            <button type="button" class="small-btn" id="glossaryCancel" hidden>Cancel</button>
+            <span class="side-empty" id="glossaryNote" role="status"></span>
+          </div>
+          <div id="glossaryOffers"></div>
+          <div id="glossaryList"></div>
+        </div>
+      </details>
       <details class="side-section" id="channelCheckSection">
         <summary class="side-sub">Channel check <span class="side-count" id="channelCheckCount"></span></summary>
         <div class="retention channel-check">
@@ -3238,6 +3258,96 @@ pubSection.addEventListener("toggle", () => {
   if (pubSection.open) loadPublishing();
 });
 if (pubSection.open) loadPublishing();
+
+// --- Names and terms: heard as -> write as (transcribe/glossary.py) ----------
+(() => {
+  const section = document.getElementById("glossarySection");
+  const count = document.getElementById("glossaryCount");
+  const heard = document.getElementById("glossaryHeard");
+  const write = document.getElementById("glossaryWrite");
+  const team = document.getElementById("glossaryTeam");
+  const saveBtn = document.getElementById("glossarySave");
+  const cancelBtn = document.getElementById("glossaryCancel");
+  const note = document.getElementById("glossaryNote");
+  const offersBox = document.getElementById("glossaryOffers");
+  const list = document.getElementById("glossaryList");
+  let editing = null; // the id of the entry in the form, null = a new one
+
+  function fill(entry) {
+    editing = entry.id || null;
+    heard.value = entry.heard || "";
+    write.value = entry.write || "";
+    team.value = entry.team || "";
+    saveBtn.textContent = editing ? "Save" : "Add";
+    cancelBtn.hidden = !editing && !entry.heard;
+    note.textContent = "";
+  }
+
+  function show(body) {
+    const chosen = team.value;
+    team.textContent = "";
+    [{ key: "", label: "Every team" }, ...body.teams].forEach((t) => {
+      const option = sideEl("option", "", t.label || t.key);
+      option.value = t.key;
+      team.appendChild(option);
+    });
+    team.value = chosen;
+    count.textContent = body.offers.length ? `· ${body.offers.length} to look at` : (body.entries.length ? `· ${body.entries.length}` : "");
+    offersBox.textContent = "";
+    if (body.offers.length) offersBox.appendChild(sideEl("h4", "", "Are these written right?"));
+    body.offers.forEach((o) => {
+      const row = sideEl("div", "side-row");
+      row.appendChild(sideEl("div", "what", o.word));
+      row.appendChild(sideEl("div", "when", [o.example && `"… ${o.example} …"`, o.meeting, o.seen > 1 && `in ${o.seen} meetings`].filter(Boolean).join(" · ")));
+      const acts = sideEl("div", "acts");
+      sideButton(acts, "Yes, it's right", () => send("/glossary/fine", "POST", { word: o.word }));
+      sideButton(acts, "No, correct it", () => { fill({ heard: o.word, team: "" }); write.focus(); });
+      row.appendChild(acts);
+      offersBox.appendChild(row);
+    });
+    list.textContent = "";
+    if (!body.entries.length) list.appendChild(sideEl("p", "side-empty", "Nothing on the list yet."));
+    body.entries.forEach((e) => {
+      const row = sideEl("div", "side-row");
+      row.appendChild(sideEl("div", "what", e.write));
+      row.appendChild(sideEl("div", "when", `heard as ${e.heard} · ${e.team ? e.team_label : "every team"}`));
+      const acts = sideEl("div", "acts");
+      sideButton(acts, "Change", () => { fill(e); heard.focus(); });
+      sideButton(acts, "Remove", () => {
+        if (window.confirm(`Take "${e.write}" off the list?`)) send(`/glossary/${encodeURIComponent(e.id)}`, "DELETE");
+      });
+      row.appendChild(acts);
+      list.appendChild(row);
+    });
+  }
+
+  async function send(path, method, payload) {
+    let res, body;
+    try {
+      res = await fetch(path, payload ? { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) } : { method });
+      body = await res.json().catch(() => ({}));
+    } catch (e) {
+      note.textContent = "Can't reach the server: " + e.message;
+      return false;
+    }
+    if (!res.ok) { note.textContent = detailText(body) || "That didn't work."; return false; }
+    show(body);
+    return true;
+  }
+
+  saveBtn.addEventListener("click", async () => {
+    const done = await send("/glossary", "POST", { heard: heard.value, write: write.value, team: team.value || null, id: editing });
+    if (done) { fill({}); note.textContent = "Saved."; }
+  });
+  cancelBtn.addEventListener("click", () => fill({}));
+  const load = () => send("/glossary", "GET");
+  try { section.open = localStorage.getItem("hc_side_glossarySection") === "open"; } catch (e) { /* closed */ }
+  section.addEventListener("toggle", () => {
+    try { localStorage.setItem("hc_side_glossarySection", section.open ? "open" : "closed"); } catch (e) { /* not important */ }
+    if (section.open) load();
+  });
+  load(); // also closed: the line tells how many words wait
+})();
 
 // --- Release plan: the videos booked to go public (publish/schedule.py) ------
 const releaseSection = document.getElementById("releaseSection");
