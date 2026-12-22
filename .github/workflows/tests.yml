@@ -5,28 +5,28 @@ on:
     branches: [main, development]
   pull_request:
 
+permissions:
+  contents: read
+
+# Actions are named by their full commit (the comment says which release), images and tools
+# by exact version, so what runs here only changes on purpose.
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
 
-      # The test suite mocks WhisperX/torch, so skip that multi-GB install and
-      # only bring in what the tests import.
+      # The versions the server runs, with their checksums (deploy/update-lock.sh).
+      # The test suite mocks WhisperX/torch, so that multi-GB install is not in it.
       - name: Install test dependencies
-        run: |
-          pip install "fastapi>=0.115" "uvicorn[standard]>=0.30" "pydantic>=2.7" \
-            "pydantic-settings>=2.3" "python-multipart>=0.0.9" "google-genai>=0.3" \
-            yt-dlp "anthropic>=1.9,<2" google-api-python-client google-auth-oauthlib \
-            "numpy>=1.26" "reportlab>=4.4,<6" pypdf \
-            skia-python==144.1 "opencv-python-headless>=4.10" \
-            "PyJWT[crypto]>=2.8" "PyYAML>=6.0" "jsonschema[format]>=4.23" \
-            "pytest>=8.2" "httpx>=0.27" "ruff>=0.6"
+        run: pip install --require-hashes -r requirements-ci.lock
 
       - name: Lint
         run: ruff check .
@@ -53,29 +53,84 @@ jobs:
           "$RUNNER_TEMP/ffmpeg/ffmpeg" -hide_banner -version | head -n 1
 
       - name: Tests
-        # fail, never skip, when ffmpeg is missing or not the pinned version
+        # fail, never skip, when ffmpeg is missing or not the pinned version, or
+        # when the tests with real containers can't run
         env:
           REQUIRE_FFMPEG: "1"
+          REQUIRE_DOCKER: "1"
         run: pytest -q
 
       - name: Check shell scripts
         run: shellcheck deploy/*.sh
+
+  # No key or password in a file or in the new commits (.gitleaks.toml says what is a test's own).
+  secrets-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      IMAGE: ghcr.io/gitleaks/gitleaks:v8.30.1
+      BEFORE: ${{ github.event.before }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Look through the files
+        run: docker run --rm -v "$PWD:/repo:ro" "$IMAGE" dir /repo --config /repo/.gitleaks.toml --redact --no-banner
+
+      - name: Look through the new commits
+        run: |
+          range="$BEFORE..HEAD"
+          if [ -z "$BEFORE" ] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            range="origin/main..HEAD"
+          fi
+          docker run --rm -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
+            -v "$PWD:/repo:ro" "$IMAGE" git /repo --log-opts="$range" --config /repo/.gitleaks.toml --redact --no-banner
+
+  # Known holes in the packages the server installs.
+  package-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+
+      # A hole without a fix we can take is named, with the reason, in
+      # .github/accepted-advisories.txt. "+cpu" is torch's name for its own build
+      # of the same version; the list of holes doesn't know it.
+      - name: Check requirements.lock
+        run: |
+          pip install pip-audit==2.10.1
+          sed -nE 's/^([A-Za-z0-9._-]+==[^ +;]+).*/\1/p' requirements.lock > "$RUNNER_TEMP/installed.txt"
+          [ "$(wc -l < "$RUNNER_TEMP/installed.txt")" -gt 100 ]
+          ignored=()
+          while read -r id _; do
+            case "$id" in CVE-* | GHSA-* | PYSEC-*) ignored+=(--ignore-vuln "$id") ;; esac
+          done < .github/accepted-advisories.txt
+          pip-audit --no-deps --disable-pip -r "$RUNNER_TEMP/installed.txt" "${ignored[@]}"
 
   # After the tests pass on main (never on another branch), update the live server. The SSH key in the
   # DEPLOY_SSH_KEY secret can only run deploy/auto-update.sh there (it's
   # locked to that script in the server's authorized_keys). Without the
   # secrets this job does nothing, so forks and PRs are unaffected.
   deploy:
-    needs: test
+    needs: [test, secrets-scan, package-scan]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    # Waits up to 45 min for running meetings, then the build itself.
-    timeout-minutes: 75
+    # Waits up to 45 min for running meetings and 30 for another deploy, then builds.
+    timeout-minutes: 120
     concurrency:
       group: deploy-production
       cancel-in-progress: false
     env:
-      DEPLOY_HOST: 3.126.252.9
+      # Settings > Secrets and variables > Actions > Variables: the server's address
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
     steps:
       - name: Update the server
         env:
@@ -88,6 +143,10 @@ jobs:
           if [ -z "$SSH_KEY" ] || [ -z "$HOST_KEY" ]; then
             echo "::notice::DEPLOY_SSH_KEY / DEPLOY_HOST_KEY not set, skipping the server update."
             exit 0
+          fi
+          if [ -z "$DEPLOY_HOST" ]; then
+            echo "::error::The variable DEPLOY_HOST is missing: put the server's address there (Settings > Secrets and variables > Actions > Variables)."
+            exit 1
           fi
           install -m 700 -d ~/.ssh
           # The key is stored base64 on one line (multi-line keys get mangled

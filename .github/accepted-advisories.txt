@@ -1,0 +1,23 @@
+# Advisories the package check (tests.yml, "package-scan") lets pass, each with the
+# reason. Take a line out as soon as a version without the hole can be installed.
+#
+# WhisperX v3.8.6 only works with torch 2.8 and transformers 4. The app gives them its
+# own recordings and the few models named in core/config.py, never a file or a model
+# name from outside, and never saves, serves or converts a model.
+CVE-2025-2999 torch
+CVE-2025-3000 torch
+CVE-2025-3001 torch
+CVE-2025-55551 torch
+CVE-2025-55552 torch
+CVE-2025-55554 torch
+CVE-2026-4538 torch
+CVE-2026-24747 torch
+CVE-2025-14929 transformers
+CVE-2026-1839 transformers
+CVE-2026-4372 transformers
+CVE-2026-5241 transformers
+CVE-2026-9856 transformers
+CVE-2026-80047 transformers
+CVE-2026-145808 transformers
+# No fixed version yet; the app never uses ImageMath.
+CVE-2026-137940 pillow

@@ -1,0 +1,16 @@
+# The check for keys and passwords in .github/workflows/tests.yml ("secrets-scan").
+title = "Highlight Cutter"
+
+[extend]
+useDefault = true
+
+# The tests make up keys. The rules for real key formats still apply to them; only the
+# guess "this long word next to `key` looks random" doesn't.
+[[allowlists]]
+description = "made-up keys in tests, and checksums"
+targetRules = ["generic-api-key"]
+paths = ['''^(/repo/)?tests/''', '''\.lock$''', '''^(/repo/)?requirements-reader\.txt$''']
+
+[[allowlists]]
+description = "the key the tests of the Claude calls use"
+regexes = ['''sk-ant-test-''']

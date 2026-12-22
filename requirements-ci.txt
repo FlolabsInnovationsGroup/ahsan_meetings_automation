@@ -1,0 +1,26 @@
+# What the tests need (.github/workflows/tests.yml). WhisperX and torch are
+# mocked there, so that multi-GB install is left out. The versions come from
+# requirements.lock, so the tests run on what the server runs; this list is
+# turned into requirements-ci.lock by deploy/update-lock.sh.
+anthropic
+fastapi
+google-api-python-client
+google-auth-oauthlib
+google-genai
+httpx
+jsonschema[format]
+numpy
+opencv-python-headless
+pydantic
+pydantic-settings
+PyJWT[crypto]
+pypdf
+pytest
+python-multipart
+PyYAML
+reportlab
+ruff
+skia-python
+uvicorn[standard]
+# the release requirements.txt takes from GitHub
+yt-dlp==2026.12.12
