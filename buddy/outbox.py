@@ -7,6 +7,7 @@ refuses for what it is (EventRefused) is parked: kept in parked/, shown, and off
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import os
@@ -32,6 +33,7 @@ class Outbox:
         self.parked_dir = directory / "parked"
         self.buddy_id = buddy_id
         self._lock = threading.Lock()
+        self._count = itertools.count()  # tells events of the same moment apart
 
     def add(self, type: str, data: dict, *, trace_id: str | None = None) -> str:
         """Queue an event. Never raises into the caller's work: a failure to write is logged and returns ''."""
@@ -40,7 +42,8 @@ class Outbox:
                  "time": datetime.now(UTC).isoformat(), "trace_id": trace_id, "data": data}
         try:
             self.dir.mkdir(parents=True, exist_ok=True)
-            self._write(self.dir / f"{event_id}.json", {"event": event, "attempts": 0, "next_try_at": 0.0,
+            self._write(self.dir / f"{event_id}.json", {"event": event, "n": next(self._count), "attempts": 0,
+                                                          "next_try_at": 0.0,
                                                           "error": None})
         except OSError:
             log.exception("could not queue event %s", type)
@@ -72,7 +75,7 @@ class Outbox:
                     log.warning("could not move %s aside", path.name)
                 continue
             out.append((path, entry))
-        return sorted(out, key=lambda item: (str(item[1]["event"].get("time") or ""), item[0].name))
+        return sorted(out, key=lambda item: (str(item[1]["event"].get("time") or ""), item[1].get("n", 0)))
 
     def pending(self) -> list[dict]:
         return [entry for _, entry in self._read(self.dir)]

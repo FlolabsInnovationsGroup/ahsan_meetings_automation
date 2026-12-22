@@ -336,3 +336,19 @@ def test_capacity_warning_says_when_the_release_hours_cannot_hold_the_videos():
     assert publishing.capacity_warning(dataclasses.replace(p, min_gap_hours=0)) is None
     assert publishing.capacity_warning(dataclasses.replace(p, scheduled=False)) is None
     assert publishing.capacity_warning(dataclasses.replace(p, min_gap_hours=2.0)) is None  # 7 fit
+
+
+def test_every_setting_is_on_the_page_with_a_label_and_help():
+    import re
+    from pathlib import Path
+
+    page = (Path(__file__).resolve().parent.parent / "web" / "app.html").read_text(encoding="utf-8")
+    for field in dataclasses.fields(publishing.Publishing):
+        assert re.search(rf'\["{field.name}", "(?:check|number|text|area|select)", "[^"]+", "[^"]', page), field.name
+
+
+def test_how_long_things_are_kept_can_be_changed_within_limits(client):
+    assert client.post("/publishing/settings", json={"held_keep_days": 30, "autopilot_history_days": 90,
+                                                     "buddy_rejoin_minutes": 15}).status_code == 200
+    for name, value in (("held_keep_days", 91), ("autopilot_history_days", 13), ("buddy_rejoin_minutes", 4)):
+        assert client.post("/publishing/settings", json={name: value}).status_code == 400, name

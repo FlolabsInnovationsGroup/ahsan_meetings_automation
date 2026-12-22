@@ -1212,6 +1212,7 @@ class Engine:
             if m.state in ("processing", "posting", "posted") or uuid in self._posting:
                 raise ValueError(f"This meeting is {m.state.replace('_', ' ')} and can't be skipped now.")
             m.state, m.error, m.series_hold, m.series_cleared = "skipped", "Skipped by a person.", False, False
+            m.updated_at = iso(self.clock())
             return m.model_copy()
 
     def allow_series(self, key: str, tier: str = "public") -> list[Meeting]:

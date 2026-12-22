@@ -170,11 +170,11 @@ def call(feature: str, units: int, fn, *, attempt: int = 0, forbidden_reason: st
         except (KeyboardInterrupt, SystemExit):
             raise
         except BaseException as exc:  # noqa: BLE001 - mapped below; nothing escapes
-            quota.spend(units, feature, essential=essential)
+            quota.spend(units, feature)
             outcome = _map_error(exc, attempt, forbidden_reason, retry_unknown)
             logger.warning("optional %s call: %s (%s)", feature, outcome.status, outcome.reason)
             return outcome
-        quota.spend(units, feature, essential=essential)
+        quota.spend(units, feature)
         return Outcome(DONE, value=value)
     except (KeyboardInterrupt, SystemExit):
         raise
