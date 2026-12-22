@@ -2,7 +2,7 @@ schema: flobrain.buddy/v1
 id: video-editing
 name: Editor Buddy
 icon: clapperboard
-version: 0.1.0
+version: 0.2.0
 class: B
 data_class: D1
 owner:
@@ -23,6 +23,11 @@ tools:
     kind: lookup
     scopes: []
     effects: read
+  - name: check_reel
+    mode: sync
+    kind: lookup
+    scopes: []
+    effects: read
   - name: list_video_stats
     mode: sync
     kind: lookup
@@ -38,7 +43,27 @@ tools:
     kind: lookup
     scopes: []
     effects: read
+  - name: get_video_days
+    mode: sync
+    kind: lookup
+    scopes: []
+    effects: read
+  - name: get_video_detail
+    mode: sync
+    kind: lookup
+    scopes: []
+    effects: read
+  - name: list_search_terms
+    mode: sync
+    kind: lookup
+    scopes: []
+    effects: read
   - name: add_ai_note
+    mode: sync
+    kind: action
+    scopes: []
+    effects: write
+  - name: remove_ai_note
     mode: sync
     kind: action
     scopes: []
@@ -56,6 +81,7 @@ requires: []
 events:
   publishes:
     - media.reel.published.v1
+    - media.reel.withdrawn.v1
   subscribes: []
 models:
   needs: []

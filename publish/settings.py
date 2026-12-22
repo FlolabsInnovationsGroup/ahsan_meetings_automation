@@ -94,6 +94,12 @@ class Publishing:
     # A meeting that was posted or skipped this many days ago leaves the
     # autopilot's list for its history file.
     autopilot_history_days: int = 60
+    # Every Short stays on the shelf (reels/shelf.py) this many days after its
+    # meeting was edited, for the apps that post it elsewhere...
+    reel_keep_days: int = 30
+    # ...as long as the shelf holds no more than this; above it the oldest ones
+    # another program already took go first.
+    reel_shelf_gb: float = 8.0
 
     # --- private meetings (publish/pullback.py) ---------------------------
     # A video of a meeting that must not be public is made private when it went
@@ -242,6 +248,12 @@ class Publishing:
     buddy_stats_limit: int = 100
     # The most topics listed for one meeting.
     buddy_meeting_topics: int = 8
+    # Whether the names of the people who spoke go along with a meeting. Off:
+    # only how many spoke, and no name is kept in the archive.
+    buddy_share_speaker_names: bool = False
+    # Whether the reels of a team set to Archive (its videos are unlisted) are
+    # handed to the programs that post them in public.
+    buddy_share_archive_reels: bool = False
 
 
 DEFAULTS = Publishing()
@@ -264,6 +276,8 @@ _RANGES: dict[str, tuple[float, float]] = {
     "notes_hold_hours": (0, 48),
     "held_keep_days": (0, 90),
     "autopilot_history_days": (14, 365),
+    "reel_keep_days": (1, 120),
+    "reel_shelf_gb": (1, 40),
     "pull_back_days": (0, 3650),
     "shorts_hook_seconds": (0, 5),
     "shorts_caption_px": (56, 110),

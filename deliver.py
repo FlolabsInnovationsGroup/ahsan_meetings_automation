@@ -31,6 +31,7 @@ from datetime import UTC, datetime
 from fractions import Fraction
 from pathlib import Path
 
+from archive import keep as archive_keep
 from bundle.package import fill_file_info, sha256_file, write_bundle, write_manifest
 from core.config import get_settings
 from core.errors import InsufficientDisk, is_fatal
@@ -219,6 +220,7 @@ def deliver(job: JobRecord, update: Callable[[JobRecord], None], inp: DeliverInp
         job.bundle_bytes = bundle.stat().st_size
         job.bundle_sha256 = sha256_file(bundle)
 
+    archive_keep.finishing(job)  # before the folder is tidied: the Shorts go on the shelf
     _cleanup(job, job_dir, Path(inp.render.source))
     job.status = JobStatus.DONE
     job.progress_current = job.progress_total = 0
@@ -329,13 +331,15 @@ def clip_text(words: list[Word], start: float, end: float) -> str:
     return " ".join(said.split())[:CLIP_TEXT_LIMIT]
 
 
-def shorts_manifest_rows(shorts_rows, clips, words: list[Word], results=None) -> list[dict]:
+def shorts_manifest_rows(shorts_rows, clips, words: list[Word], results=None,
+                         own_scores: dict[int, float | None] | None = None) -> list[dict]:
     """The "shorts" rows of manifest.json: the file and times, the title and
     hook, the on-screen hook and stands-alone score (null when the re-rank gave
     none) and the clip's own words ("text"). `results` (the ShortResults, same
     order) adds how each Short was rendered: style, layout, gain_db and
     screen_hook_shown (the hook text on the card, or ''); a manifest without
-    "style" is from before the new look and means 'classic'."""
+    "style" is from before the new look and means 'classic'. `own_scores`: what
+    the AI gave each moment, 0 to 10, by the moment's id."""
     rows = [{"file": f, "source_start": round(s, 3), "source_end": round(e, 3), "title": t, "hook": h,
              "screen_hook": c.screen_hook, "stands_alone": c.stands_alone, "text": clip_text(words, s, e)}
             for (f, s, e, t, h), c in zip(shorts_rows, clips, strict=True)]
@@ -344,7 +348,8 @@ def shorts_manifest_rows(shorts_rows, clips, words: list[Word], results=None) ->
                    screen_hook_shown=r.hook_text if r.style in ("new", "reel") else "", trimmed_s=r.trimmed_s,
                    # for the version other apps get (reels/shelf.py)
                    speech_s=r.speech_s, clean_file=r.clean_path.name if r.clean_path else None,
-                   clean_problem=r.clean_problem, on_camera=r.layout_metrics.get("on_camera"))
+                   clean_problem=r.clean_problem, on_camera=r.layout_metrics.get("on_camera"),
+                   own_score=(own_scores or {}).get(r.clip.moment_id))
     return rows
 
 
@@ -372,7 +377,8 @@ def _manifest(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, highlights
         "artifacts": {name: a.model_dump(exclude={"on_disk"}) for name, a in job.artifacts.items()},
         "highlights": [{"final_at_s": round(a, 3), "source_start": round(s, 3), "source_end": round(e, 3),
                         "title": t} for a, s, e, t in highlights],
-        "shorts": shorts_manifest_rows(shorts_rows, [r.clip for r in out.shorts], inp.render.words, out.shorts),
+        "shorts": shorts_manifest_rows(shorts_rows, [r.clip for r in out.shorts], inp.render.words, out.shorts,
+                                       {m.id: m.raw_score for m in inp.moments}),
         "topics": topics or [],
         "render_look": out.render_look,
         "loudness_measured_lufs": out.loudness_measured_lufs,
@@ -684,6 +690,7 @@ def _one_topic_cut(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, cut, 
                      for c in sorted(chapters, key=lambda c: c.start)
                      if cut.cleaned_start_s <= c.start < cut.cleaned_end_s],
         "best_score": round(float(cut.score_tuple[0]), 3),
+        "own_score": best.raw_score,
         "stands_alone": best.stands_alone,
         "category": best.category,
         "thumb_src_s": round(cut.thumb_src_s, 3),

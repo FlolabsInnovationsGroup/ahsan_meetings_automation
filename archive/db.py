@@ -1,0 +1,229 @@
+"""The archive's database: storage_dir/state/archive.sqlite.
+
+Same pattern as analytics/db.py: WAL, a short connection per call, one lock
+for the first use. Tables only ever gain columns. A copy is made every day in
+state-backup/; a file that can't be opened is set aside and the copy used.
+
+- meeting: one row per finished job.
+- reel: one row per Short: what it is and where its files are on the shelf.
+- video: one row per video of a job (full, topic cut or Short): how it was made
+  (these are our own notes, not YouTube's numbers) and where it is on YouTube.
+"""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+import threading
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+
+from core.logging import get_logger
+from ledger import files
+
+logger = get_logger(__name__)
+
+FILE = "archive.sqlite"
+_TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
+    "meeting": ("PRIMARY KEY (job_id)", (
+        "job_id TEXT NOT NULL",
+        "source TEXT",  # "zoom:<uuid>" or "job:<id>", as in the upload list
+        "title TEXT", "topic TEXT", "meeting_id TEXT",  # topic and meeting_id are Zoom's
+        "team_key TEXT", "team TEXT",
+        "date TEXT", "duration_s REAL", "final_s REAL",
+        "topics TEXT",  # JSON list
+        "speaker_count INTEGER",
+        "speakers TEXT",  # JSON list, only while the owner shares names
+        "chapters TEXT",  # JSON [[seconds, title]]
+        "files TEXT",  # JSON {name: {bytes, duration_s, sha256}} of what was made
+        "created_at TEXT", "finished_at TEXT", "updated_at TEXT",
+        "seen TEXT",  # the state of job.json this row was made from
+        "replaced_at TEXT",  # the meeting was edited again: this edit is thrown away
+    )),
+    "reel": ("PRIMARY KEY (reel_id)", (
+        "reel_id TEXT NOT NULL", "job_id TEXT NOT NULL", "idx INTEGER NOT NULL",
+        "title TEXT", "hook TEXT", "style TEXT", "duration_s REAL", "width INTEGER", "height INTEGER",
+        "source_start REAL", "source_end REAL", "excerpt TEXT", "cover_at_s REAL",
+        "created_at TEXT", "updated_at TEXT",
+        # the shelf (paths from storage/reels)
+        "source_stamp TEXT",  # which rendering of the Short is on the shelf
+        "file TEXT", "bytes INTEGER", "sha256 TEXT", "srt_file TEXT",
+        "clean_file TEXT", "clean_bytes INTEGER", "clean_sha256 TEXT", "clean_s REAL", "clean_problem TEXT",
+        "shelved_at TEXT", "taken_at TEXT",  # taken: another program downloaded it
+        "off_shelf_at TEXT",  # its time was up, or the shelf was full
+        # may it be used
+        "offered INTEGER NOT NULL DEFAULT 0",  # it was allowed at some time, so others may know it
+        "withdrawn_at TEXT", "withdrawn_reason TEXT",
+        "withdrawn_told INTEGER NOT NULL DEFAULT 0", "published_told INTEGER NOT NULL DEFAULT 0",
+    )),
+    "video": ("PRIMARY KEY (job_id, kind, idx)", (
+        "job_id TEXT NOT NULL", "kind TEXT NOT NULL", "idx INTEGER NOT NULL",  # idx 0 for the full video
+        "title TEXT", "description TEXT", "hook TEXT", "title_style TEXT", "short_style TEXT", "layout TEXT",
+        "thumb_arm TEXT", "own_score REAL", "on_camera_share REAL", "duration_s REAL",
+        "quality_state TEXT", "quality_notes TEXT", "experiment_id TEXT", "arm TEXT",
+        "video_id TEXT", "url TEXT", "publish_at TEXT", "posted_at TEXT", "privacy TEXT",
+        "public INTEGER NOT NULL DEFAULT 0", "public_at TEXT", "checked_at TEXT",
+        "updated_at TEXT",
+    )),
+    "meta": ("PRIMARY KEY (key)", ("key TEXT NOT NULL", "value TEXT NOT NULL")),
+}
+_INDEXES = ("CREATE INDEX IF NOT EXISTS reel_job ON reel(job_id)",
+            "CREATE INDEX IF NOT EXISTS video_id ON video(video_id)")
+_KEYS = {"meeting": ("job_id",), "reel": ("reel_id",), "video": ("job_id", "kind", "idx")}
+
+_lock = threading.RLock()
+_ready: set[Path] = set()
+
+
+def db_path() -> Path:
+    return files.state_dir() / FILE
+
+
+def now_iso() -> str:
+    """Now, in one fixed form, so that times can be compared as text."""
+    return stamp(datetime.now(UTC))
+
+
+def stamp(moment: datetime) -> str:
+    return moment.astimezone(UTC).isoformat(timespec="microseconds")
+
+
+def when(raw: datetime | str | None) -> str | None:
+    """A time from anywhere in that same form; None when it is no time."""
+    if isinstance(raw, str):
+        try:
+            raw = datetime.fromisoformat(raw.replace("Z", "+00:00"))  # noqa: FURB162
+        except ValueError:
+            return None
+    if not isinstance(raw, datetime):
+        return None
+    return stamp(raw if raw.tzinfo else raw.replace(tzinfo=UTC))
+
+
+def shown(kept: str | None) -> str | None:
+    """The same time as other programs get it: 2026-12-01T10:00:00Z."""
+    return kept.replace(".000000", "").replace("+00:00", "Z") if kept else None
+
+
+def _prepare(path: Path) -> None:
+    con = sqlite3.connect(path, timeout=30)
+    try:
+        con.execute("PRAGMA journal_mode=WAL")
+        for table, (key, columns) in _TABLES.items():
+            con.execute(f"CREATE TABLE IF NOT EXISTS {table} ({', '.join(columns)}, {key})")
+            have = {row[1] for row in con.execute(f"PRAGMA table_info({table})")}
+            for column in columns:
+                if column.split()[0] not in have:
+                    con.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
+        for index in _INDEXES:
+            con.execute(index)
+        con.commit()
+    finally:
+        con.close()
+
+
+def _open_first(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    backup = files.backup_dir() / FILE
+    if not path.exists() and backup.is_file():
+        logger.error("%s is missing; the daily copy is used", path)
+        _copy(backup, path)
+    try:
+        _prepare(path)
+    except sqlite3.OperationalError:
+        raise  # locked, or the disk is full: the file itself may be fine
+    except sqlite3.DatabaseError as exc:
+        aside = path.with_name(f"archive.damaged-{datetime.now(UTC):%Y%m%d-%H%M%S}.sqlite")
+        os.replace(path, aside)
+        for leftover in ("-wal", "-shm"):
+            path.with_name(path.name + leftover).unlink(missing_ok=True)
+        logger.error("%s can't be read (%s); kept as %s", path, exc, aside.name)
+        if backup.is_file():
+            _copy(backup, path)
+        _prepare(path)
+
+
+@contextmanager
+def connect():
+    """A short connection with the tables in place; commits on success."""
+    path = db_path()
+    with _lock:
+        if path not in _ready:
+            _open_first(path)
+            _ready.add(path)
+    con = sqlite3.connect(path, timeout=30)
+    con.row_factory = sqlite3.Row
+    try:
+        con.execute("PRAGMA busy_timeout=30000")
+        yield con
+        con.commit()
+    except BaseException:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+
+
+def _copy(source: Path, dest: Path) -> None:
+    """A consistent copy of a database, replaced in one step."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(dest.name + ".tmp")
+    tmp.unlink(missing_ok=True)
+    src, out = sqlite3.connect(source, timeout=30), sqlite3.connect(tmp)
+    try:
+        src.backup(out)
+    finally:
+        out.close()
+        src.close()
+    os.replace(tmp, dest)
+
+
+def back_up() -> None:
+    with connect():
+        pass  # the file and its tables are there
+    _copy(db_path(), files.backup_dir() / FILE)
+
+
+# ------------------------------------------------------------------ rows
+
+
+def get(con: sqlite3.Connection, table: str, *key) -> dict | None:
+    where = " AND ".join(f"{name}=?" for name in _KEYS[table])
+    row = con.execute(f"SELECT * FROM {table} WHERE {where}", key).fetchone()
+    return dict(row) if row else None
+
+
+def save(con: sqlite3.Connection, table: str, key: tuple, **fields) -> bool:
+    """Add the row or change the named columns. A None is left alone: what was
+    known stays known. Returns whether anything changed."""
+    old = get(con, table, *key)
+    if old is None:
+        new = {**dict(zip(_KEYS[table], key, strict=True)), **{k: v for k, v in fields.items() if v is not None}}
+        con.execute(f"INSERT INTO {table} ({', '.join(new)}) VALUES ({', '.join('?' * len(new))})", (*new.values(),))
+        return True
+    changes = {name: value for name, value in fields.items() if value is not None and old[name] != value}
+    put(con, table, key, **changes)
+    return bool(changes)
+
+
+def put(con: sqlite3.Connection, table: str, key: tuple, **fields) -> None:
+    """Set exactly these columns, None included."""
+    if not fields:
+        return
+    where = " AND ".join(f"{name}=?" for name in _KEYS[table])
+    con.execute(f"UPDATE {table} SET {', '.join(f'{name}=?' for name in fields)} WHERE {where}",
+                (*fields.values(), *key))
+
+
+def rows(con: sqlite3.Connection, sql: str, *args) -> list[dict]:
+    return [dict(row) for row in con.execute(sql, args)]
+
+
+def get_meta(con: sqlite3.Connection, key: str) -> str | None:
+    row = con.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+    return row["value"] if row else None
+
+
+def set_meta(con: sqlite3.Connection, key: str, value: str) -> None:
+    con.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?,?)", (key, value))

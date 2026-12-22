@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
@@ -13,11 +13,14 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 
+from archive import keep as archive_keep
 from autopilot import notes as ai_notes_store
 from publish import settings as publishing
+from reels import shelf
 
-from . import reels, signing, stats
+from . import reels, repeats, signing, stats
 from .errors import BuddyError, error_body
+from .paging import CURSOR_MOST
 from .registration import load_manifest
 from .runtime import Runtime, get_runtime
 
@@ -101,94 +104,149 @@ def _envelope(result: dict, request: Request) -> dict:
             "job": None, "request_id": request.state.request_id}
 
 
-TOOLS = ("list_reels", "get_reel", "list_video_stats", "get_channel_stats", "list_meetings",
-         "add_ai_note", "list_ai_notes")
+def _text(args: dict, name: str, most: int, *, required: bool = False) -> str | None:
+    value = args.get(name)
+    if value is None and not required:
+        return None
+    if not isinstance(value, str) or (required and not value.strip()):
+        raise BuddyError("INVALID_INPUT", f"{name} is required." if required else f"{name} must be a string.")
+    if len(value) > most:
+        raise BuddyError("INVALID_INPUT", f"{name} is too long (at most {most} characters).")
+    return value
 
 
-def _since_limit(args: dict, top: int) -> tuple[str | None, int | None]:
-    since, limit = args.get("since"), args.get("limit")
-    if since is not None and not isinstance(since, str):
-        raise BuddyError("INVALID_INPUT", "since must be a string.")
+def _paged(args: dict, top: int) -> dict:
+    """The inputs every list takes: since, limit and cursor."""
+    limit = args.get("limit")
     if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= top):
         raise BuddyError("INVALID_INPUT", f"limit must be a whole number from 1 to {top}.")
-    return since, limit
+    return {"since": _text(args, "since", 64), "limit": limit, "cursor": _text(args, "cursor", CURSOR_MOST)}
+
+
+def _listed(name: str, found: tuple[list[dict], str | None]) -> dict:
+    return {name: found[0], "next_cursor": found[1]}
+
+
+# ---- the tools: each takes (its input, the call token's claims) and answers with its result ----
+
+
+def _list_reels(args: dict, _claims: dict) -> dict:
+    return _listed("reels", reels.list_reels(**_paged(args, 100), changed_since=_text(args, "changed_since", 64)))
+
+
+def _get_reel(args: dict, _claims: dict) -> dict:
+    variant = args.get("variant", reels.YOUTUBE)
+    if variant not in reels.VARIANTS:
+        raise BuddyError("INVALID_INPUT", f"variant must be one of {', '.join(reels.VARIANTS)}.")
+    row = reels.on_shelf(reels.find_reel(_text(args, "reel_id", 200, required=True)))
+    found = reels.detail(row, variant)
+    rt = rt_of()
+    ttl = publishing.current().buddy_link_minutes * 60
+
+    def link(kind: str) -> tuple[str, float]:
+        token, expires = signing.sign(rt.file_key, row["job_id"], row["idx"], kind, ttl_s=ttl)
+        return f"{rt.settings.base_url}/files/{token}", expires
+
+    url, expires = link("clean" if variant == reels.CLEAN else "mp4")
+    return {**found, "download_url": url,
+            "download_expires_at": datetime.fromtimestamp(expires, UTC).isoformat().replace("+00:00", "Z"),
+            "captions_srt_url": link("srt")[0] if shelf.path_of(row, "srt") is not None else None}
+
+
+def _check_reel(args: dict, _claims: dict) -> dict:
+    return reels.check_reel(_text(args, "reel_id", 200, required=True))
+
+
+def _list_video_stats(args: dict, _claims: dict) -> dict:
+    return _listed("videos", stats.list_video_stats(**_paged(args, 500), changed_since=_text(args, "changed_since", 64)))
+
+
+def _get_channel_stats(_args: dict, _claims: dict) -> dict:
+    return stats.get_channel_stats()
+
+
+def _list_meetings(args: dict, _claims: dict) -> dict:
+    return _listed("meetings", stats.list_meetings(**_paged(args, 200)))
+
+
+def _day(args: dict) -> None:
+    raw = _text(args, "since", 64)
+    try:
+        date.fromisoformat(raw or "2000-01-01")
+    except ValueError as exc:
+        raise BuddyError("INVALID_INPUT", "since must be a date such as 2026-12-01.") from exc
+
+
+def _get_video_days(args: dict, _claims: dict) -> dict:
+    ids = args.get("video_ids")
+    if not isinstance(ids, list) or not 1 <= len(ids) <= 50 or not all(isinstance(i, str) for i in ids):
+        raise BuddyError("INVALID_INPUT", "video_ids must be a list of 1 to 50 video ids.")
+    _day(args)
+    return stats.get_video_days()
+
+
+def _get_video_detail(args: dict, _claims: dict) -> dict:
+    return stats.get_video_detail(_text(args, "video_id", 64, required=True))
+
+
+def _list_search_terms(args: dict, _claims: dict) -> dict:
+    _paged(args, 100)
+    _day(args)
+    return stats.list_search_terms()
+
+
+def _caller(claims: dict) -> str:
+    """Who calls, from the token: "buddy:growth" -> "growth"."""
+    return str(claims.get("sub") or "").removeprefix("buddy:")
 
 
 def _add_note(args: dict, claims: dict) -> dict:
     if not publishing.current().buddy_accept_notes:
         raise BuddyError("ACCESS_DENIED", "The Editor is not taking notes from other buddies right now.")
-    scope, team, text, days, source = (args.get(k) for k in ("scope", "team", "text", "days", "source"))
+    scope, days = args.get("scope"), args.get("days")
     if scope not in ("general", "team"):
         raise BuddyError("INVALID_INPUT", "scope must be general or team.")
-    if not isinstance(text, str) or not text.strip():
-        raise BuddyError("INVALID_INPUT", "text is required.")
+    text = _text(args, "text", 1500, required=True)
     if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 100:
         raise BuddyError("INVALID_INPUT", "days must be a whole number from 1 to 100.")
-    for name, value in (("team", team), ("source", source)):
-        if value is not None and not isinstance(value, str):
-            raise BuddyError("INVALID_INPUT", f"{name} must be a string.")
-    if source is None:  # the caller's own name, from its token ("buddy:growth" -> "growth")
-        source = str(claims.get("sub") or "").removeprefix("buddy:") or None
+    team, source, note_key = _text(args, "team", 200), _text(args, "source", 64), _text(args, "note_key", 64)
     try:
-        note = ai_notes_store.add_buddy(scope, team, text, days, source,
-                                        keep=publishing.current().buddy_notes_max)
+        note = ai_notes_store.add_buddy(scope, team, text, days, source or _caller(claims) or None,
+                                        keep=publishing.current().buddy_notes_max, caller=_caller(claims),
+                                        note_key=note_key)
     except ValueError as exc:
         raise BuddyError("INVALID_INPUT", str(exc)) from exc
-    return {"note_id": note["note_id"], "expires_at": note["expires_at"]}
+    return {"note_id": note["note_id"], "expires_at": note["expires_at"], "replaced": note["replaced"]}
+
+
+def _remove_note(args: dict, claims: dict) -> dict:
+    return {"removed": ai_notes_store.remove_buddy(_text(args, "note_id", 64, required=True), _caller(claims))}
+
+
+def _list_notes(_args: dict, _claims: dict) -> dict:
+    return {"notes": ai_notes_store.buddy_list()}
+
+
+TOOLS = {
+    "list_reels": _list_reels, "get_reel": _get_reel, "check_reel": _check_reel,
+    "list_video_stats": _list_video_stats, "get_channel_stats": _get_channel_stats, "list_meetings": _list_meetings,
+    "get_video_days": _get_video_days, "get_video_detail": _get_video_detail, "list_search_terms": _list_search_terms,
+    "add_ai_note": _add_note, "remove_ai_note": _remove_note, "list_ai_notes": _list_notes,
+}
+CHANGES = ("add_ai_note", "remove_ai_note")  # done once, however often the same call arrives
 
 
 @router.post("/tools/{name}")
 def call_tool(name: str, body: ToolRequest, request: Request, claims: Claims) -> dict:
-    if name not in TOOLS:
+    tool = TOOLS.get(name)
+    if tool is None:
         raise BuddyError("NOT_FOUND", f"There is no tool called {name}.")
     if f"tool:{name}" not in (claims.get("scopes") or []):
         raise BuddyError("ACCESS_DENIED", "This caller is not allowed to do that.")
-    args = body.input
-    if name == "list_reels":
-        since, limit = _since_limit(args, 100)
-        return _envelope({"reels": [r.summary() for r in reels.list_reels(since, limit)]}, request)
-    if name == "list_video_stats":
-        since, limit = _since_limit(args, 500)
-        return _envelope({"videos": stats.list_video_stats(since, limit)}, request)
-    if name == "list_meetings":
-        since, limit = _since_limit(args, 200)
-        return _envelope({"meetings": stats.list_meetings(since, limit)}, request)
-    if name == "get_channel_stats":
-        return _envelope(stats.get_channel_stats(), request)
-    if name == "add_ai_note":
-        return _envelope(_add_note(args, claims), request)
-    if name == "list_ai_notes":
-        return _envelope({"notes": ai_notes_store.buddy_list()}, request)
-    reel_id = args.get("reel_id")
-    if not isinstance(reel_id, str) or not reel_id:
-        raise BuddyError("INVALID_INPUT", "reel_id is required.")
-    return _envelope(_reel_detail(reels.find_reel(reel_id)), request)
-
-
-def _reel_detail(reel: reels.Reel) -> dict:
-    rt = rt_of()
-    path = reels.short_path(reel.job.job_id, reel.index)
-    try:
-        size = path.stat().st_size
-        sha = reels.sha256_of(path)
-    except OSError as exc:
-        raise BuddyError("NOT_FOUND", "There is no such reel.") from exc
-    base = rt.settings.base_url
-    ttl = publishing.current().buddy_link_minutes * 60
-    token, expires = signing.sign(rt.file_key, reel.job.job_id, reel.index, "mp4", ttl_s=ttl)
-    srt = None
-    if reels.short_path(reel.job.job_id, reel.index, "srt").is_file():
-        srt = f"{base}/files/{signing.sign(rt.file_key, reel.job.job_id, reel.index, 'srt', ttl_s=ttl)[0]}"
-    return {
-        **reel.summary(),
-        "download_url": f"{base}/files/{token}",
-        "download_expires_at": datetime.fromtimestamp(expires, UTC).isoformat().replace("+00:00", "Z"),
-        "sha256": sha,
-        "size_bytes": size,
-        "captions_srt_url": srt,
-        "transcript_excerpt": reels.transcript_excerpt(reel),
-        "description": reels.description_of(reel),
-    }
+    if name in CHANGES:
+        return _envelope(repeats.once(_caller(claims), name, request.headers.get("x-request-id"), body.input,
+                                      lambda: tool(body.input, claims)), request)
+    return _envelope(tool(body.input, claims), request)
 
 
 @router.get("/files/{token}")
@@ -196,12 +254,15 @@ def download(token: str):
     """The signature is the only credential. Re-checks the meeting every time (the list can change in 15 min)."""
     rt = rt_of()
     job_id, index, kind = signing.verify(rt.file_key, token)
-    reel = reels.find_reel(reels.reel_id_of(job_id, index))  # never-post / unfinished / gone: 404
-    path = reels.short_path(reel.job.job_id, reel.index, kind)
-    if not path.is_file():
+    row = reels.on_shelf(reels.find_reel(archive_keep.reel_id_of(job_id, index)))  # never-post, withdrawn, gone: 404
+    path = shelf.path_of(row, kind)
+    if path is None:
         raise BuddyError("NOT_FOUND", "That file is not on the server any more.")
-    media = "video/mp4" if kind == "mp4" else "application/x-subrip"
-    return FileResponse(path, media_type=media, filename=f"{reel.reel_id.replace(':', '_')}.{kind}")
+    if kind != "srt":
+        shelf.took(row["reel_id"])
+    media = "application/x-subrip" if kind == "srt" else "video/mp4"
+    name = f"{row['reel_id'].replace(':', '_')}{'.clean' if kind == 'clean' else ''}.{'srt' if kind == 'srt' else 'mp4'}"
+    return FileResponse(path, media_type=media, filename=name)
 
 
 # ---- keeps the app from answering /buddy/* when the request came through Caddy ----

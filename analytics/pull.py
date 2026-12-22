@@ -120,6 +120,31 @@ class _Run:
         return found
 
 
+def _subscribers(run: _Run) -> None:
+    """How many follow the channel, once a day with the rest. A channel that hides
+    the number has none here. A failure costs only this number."""
+    try:
+        answer = run.call(1, lambda: run.service.channels().list(part="statistics", mine=True).execute())
+        found = ((answer or {}).get("items") or [{}])[0].get("statistics") or {}
+        count = None if found.get("hiddenSubscriberCount") else _int(found.get("subscriberCount"))
+        db.set_meta("subscribers", "" if count is None else str(count))
+    except _Stop as stop:
+        logger.warning("the subscriber count was not read: %s", stop)
+    except Exception:
+        logger.exception("the subscriber count could not be read")
+
+
+def _tell_archive(found: dict[str, dict]) -> None:
+    """The answers also say which of our videos are public (archive/watch.py)."""
+    try:
+        from archive import watch
+
+        watch.seen({vid: said for vid, video in found.items()
+                    if (said := (video.get("status") or {}).get("privacyStatus"))})
+    except Exception:
+        logger.exception("the archive could not be told what is public")
+
+
 def _wanted_ids(run: _Run, include_other: bool) -> list[str]:
     from ledger.uploads import get_ledger
 
@@ -187,6 +212,8 @@ def pull_stats(service=None) -> dict:
         found = run.stats(asked)
         _store(found, asked)
         videos = len(found)
+        _tell_archive(found)
+        _subscribers(run)
     except _Stop as stop:
         error = str(stop)
         logger.warning("views pull stopped: %s", error)
@@ -224,6 +251,12 @@ def purge_if_stale(connected: bool | None = None) -> bool:
         now = datetime.now(UTC)
         if connected:
             db.set_meta("last_connected", now.isoformat(timespec="seconds"))
+            since = db.get_meta("connected_since")
+            if not since:  # None: never noted before, so the first pull says it best
+                first = db.first_pull() if since is None else None
+                db.set_meta("connected_since", first or now.isoformat(timespec="seconds"))
+        else:
+            db.set_meta("connected_since", "")
         limit = timedelta(days=STALE_DAYS)
         last_ok = _parse(db.get_meta("last_ok_pull") or "")
         last_conn = _parse(db.get_meta("last_connected") or "")

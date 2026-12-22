@@ -47,8 +47,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
+from archive import keep as archive_keep
 from autopilot import never_post
-from buddy import runtime as buddy_runtime
 from core import naming
 from core.logging import get_logger
 from core.models import JobRecord, YoutubePrivacy, YoutubeUpload
@@ -857,8 +857,8 @@ def _upload_short(job: JobRecord, update: Update, short: ShortPlan, plan: Publis
     state.video_id, state.url = posted.video_id, posted.url
     state.publish_at = posted.publish_at
     update(job)
-    buddy_runtime.publish_reel_event(job, short.index)  # tells the buddy hub; best-effort, never raises
     _record_views(item, posted, job)
+    archive_keep.uploaded(job, posted, "short", short.index, short.description)
     _queue_extras(job, item, posted, "short", short.index, cfg)
     return None
 
@@ -925,6 +925,7 @@ def _upload_topic(job: JobRecord, update: Update, cut: TopicPlan, plan: PublishP
     state.publish_at = posted.publish_at
     update(job)
     _record_views(item, posted, job)
+    archive_keep.uploaded(job, posted, "topic", cut.index, description)
     _queue_extras(job, item, posted, "topic", cut.index, cfg)
     # TODO(description refresher, left out): the full video went up before this cut, so its
     # description can't list the cut; adding it later needs the force-ssl permission.
@@ -981,6 +982,7 @@ def _upload_full(job: JobRecord, update: Update, full: FullPlan, plan: PublishPl
     job.youtube_listed_shorts = listed
     update(job)
     _record_views(item, posted, job)
+    archive_keep.uploaded(job, posted, "full", None, description)
     _queue_extras(job, item, posted, "full", None, cfg)
     return None
 

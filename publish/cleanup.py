@@ -26,6 +26,9 @@ def delete_job_files(job: JobRecord) -> bool:
         logger.warning("job %s has a %s marker: its files stay on the server", job.job_id, KEEP_MARKER)
         return False
 
+    from archive import keep  # here: the archive reads publish/ too
+
+    keep.before_delete(job)
     for raw in (job.source_path, job.native_transcript_path):
         if raw:
             _remove_inside(Path(raw), storage)

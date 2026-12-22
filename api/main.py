@@ -35,6 +35,7 @@ from pydantic import BaseModel, Field
 import buddy.routes as buddy_routes
 import costs
 import publish
+from archive import keep as archive_keep
 from autopilot import emails as zoom_emails
 from autopilot import loop as autopilot_loop
 from autopilot import never_post
@@ -67,6 +68,7 @@ from ledger.uploads import get_ledger
 from pipeline import run_pipeline, run_youtube_pipeline, run_zoom_pipeline
 from publish import run as publish_run
 from publish import youtube
+from reels import shelf as reel_shelf
 
 from . import external, notify
 from .auth import ApiKeyMiddleware, auth_enabled
@@ -90,6 +92,7 @@ BUSY_RETRY_AFTER_S = 60
 async def lifespan(_app: FastAPI):
     if not auth_enabled():
         logger.warning("HC_API_TOKEN is empty: the API is open (fine locally, never on a public host)")
+    _fill_archive()  # before anything is cleaned up: it reads the job folders
     reconcile_on_startup(job_store, prefs.retention_hours(), keep=_kept_jobs())
     # videos published before the posted list existed go on it, so nothing
     # posted then can be posted again
@@ -100,6 +103,7 @@ async def lifespan(_app: FastAPI):
     buddy_runtime.start_background()  # the buddy hub: best-effort, logged, never blocks startup
     autopilot_loop.start(autopilot_engine)  # it does nothing until switched on in the side panel
     _sweep_stop.clear()
+    _keep_archive()
     threading.Thread(target=_sweep_loop, name="retention", daemon=True).start()
     yield
     autopilot_loop.stop()
@@ -328,6 +332,7 @@ def _retire_job(job_id: str) -> None:
     job = _safe_get_job(job_id)
     if job is None:
         return
+    archive_keep.withdraw(job_id, replaced=True)  # its Shorts must not be used next to the new ones
     job.status = JobStatus.CANCELLED
     job.error = "Replaced by a new edit with the current notes."
     job_store.update(job)
@@ -1730,6 +1735,7 @@ def get_storage() -> dict:
         "old_jobs_bytes": sum(_folder_bytes(settings.jobs_dir / job.job_id) for job in jobs),
         "retention_hours": prefs.retention_hours(),
         "low_disk_bytes": settings.low_disk_cleanup_bytes,
+        "shelf": reel_shelf.summary(),  # the Shorts kept for other programs (reels/shelf.py)
     }
 
 
@@ -1839,7 +1845,12 @@ def free_space_if_low(want: int | None = None) -> int:
     oldest_first = sorted((job for job in _finished_jobs() if job.job_id not in in_use),
                           key=lambda job: (keep(job), _aware(job.updated_at or job.created_at) or epoch))
     deleted = 0
+    shelf_asked = False
     for job in oldest_first:
+        if keep(job) and not shelf_asked:
+            shelf_asked = True
+            if _shelf_makes_room(want, taken_only=True):  # Shorts another program already has go before these
+                break
         if keep(job):
             logger.warning("low disk: deleting job %s although it waits for a person; nothing else is left", job.job_id)
         count, _ = _delete_jobs([job])
@@ -1849,13 +1860,44 @@ def free_space_if_low(want: int | None = None) -> int:
                 break
         except OSError:
             break
+    else:  # no job is left: a meeting that can't start is worse than a Short that is gone
+        _shelf_makes_room(want, taken_only=False)
     logger.warning("low disk (%.2f GB free, want %.2f GB): deleted %d finished job(s)",
                    free / 1024**3, want / 1024**3, deleted)
     return deleted
 
 
+def _shelf_makes_room(want: int, *, taken_only: bool) -> bool:
+    """Take Shorts off the shelf for `want` free bytes. Returns whether there is that much now."""
+    try:
+        reel_shelf.free(want, taken_only=taken_only)
+        return shutil.disk_usage(get_settings().storage_dir).free >= want
+    except Exception:
+        logger.exception("the shelf could not make room")
+        return False
+
+
 # a job short of disk space deletes old finished jobs before giving up
 disk.set_cleaner(free_space_if_low)
+
+
+def _fill_archive() -> None:
+    """What the job folders know goes into the archive. Never raises."""
+    try:
+        archive_keep.catch_up()
+    except Exception:
+        logger.exception("the archive could not be filled")
+
+
+def _keep_archive() -> None:
+    """Runs the archive's round in its own thread (archive/upkeep.py): what was missed,
+    the shelf, what turned public, what may not be used any more. Never raises."""
+    try:
+        from archive import upkeep
+
+        threading.Thread(target=upkeep.run, name="archive", daemon=True).start()
+    except Exception:
+        logger.exception("the archive's round could not start")
 
 
 def _run_follow_ups() -> None:
@@ -1900,6 +1942,7 @@ def _sweep_loop() -> None:
             sweep_old_jobs()
         except Exception:  # the next round tries again
             logger.exception("retention sweep failed")
+        _keep_archive()
         _run_follow_ups()  # thumbnails, caption tracks, playlist adds (publish/extras.py)
         _pull_forward()  # scheduled videos into earlier free slots (publish/repack.py)
         _daily_channel_check()  # starts its own thread, at most once a day
@@ -2040,7 +2083,8 @@ async def delete_job(job_id: str, force: bool = False):
             job_queue.cancel(job_id, delete_after=True)
             return JSONResponse(status_code=202, content={"job_id": job_id, "cancelling": True})
         job_queue.cancel(job_id)
-    delete_job_files(job_store, job_id)
+    await run_in_threadpool(delete_job_files, job_store, job_id)
+    archive_keep.withdraw(job_id)  # a person threw it away: Shorts that are not on YouTube are not used elsewhere
     return {"job_id": job_id, "deleted": True}
 
 

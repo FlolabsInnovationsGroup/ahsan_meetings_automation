@@ -7,7 +7,6 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 
 import httpx
 
@@ -140,21 +139,10 @@ def parked_events() -> list[dict]:
             for entry in rt.outbox.parked()] if rt is not None else []
 
 
-def publish_reel_event(job, index: int) -> None:
-    """Queue media.reel.published.v1 for a Short that just went up. Never raises."""
+def queue_event(event: str, data: dict) -> bool:
+    """Queue news for the other buddies. Never raises; False when it could not be kept."""
     try:
-        from . import reels  # local: reels imports the Editor's modules
-
-        state = job.youtube_shorts.get(index)
-        if state is None or not state.url or reels.never_posted(job):
-            return
-        _, at = reels._published(job, index)
-        rt = get_runtime()
-        rt.outbox.add("media.reel.published.v1", {
-            "reel_id": reels.reel_id_of(job.job_id, index),
-            "meeting_id": reels._meeting_id(job),
-            "youtube_url": state.url,
-            "published_at": at or datetime.now(UTC).isoformat().replace("+00:00", "Z"),
-        })
+        return bool(get_runtime().outbox.add(event, data))
     except Exception:
-        log.exception("could not queue the reel-published event")
+        log.exception("could not queue the event %s", event)
+        return False

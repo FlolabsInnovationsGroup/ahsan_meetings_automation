@@ -95,7 +95,7 @@ def _public(n: dict) -> dict:
         row = series.lookup_key(str(n.get("team") or ""))
         team = row.label if row and row.label else n.get("team")
     return {"note_id": n["note_id"], "scope": n["scope"], "team": team, "text": n["text"],
-            "expires_at": n["expires_at"], "source": n.get("source") or None}
+            "expires_at": n["expires_at"], "source": n.get("source") or None, "note_key": n.get("note_key") or None}
 
 
 def _live(n: dict, now: datetime) -> bool:
@@ -111,9 +111,10 @@ def buddy_list(now: datetime | None = None) -> list[dict]:
 
 
 def add_buddy(scope: str, team: str | None, text: object, days: object, source: str | None,
-              keep: int = 20, now: datetime | None = None) -> dict:
+              keep: int = 20, now: datetime | None = None, caller: str = "", note_key: str | None = None) -> dict:
     """Keep a note from another buddy for `days` days (1 to 100). Raises ValueError with a plain message
-    (unknown team, bad days, too long). At most `keep` notes stay; the oldest go first."""
+    (unknown team, bad days, too long). At most `keep` notes stay; the oldest go first. A note of the same
+    `caller` with the same `note_key` is replaced and keeps its id. The answer has `replaced`."""
     now = now or _now()
     if scope not in ("general", "team"):
         raise ValueError("scope must be general or team.")
@@ -130,16 +131,30 @@ def add_buddy(scope: str, team: str | None, text: object, days: object, source: 
         if row is None:
             raise ValueError("There is no such team in the list.")
         key = row.key
-    source = " ".join(str(source or "").replace("<", "").replace(">", "").split())[:40] or "buddy"
+    source = " ".join(str(source or "").replace("<", "").replace(">", "").split())[:64] or "buddy"
     note = {"note_id": _uuid.uuid4().hex[:12], "scope": scope, "team": key, "text": text,
-            "expires_at": _iso(now + timedelta(days=days)), "source": source, "added_at": _iso(now)}
+            "expires_at": _iso(now + timedelta(days=days)), "source": source, "added_at": _iso(now),
+            "caller": caller, "note_key": note_key or None}
+    replaced = []
 
     def change(saved: list[dict]) -> list[dict]:
-        kept = [n for n in saved if _live(n, now)] + [note]
-        return kept[-max(1, keep):]
+        kept = [n for n in saved if _live(n, now)]
+        if note_key:
+            replaced.extend(n for n in kept if n.get("note_key") == note_key and n.get("caller") == caller)
+            kept = [n for n in kept if n not in replaced]
+            if replaced:
+                note["note_id"] = replaced[-1]["note_id"]
+        return [*kept, note][-max(1, keep):]
 
     prefs.update_buddy_notes(change)
-    return _public(note)
+    return {**_public(note), "replaced": bool(replaced)}
+
+
+def remove_buddy(note_id: str, caller: str) -> bool:
+    """A buddy takes back a note of its own; False when there is no such note of that buddy."""
+    mine = any(n.get("note_id") == note_id and (n.get("caller") or n.get("source")) == caller
+               for n in prefs.buddy_notes())
+    return mine and delete_buddy(note_id)
 
 
 def delete_buddy(note_id: str) -> bool:

@@ -252,6 +252,7 @@ def _pass(now: datetime) -> dict:
                 made.append({"video_id": vid, "title": upload.title, "meeting": upload.meeting, "url": upload.url,
                              "why": why, "at": files.now_iso()})
                 logger.warning("made %s (%s) private: %s", vid, upload.key, why)
+                _not_public(vid)
             continue
         tries = problem["tries"] + 1
         wait = now + min(FIRST_WAIT * 2 ** min(tries - 1, 10), MAX_WAIT)
@@ -276,6 +277,15 @@ def _pass(now: datetime) -> dict:
                 after["open"][vid] = problem
         _write(before, after)
     return {"made_private": len(made), "open": len(after["open"])}
+
+
+def _not_public(video_id: str) -> None:
+    try:
+        from archive import watch
+
+        watch.seen({video_id: "private"})
+    except Exception:
+        logger.exception("the archive could not be told that %s is private now", video_id)
 
 
 def _cannot_edit() -> str | None:

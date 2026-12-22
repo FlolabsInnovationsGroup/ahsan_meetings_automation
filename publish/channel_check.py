@@ -161,6 +161,16 @@ def _team_tier(known) -> tuple[str, str]:
         return "unknown", ""
 
 
+def _tell_archive(videos: list[dict]) -> None:
+    """The scan also says which of our videos are public. Never raises."""
+    try:
+        from archive import watch
+
+        watch.seen({v["id"]: v["privacy"] for v in videos if v["privacy"]})
+    except Exception:
+        logger.exception("the archive could not be told what is public")
+
+
 def check_channel(service=None) -> dict:
     """Scan the channel now, save the result and return it."""
     videos, truncated = _videos(service or _build_service())
@@ -196,6 +206,7 @@ def check_channel(service=None) -> dict:
     result = {"checked_at": files.now_iso(), "counts": counts, "listed": listed, "unknown": unknown,
               "archive_public": archive_public, "truncated": truncated}
     files.write_json(_path(), result)
+    _tell_archive(videos)
     pullback.seen_on_channel({v["id"] for v in videos if v["privacy"] == "private" and not v["publish_at"]},
                              None if truncated else {v["id"] for v in videos})
     logger.info("channel check: %d videos, %d from never-post meetings, %d not uploaded by the app",

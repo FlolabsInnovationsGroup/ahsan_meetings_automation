@@ -21,6 +21,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from archive import keep as archive_keep
 from core.config import get_settings
 from core.errors import JobCancelled, JobTimedOut
 from core.logging import get_logger
@@ -262,6 +263,10 @@ def delete_job_files(store: JobStore, job_id: str) -> None:
     if is_protected(job_id):
         logger.warning("refusing to delete protected job %s (it has a %s marker)", job_id, KEEP_MARKER)
         return
+    try:
+        archive_keep.before_delete(store.get(job_id))
+    except Exception as exc:  # noqa: BLE001 - an unreadable job.json must not block deleting its folder
+        logger.warning("job %s: nothing of it could be kept: %s", job_id, exc)
     download = _owned_download(store, job_id)  # read job.json before forget() and rmtree
     store.forget(job_id)
     shutil.rmtree(settings.jobs_dir / job_id, ignore_errors=True)

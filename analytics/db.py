@@ -168,6 +168,12 @@ def add_pull(*, kind: str, calls: int, units: int, videos: int, ok: bool, error:
                     (now_iso(), kind, calls, units, videos, 1 if ok else 0, error[:300]))
 
 
+def first_pull() -> str | None:
+    """When the first pull that worked ran."""
+    with connect() as con:
+        return con.execute("SELECT MIN(at) at FROM pulls WHERE ok=1").fetchone()["at"]
+
+
 def last_pull() -> dict | None:
     with connect() as con:
         row = con.execute("SELECT * FROM pulls ORDER BY id DESC LIMIT 1").fetchone()

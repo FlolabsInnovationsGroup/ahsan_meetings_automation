@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .errors import BuddyError
 
-KINDS = ("mp4", "srt")
+KINDS = ("mp4", "srt", "clean")  # clean: the version for other apps
 
 
 def load_or_create_key(directory: Path) -> bytes:

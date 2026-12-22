@@ -54,6 +54,13 @@ def video_privacy(video_id: str) -> dict | None:
     return {"privacyStatus": status.get("privacyStatus"), "publishAt": status.get("publishAt")}
 
 
+def privacy_of(video_ids: list[str]) -> dict[str, str]:
+    """{video id: public, unlisted or private} of at most 50 videos, for one unit.
+    A video that is not found is left out."""
+    items = _service().videos().list(part="status", id=",".join(video_ids)).execute().get("items", [])
+    return {item["id"]: (item.get("status") or {}).get("privacyStatus") or "" for item in items}
+
+
 # What videos.update may set in "status"; every one present is sent back as it
 # is, because a field left out of an update is reset to YouTube's default.
 _STATUS_WRITABLE = ("privacyStatus", "embeddable", "license", "publicStatsViewable", "selfDeclaredMadeForKids",
