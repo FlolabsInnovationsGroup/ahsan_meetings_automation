@@ -331,7 +331,7 @@ def real_jobs(monkeypatch):
     ai = _AI()
     monkeypatch.setattr(gemini_client, "make_caller", lambda: ai)
     meeting = _pipeline_meeting(end=iso(T0 - timedelta(hours=1)))
-    meeting.update(host_email="pm@flomad.com", start_time=iso(T0 - timedelta(hours=2)))
+    meeting.update(host_email="pm@example.com", start_time=iso(T0 - timedelta(hours=2)))
     client = _zoom_client(monkeypatch, meeting)
     w.zoom.meetings["abc=="] = meeting
     w.engine = Engine(api_main.autopilot_engine.hooks, store=Store(), zoom_client=w.zoom, clock=lambda: w.now,

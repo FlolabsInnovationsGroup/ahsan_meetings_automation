@@ -1,6 +1,6 @@
 # Highlight Cutter: ازاي اتبنى وازاي اترفع على AWS
 
-الدليل ده بيشرح المشروع من الأول للآخر: بيعمل إيه، ومبني ازاي، وازاي رفعناه على AWS خطوة بخطوة، وازاي ربطناه بيوتيوب وZoom. اتكتب من تجربة الرفع الحقيقية على `cutter.flolabsinnovations.com`، ونفس الخطوات تنفع لأي باك إند Python تاني.
+الدليل ده بيشرح المشروع من الأول للآخر: بيعمل إيه، ومبني ازاي، وازاي رفعناه على AWS خطوة بخطوة، وازاي ربطناه بيوتيوب وZoom. اتكتب من تجربة الرفع الحقيقية على `cutter.example.com`، ونفس الخطوات تنفع لأي باك إند Python تاني.
 
 > **قاعدة ثابتة:** المفاتيح (API keys، باسوردات، secrets) عمرها ما تتكتب في الكود ولا في الدليل ده ولا تترفع على GitHub. مكانها ملف `.env` على السيرفر وعلى جهازك بس، والملف ده موجود في `.gitignore`.
 
@@ -182,7 +182,7 @@ ruff check .
 |---|---|---|
 | حساب AWS بصلاحية EC2 | عشان تعمل السيرفر | حساب flolabs، ريجون Frankfurt |
 | الكود على GitHub | السيرفر بيسحب الكود منه | `FlolabsInnovationsGroup/ahsan_meetings_automation` (private) |
-| دومين تقدر تعدّل الـ DNS بتاعه | HTTPS وربط جوجل | `flolabsinnovations.com` على Dynadot |
+| دومين تقدر تعدّل الـ DNS بتاعه | HTTPS وربط جوجل | `example.com` على Dynadot |
 | مفاتيح الـ APIs | الكود بيقراها من `.env` | Anthropic، Zoom، YouTube |
 | جهاز عليه SSH | عشان تدخل السيرفر | PowerShell على Windows |
 
@@ -236,7 +236,7 @@ Billing and Cost Management > Budgets > Create budget. اختار Monthly cost b
 
 لما تغيّر الـ AMI، AWS بيسألك إن إعدادات هتتغير. اضغط Confirm، وراجع الـ security group والديسك تاني. التحذير الأصفر "Rules with source of 0.0.0.0/0" سببه HTTP و HTTPS، وده مقصود.
 
-عندنا: السيرفر `i-0f8721a2ee5b56565` في `eu-central-1`.
+عندنا: السيرفر `i-0123456789abcdef0` في `eu-central-1`.
 
 ## 11. IP ثابت والدخول على السيرفر
 
@@ -248,7 +248,7 @@ Billing and Cost Management > Budgets > Create budget. اختار Monthly cost b
 2. **Allocate Elastic IP address** > Allocate.
 3. **Associate this Elastic IP address**: Resource type = Instance، اختار السيرفر، > Associate.
 
-عندنا الـ IP هو `3.126.252.9`.
+عندنا الـ IP هو `203.0.113.10`.
 
 ### ب) SSH من Windows
 
@@ -268,7 +268,7 @@ icacls $k
 بعدها ادخل:
 
 ```powershell
-ssh -o ServerAliveInterval=30 -i $k ubuntu@3.126.252.9
+ssh -o ServerAliveInterval=30 -i $k ubuntu@203.0.113.10
 ```
 
 أول مرة هيسأل yes/no، اكتب `yes`. لما يظهر `ubuntu@ip-...:~$` تبقى جوه السيرفر.
@@ -314,7 +314,7 @@ echo "<السطر اللي بعته>" >> ~/.ssh/authorized_keys
 وهو يدخل بـ:
 
 ```bash
-ssh -o ServerAliveInterval=30 ubuntu@3.126.252.9
+ssh -o ServerAliveInterval=30 ubuntu@203.0.113.10
 ```
 
 **تشوف مين ليه دخول:** `cut -d' ' -f3- ~/.ssh/authorized_keys` (أول سطر هو مفتاح الـ `.pem` بتاعك، ما تمسحهوش).
@@ -375,7 +375,7 @@ read -s -p "Anthropic key: " K && sed -i "s|^ANTHROPIC_API_KEY=.*|ANTHROPIC_API_
 | `ZOOM_ACCOUNT_ID` و `ZOOM_CLIENT_ID` و `ZOOM_CLIENT_SECRET` | ✅ | تاب From Zoom |
 | `ZOOM_USER` | اختياري | `me` (صاحب الحساب) أو إيميل يوزر تاني |
 | `YOUTUBE_CLIENT_ID` و `YOUTUBE_CLIENT_SECRET` | ✅ | خطوة 15 |
-| `PUBLIC_BASE_URL` | ✅ | `https://cutter.flolabsinnovations.com` |
+| `PUBLIC_BASE_URL` | ✅ | `https://cutter.example.com` |
 | `HF_TOKEN` | اختياري | بس لو هتستخدم WhisperX (ميتنج من غير ترانسكريبت) |
 | `GEMINI_API_KEY` | اختياري | بس لو `LLM_PROVIDER=gemini` |
 
@@ -408,30 +408,30 @@ docker compose logs caddy | grep -i "certificate obtained" | tail -2
 
 ### أ) Dynadot
 
-1. My Domains > Manage Domains > اختار `flolabsinnovations.com`.
+1. My Domains > Manage Domains > اختار `example.com`.
 2. DNS Settings: اتأكد إن مكتوب Dynadot DNS.
 3. ⚠️ ما تلمسش قسم "1. Domain Record" (A و TXT و MX)، دول بتوع الموقع والإيميل.
 4. في "2. Subdomain Records" > + Add Record:
 
 | Subdomain | Record Type | IP Address |
 |---|---|---|
-| `cutter` | A | `3.126.252.9` |
+| `cutter` | A | `203.0.113.10` |
 
 5. Save Settings.
 
 ### ب) اتأكد وشغّله
 
-من PowerShell على جهازك (لازم يطلع `Address: 3.126.252.9`):
+من PowerShell على جهازك (لازم يطلع `Address: 203.0.113.10`):
 
 ```powershell
-nslookup cutter.flolabsinnovations.com
+nslookup cutter.example.com
 ```
 
 على السيرفر:
 
 ```bash
-sed -i 's/^DOMAIN=.*/DOMAIN=cutter.flolabsinnovations.com/' deploy/caddy.env
-sed -i 's|^PUBLIC_BASE_URL=.*|PUBLIC_BASE_URL=https://cutter.flolabsinnovations.com|' .env
+sed -i 's/^DOMAIN=.*/DOMAIN=cutter.example.com/' deploy/caddy.env
+sed -i 's|^PUBLIC_BASE_URL=.*|PUBLIC_BASE_URL=https://cutter.example.com|' .env
 docker compose up -d --force-recreate caddy app
 sleep 20; docker compose logs caddy | grep -i "certificate obtained" | tail -2
 ```
@@ -448,12 +448,12 @@ sleep 20; docker compose logs caddy | grep -i "certificate obtained" | tail -2
 2. **فعّل الـ API**: APIs & Services > Library > **YouTube Data API v3** > Enable.
 3. **OAuth consent screen** > Audience: **External** (لأن الحساب Gmail عادي).
 4. **Branding**:
-   - App home page: `https://flolabsinnovations.com`
-   - Privacy policy: `https://cutter.flolabsinnovations.com/privacy`
-   - Authorized domains: `flolabsinnovations.com`
+   - App home page: `https://example.com`
+   - Privacy policy: `https://cutter.example.com/privacy`
+   - Authorized domains: `example.com`
    - ⚠️ **ما ترفعش لوجو**. اللوجو بيخلي جوجل يطلب verification، وده بياخد أسابيع.
 5. **Audience** > Publish app > Confirm، لحد ما يبقى **In production**. لو فضل Testing، التصريح بيتلغي كل 7 أيام.
-6. **Clients** > Create client > Web application. في Authorized redirect URIs: `https://cutter.flolabsinnovations.com/youtube/callback`. انسخ الـ Client ID والـ secret قبل ما تقفل النافذة.
+6. **Clients** > Create client > Web application. في Authorized redirect URIs: `https://cutter.example.com/youtube/callback`. انسخ الـ Client ID والـ secret قبل ما تقفل النافذة.
 
 على السيرفر:
 
@@ -463,7 +463,7 @@ sed -i "s|^YOUTUBE_CLIENT_ID=.*|YOUTUBE_CLIENT_ID=$CID|; s|^YOUTUBE_CLIENT_SECRE
 docker compose up -d --force-recreate app
 ```
 
-الربط: افتح `https://cutter.flolabsinnovations.com/youtube/connect` بحساب القناة. هتظهر "Google hasn't verified this app": اضغط Advanced > Go to ... (unsafe)، وعلّم على كل الصلاحيات. بعدها `/youtube/status` لازم يرد `"connected":true` واسم القناة.
+الربط: افتح `https://cutter.example.com/youtube/connect` بحساب القناة. هتظهر "Google hasn't verified this app": اضغط Advanced > Go to ... (unsafe)، وعلّم على كل الصلاحيات. بعدها `/youtube/status` لازم يرد `"connected":true` واسم القناة.
 
 ## 16. ربط Zoom
 

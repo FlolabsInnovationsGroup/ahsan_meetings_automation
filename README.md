@@ -162,7 +162,9 @@ n8n (or any orchestrator) calls this API over HTTP per section 6 of the spec
   and the UI pages requires `X-API-Key: <token>` (the web UI prompts once and
   keeps it in the browser). Empty = open, for local development only.
 - `GET /health` — no auth: version, ffmpeg version, free disk, busy flag,
-  running job id, queue depth.
+  running job id, queue depth, and how long ago (in seconds) the autopilot looked
+  at its list, Zoom answered and a backup left the server. `GET /server/state`
+  says the same in words.
 - `GET /jobs` — job history, newest first. `GET /jobs/{id}/log` — that job's
   own log. `GET /jobs/{id}/removed` — the removed ranges (the EDL's exact
   complement, each tagged `video` or `transcript_only`).

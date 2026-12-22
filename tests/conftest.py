@@ -32,10 +32,13 @@ def _isolated_settings(tmp_path, monkeypatch):
     # off unless a test turns it on; no webhook calls unless a test says so
     monkeypatch.setenv("AUTOPILOT_START_AFTER", "")
     monkeypatch.setenv("ZOOM_WEBHOOK_SECRET_TOKEN", "")
-    monkeypatch.setenv("ZOOM_DEFAULT_EMAIL", "pm@flomad.com")
-    monkeypatch.setenv("ZOOM_EMAILS", '["zoom.buddy@flolabsinnovations.com"]')
+    monkeypatch.setenv("ZOOM_DEFAULT_EMAIL", "pm@example.com")
+    monkeypatch.setenv("ZOOM_EMAILS", '["buddy@example.com"]')
     # the defaults the tests are written against, whatever the shell or .env
     # says (e.g. CHAPTERS_ENABLED=false while running against real jobs)
+    # the Zoom IDs of the owner's groups are a server's own setting; `team_ids` gives a test some
+    monkeypatch.setenv("NEVER_POST_ZOOM_IDS", "[]")
+    monkeypatch.setenv("RELEASE_HISTORY", str(tmp_path / "no-history"))
     monkeypatch.setenv("CHAPTERS_ENABLED", "true")
     monkeypatch.setenv("SILENCE_CUT_ENABLED", "true")
     # the fake transcripts are a few words: tests of the "is there a meeting?"
@@ -64,3 +67,14 @@ def _isolated_settings(tmp_path, monkeypatch):
     upkeep._stop.clear()
     yield
     get_settings.cache_clear()
+
+
+TEAM_IDS = ["81111100001", "81111100002", "81111100003"]
+
+
+@pytest.fixture
+def team_ids(monkeypatch):
+    """This server knows the Zoom IDs of its Operations, Project Management and Legal meetings."""
+    monkeypatch.setenv("NEVER_POST_ZOOM_IDS", '["81111100001", "81111100002", "81111100003"]')
+    get_settings.cache_clear()
+    return TEAM_IDS

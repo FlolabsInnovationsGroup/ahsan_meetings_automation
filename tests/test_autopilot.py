@@ -28,7 +28,7 @@ from publish import settings as publishing
 from tests.fake_channel import Crash, FakeChannel
 from tests.test_publish import _finished_job
 
-PM = "pm@flomad.com"
+PM = "pm@example.com"
 T0 = datetime(2026, 11, 2, 10, 0, tzinfo=UTC)  # 15:00 in Karachi
 
 
@@ -184,10 +184,10 @@ def test_the_start_date_setting_wins(monkeypatch):
 
 
 def test_only_watched_accounts_are_followed(world):
-    world.zoom.meetings["m1"] = _meeting("m1", T0 - timedelta(hours=2), host="zoom.buddy@flolabsinnovations.com")
+    world.zoom.meetings["m1"] = _meeting("m1", T0 - timedelta(hours=2), host="buddy@example.com")
     world.step()
     assert world.engine.store.read().meetings == {}
-    emails.set_autopilot("zoom.buddy@flolabsinnovations.com", True)
+    emails.set_autopilot("buddy@example.com", True)
     world.step(minutes=30)
     assert "m1" in world.engine.store.read().meetings
 
@@ -553,7 +553,7 @@ def test_a_restart_carries_on_where_it_stopped(world):
 def test_pm_is_the_default_and_watched_and_can_not_be_removed():
     rows = emails.list_emails()
     assert rows[0] == {"email": PM, "autopilot": True, "default": True}
-    assert {"email": "zoom.buddy@flolabsinnovations.com", "autopilot": False, "default": False} in rows
+    assert {"email": "buddy@example.com", "autopilot": False, "default": False} in rows
     with pytest.raises(ValueError):
         emails.remove_email(PM)
 
@@ -651,7 +651,7 @@ def test_the_process_button_knows_what_is_posted(world, monkeypatch):
     monkeypatch.setattr(zoom, "get_client", lambda: Client())
     monkeypatch.setattr(api_main.autopilot_store, "_state", None)
     api_main.autopilot_store._ensure()
-    rows = TestClient(api_main.app).get("/zoom/recordings?host=pm@flomad.com").json()["meetings"]
+    rows = TestClient(api_main.app).get("/zoom/recordings?host=pm@example.com").json()["meetings"]
     assert [(r["uuid"], r["posted"]) for r in rows] == [("m1", "posted"), ("m2", None)]
 
 

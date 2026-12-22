@@ -63,6 +63,27 @@ def never_post_taken_off() -> list[str]:
     return value if isinstance(value, list) and all(isinstance(item, str) for item in value) else []
 
 
+def never_post_ids() -> list[str]:
+    """The Zoom IDs of the owner's groups' own meetings, always in force
+    (autopilot/never_post.py core_entries)."""
+    value = _read().get("never_post_ids")
+    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+
+def carried_over() -> bool:
+    """What earlier releases had in their code is here (autopilot/carry_over.py)."""
+    return bool(_read().get("carried_over"))
+
+
+def set_carried_over(ids: list[str]) -> None:
+    with _write_lock:
+        data = _read()
+        if ids:
+            data["never_post_ids"] = list(dict.fromkeys([*never_post_ids(), *ids]))
+        data["carried_over"] = files.now_iso()
+        files.write_json(_path(), data)
+
+
 def set_never_post(entries: list[str], taken_off: Callable[[list[str]], list[str]] | None = None) -> None:
     """Save the list. `taken_off` gets the owner's entries taken off so far and
     returns the new ones (or raises, and nothing is saved), all in one write."""

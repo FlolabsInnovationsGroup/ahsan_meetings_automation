@@ -125,9 +125,9 @@ def test_the_last_check_before_an_upload_also_looks_at_the_zoom_topic_and_id(mon
     _connect_fake_channel()
     FakeChannel().install(monkeypatch)
     job = _finished_job()
-    job.zoom_meeting = {"topic": "Operations team meeting", "meeting_id": "84116996599"}
+    job.zoom_meeting = {"topic": "Operations team meeting", "meeting_id": "81111100001"}
     item = uploads.full_item(job)
-    assert item.topic == "Operations team meeting" and item.meeting_id == "84116996599"
+    assert item.topic == "Operations team meeting" and item.meeting_id == "81111100001"
     with pytest.raises(once.NeverPost):
         once.upload_once(item, lambda: None, title="t", description="d", privacy="private", by="test")
     assert get_ledger().get(item.key) is None  # nothing was claimed
