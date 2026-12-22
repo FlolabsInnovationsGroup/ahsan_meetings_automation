@@ -3,30 +3,68 @@
 # ports 80 and 443 must be open in the security group.
 #
 # Values come from deploy/caddy.env (see deploy/caddy.env.example).
+# Before committing a change: tests/test_front_door.py (CI starts this file in a
+# real Caddy; deploy/auto-update.sh checks it again before it is used).
+
+# One of the other services on this server (another compose project), reached by its
+# name over the flobrain network. It handles its own prefix. It believes the name in
+# X-Forwarded-User only beside the secret in X-Front-Door; both replace whatever the
+# browser sent, so nobody can name himself. The password stays here.
+(service) {
+	redir /{args[0]} /{args[0]}/ 308
+
+	handle /{args[0]}/* {
+		# their pages send a few KB; the header says how big before it is sent on
+		@too_big header_regexp Content-Length ^[1-9][0-9][0-9][0-9][0-9][0-9][0-9]+$
+		respond @too_big "This is too big: at most 1 MB." 413
+		request_body {
+			max_size 1MB
+		}
+		reverse_proxy {args[0]}:8000 {
+			header_up X-Forwarded-User {http.auth.user.id}
+			header_up X-Front-Door "{$FRONT_DOOR_SECRET}"
+			header_up -Authorization
+		}
+	}
+}
 
 {$DOMAIN} {
 	encode gzip
 
+	# Who asked for what, kept for a while in the caddy-data volume. Caddy leaves
+	# out cookies and passwords; sign-in codes, keys and signed links go too.
+	log {
+		output file /data/access.log {
+			roll_size 20MiB
+			roll_keep 5
+		}
+		format filter {
+			wrap json
+			fields {
+				request>uri query {
+					delete code
+					delete state
+					delete access_token
+				}
+				request>headers>Referer delete
+				request>headers>X-Api-Key delete
+				request>headers>X-Front-Door delete
+				resp_headers>Location delete
+			}
+		}
+	}
+
 	# Everything sits behind a password (and the API key, HC_API_TOKEN). n8n
 	# or scripts can send the same credentials as a standard
-	# "Authorization: Basic ..." header. Two paths are public: the privacy
-	# policy (Google requires it on the OAuth consent screen) and Zoom's
+	# "Authorization: Basic ..." header. Some paths are public: the privacy
+	# policy (Google requires it on the OAuth consent screen), Zoom's
 	# webhook (Zoom's servers have no password; the app checks Zoom's
-	# signature instead, see autopilot/webhook.py). /api/v1/* is for other
-	# servers: every caller needs a named API key (api/external.py).
-	@protected not path /privacy /zoom/webhook /api/v1/*
+	# signature instead, see autopilot/webhook.py) and /hub/healthz, which an
+	# outside "is it up" service asks (it answers only that). /api/v1/* is for
+	# other servers: every caller needs a named API key (api/external.py).
+	@protected not path /privacy /zoom/webhook /api/v1/* /hub/healthz
 	basic_auth @protected {
 		{$BASIC_AUTH_USER} {$BASIC_AUTH_HASH}
-	}
-
-	# Zoom's webhook calls are a few KB; the public route takes no more.
-	request_body /zoom/webhook {
-		max_size 256KB
-	}
-
-	# Meeting recordings are large. Raise if you upload longer files.
-	request_body {
-		max_size 4GB
 	}
 
 	# /buddy/* is the buddy system's internal door into the Editor (hub calls and reel downloads over
@@ -35,26 +73,48 @@
 	handle /buddy/* {
 		respond 404
 	}
-	# The buddy system: other compose projects on this server, reached over the
-	# flobrain network. Same login as everything else (@protected covers them).
-	# The prefix stays on: each buddy handles its own.
-	handle /hub/* {
-		reverse_proxy hub:8000
+
+	# no password, so no name goes along
+	handle /hub/healthz {
+		reverse_proxy hub:8000 {
+			header_up -X-Forwarded-User
+			header_up -X-Front-Door
+			header_up -Authorization
+		}
 	}
-	handle /social/* {
-		reverse_proxy social:8000
-	}
-	handle /growth/* {
-		reverse_proxy growth:8000
-	}
-	handle {
+
+	import service hub
+	import service social
+	import service growth
+
+	# Zoom's webhook calls are a few KB; the public route takes no more.
+	handle /zoom/webhook {
+		request_body {
+			max_size 256KB
+		}
 		reverse_proxy app:8000
+	}
+
+	handle {
+		# Meeting recordings are large. Raise if you upload longer files.
+		request_body {
+			max_size 4GB
+		}
+		reverse_proxy app:8000 {
+			header_up -X-Forwarded-User
+			header_up -X-Front-Door
+		}
 	}
 
 	header {
 		Strict-Transport-Security "max-age=31536000"
 		X-Content-Type-Options "nosniff"
 		Referrer-Policy "no-referrer"
+		# "?": only when the page itself didn't say. No other site may show ours in a
+		# frame (a click on it would be a click here).
+		?X-Frame-Options "SAMEORIGIN"
+		?Content-Security-Policy "frame-ancestors 'self'"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
 		-Server
 	}
 }
