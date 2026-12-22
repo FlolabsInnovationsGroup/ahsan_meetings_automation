@@ -58,5 +58,9 @@ def _isolated_settings(tmp_path, monkeypatch):
     from publish import extras as follow_ups
 
     monkeypatch.setattr(follow_ups, "_daily", [])
+    # a test that started and stopped the whole app leaves the archive's rounds switched off
+    from archive import upkeep
+
+    upkeep._stop.clear()
     yield
     get_settings.cache_clear()
