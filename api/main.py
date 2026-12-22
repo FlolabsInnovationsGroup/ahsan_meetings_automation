@@ -76,6 +76,7 @@ from reels import shelf as reel_shelf
 from transcribe import glossary
 
 from . import external, notify
+from . import health as server_health
 from .auth import ApiKeyMiddleware, auth_enabled
 from .jobs import is_valid_job_id, job_store
 from .queue import (
@@ -405,17 +406,12 @@ autopilot_loop.set_engine(autopilot_engine)
 async def health() -> dict:
     """Liveness/readiness probe for n8n (no auth, no job details beyond ids).
     Takes no lock, so it answers whatever the rest of the app is doing."""
-    settings = get_settings()
-    try:
-        disk_free = shutil.disk_usage(settings.storage_dir).free
-    except OSError:
-        disk_free = None
     running, depth = job_queue.glance()
     return {
+        **server_health.facts(),
         "status": "ok",
         "version": PIPELINE_VERSION,
         "ffmpeg_version": _ffmpeg_version(),
-        "disk_free_bytes": disk_free,
         "busy": depth > 0,
         "running_job_id": running,
         "queue_depth": depth,
@@ -423,6 +419,12 @@ async def health() -> dict:
         "autopilot_enabled": autopilot_engine.enabled_now(),
         "uptime_s": round(time.monotonic() - _STARTED_AT, 1),
     }
+
+
+@app.get("/server/state")
+def server_state() -> dict:
+    """What GET /health says, in words for the page; what needs a person comes first."""
+    return {"lines": server_health.lines()}
 
 
 @app.get("/", response_class=HTMLResponse)

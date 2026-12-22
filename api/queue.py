@@ -22,6 +22,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from archive import keep as archive_keep
+from core import memory
 from core.config import get_settings
 from core.errors import JobCancelled, JobTimedOut
 from core.logging import get_logger
@@ -55,6 +56,8 @@ class JobQueue:
         self._delete_after: set[str] = set()
         self._thread: threading.Thread | None = None
         self._idle_since = time.monotonic()
+        self._meter: memory.Meter | None = None
+        self._work_since, self._fetching = 0.0, False
 
     # ------------------------------------------------------------- state
     @property
@@ -134,11 +137,25 @@ class JobQueue:
         while it is still running, is a cancellation/timeout checkpoint."""
 
         def update(job: JobRecord) -> None:
+            self._measure(job)
             self._store.update(job)
             if job.status not in TERMINAL_STATUSES:
                 self.check(job_id)
 
         return update
+
+    def _measure(self, job: JobRecord) -> None:
+        """What the running job needed so far, for its record (core/memory.py)."""
+        if self._running != job.job_id or self._meter is None:
+            return
+        if job.status in (JobStatus.QUEUED, JobStatus.WAITING_TRANSCRIPT, JobStatus.DOWNLOADING):
+            self._fetching = True  # waiting for Zoom is no work
+            return
+        if self._fetching:
+            self._fetching, self._work_since = False, time.monotonic()
+        self._meter.look()
+        job.peak_memory_mb = max((p for p in (job.peak_memory_mb, self._meter.peak_mb) if p is not None), default=None)
+        job.work_s = round(time.monotonic() - self._work_since, 1)
 
     # ------------------------------------------------------------- worker
     def _worker(self) -> None:
@@ -150,6 +167,8 @@ class JobQueue:
                 self._running = job_id
                 self._running_started = time.monotonic()
                 self._running_limit = limit
+            self._work_since, self._fetching = time.monotonic(), False
+            self._meter = memory.Meter().start()
             settings = get_settings()
             handler = _attach_job_log(job_id)
             set_poll_hook(lambda jid=job_id: self._heartbeat(jid), settings.heartbeat_interval_s)
@@ -161,6 +180,9 @@ class JobQueue:
             finally:
                 set_poll_hook(None)
                 _detach_job_log(handler)  # close job.log first: Windows can't delete open files
+                self._meter.stop()
+                memory.release_models()  # also after a job that failed in the middle of its Shorts
+                self._record_measure(job_id)
                 self._record_cost(job_id)  # the cost meter keeps the job's usage after the job is deleted
                 with self._cv:
                     delete = job_id in self._delete_after
@@ -183,6 +205,14 @@ class JobQueue:
                 record_job(job)
         except Exception:
             logger.exception("cost meter: could not record job %s", job_id)
+
+    def _record_measure(self, job_id: str) -> None:
+        try:
+            job = self._store.get(job_id)
+            if job is not None:
+                memory.record(job)
+        except Exception:
+            logger.exception("could not write down what job %s needed", job_id)
 
     def _heartbeat(self, job_id: str) -> None:
         job = self._store.get(job_id)

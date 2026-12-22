@@ -248,17 +248,25 @@ class Store:
         with self._lock:
             return self._ensure().model_copy(deep=True)
 
-    def enabled_now(self) -> bool:
-        """The autopilot's switch, without waiting for anyone (GET /health must
-        answer while the store is locked)."""
+    def glance(self) -> tuple[bool, str | None]:
+        """(the autopilot's switch, when Zoom last answered for every account),
+        without waiting for anyone (GET /health must answer while the store is
+        locked)."""
         state = self._state
         if state is not None and self._folder == files.state_dir().resolve():
-            return state.enabled
+            return state.enabled, state.last_ok_check_at
         try:
             data = json.loads((files.state_dir() / FILE).read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return False
-        return isinstance(data, dict) and data.get("enabled") is True
+            return False, None
+        if not isinstance(data, dict):
+            return False, None
+        checked = data.get("last_ok_check_at")
+        return data.get("enabled") is True, checked if isinstance(checked, str) else None
+
+    def enabled_now(self) -> bool:
+        """The switch alone, the same way."""
+        return self.glance()[0]
 
     def set_aside(self) -> set[str]:
         """The meetings whose row can't be read (never taken for new ones)."""

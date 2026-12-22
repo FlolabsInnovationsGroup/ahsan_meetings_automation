@@ -136,6 +136,9 @@ class Publishing:
     # ...as long as the shelf holds no more than this; above it the oldest ones
     # another program already took go first.
     reel_shelf_gb: float = 8.0
+    # The page warns when the last backup that left the server is older than this
+    # many hours (api/health.py); 0 = never.
+    backup_warn_hours: int = 30
 
     # --- private things said aloud (decide/privacy.py) ---------------------
     # What happens to a line a company would not say in public: "cut" takes it
@@ -379,6 +382,7 @@ _RANGES: dict[str, tuple[float, float]] = {
     "autopilot_history_days": (14, 365),
     "reel_keep_days": (1, 120),
     "reel_shelf_gb": (1, 40),
+    "backup_warn_hours": (0, 336),
     "pull_back_days": (0, 3650),
     "privacy_margin_s": (0, 2),
     "critic_pass_pct": (0, 100),
