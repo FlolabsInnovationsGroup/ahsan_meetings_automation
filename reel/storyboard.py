@@ -21,12 +21,13 @@ from __future__ import annotations
 import json
 import re
 from bisect import bisect_left
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 
 from core import ai_notes, said
 from core.logging import get_logger
 from core.models import ShortClip, Word
+from slice.align import sure_words
 from slice.captions import choose_hook, timed_words
 
 from . import icons
@@ -89,6 +90,7 @@ class _Tok:
     end: float
     speaker: str
     sentence: int  # which transcript item it belongs to (one line each)
+    sure: bool = True  # its time was measured well enough to cut beside it (slice/align.py)
 
 
 @lru_cache(maxsize=1)
@@ -99,15 +101,24 @@ def _icon_names() -> frozenset[str]:
 # ------------------------------------------------------------------ the question
 
 
-def _tokens(clip: ShortClip, words: list[Word], word_times: dict | None) -> list[_Tok]:
+def _tokens(clip: ShortClip, words: list[Word], word_times: dict | None, least: float | None = None) -> list[_Tok]:
     """Every word whose midpoint lies inside the clip, numbered by position. A
     line that lies inside keeps all its words, also when their estimated times
-    run a little past the end: its last word is what ends the sentence."""
+    run a little past the end: its last word is what ends the sentence. `least`: how
+    sure the aligner must be of a word to cut beside it (default: the owner's setting)."""
     out: list[_Tok] = []
+    if least is None:
+        from publish.settings import current as publishing
+
+        least = publishing().reel_cut_min_confidence
+    line, sure = None, iter(())
     for item, text, start, end in timed_words(words, word_times, clip.start, clip.end):
+        if item is not line:
+            line, sure = item, iter(sure_words(word_times, item, least))
+        known = next(sure, False)
         inside = clip.start <= item.start and item.end <= clip.end
         if inside or clip.start <= (start + end) / 2 < clip.end:
-            out.append(_Tok(text, min(start, clip.end), min(end, clip.end), item.speaker, id(item)))
+            out.append(_Tok(text, min(start, clip.end), min(end, clip.end), item.speaker, id(item), known))
     return out
 
 
@@ -283,6 +294,41 @@ class _Sentences:
         return [re.sub(r"[^\w']", "", t.text.lower().replace("’", "'")) for t in self.toks[i: i + count]]
 
 
+def _may_cut(toks: list[_Tok], i: int) -> bool:
+    """Whether the reel may be cut between word i-1 and word i: between two lines of
+    the transcript always, inside one only when the times of both words are sure."""
+    return i in (0, len(toks)) or toks[i - 1].sentence != toks[i].sentence or (toks[i - 1].sure and toks[i].sure)
+
+
+def _sure_cuts(pairs: list[tuple[int, int]], toks: list[_Tok], fits) -> list[tuple[int, int]]:
+    """The ranges with every cut that would be a guess (_may_cut) moved to the end of its
+    line: a little more is kept when `fits` still says yes, else the piece goes."""
+    n = len(toks)
+    pairs = list(pairs)
+    k = 0
+    while k < len(pairs):
+        a, b = pairs[k]
+        if _may_cut(toks, a) and _may_cut(toks, b + 1):
+            k += 1
+            continue
+        lo, hi = a, b + 1
+        while not _may_cut(toks, lo):
+            lo -= 1
+        while not _may_cut(toks, hi):
+            hi += 1
+        longer = _merged([*pairs[:k], (lo, hi - 1), *pairs[k + 1:]])
+        if fits(longer):
+            pairs, k = longer, 0
+            continue
+        lo, hi = a, b + 1
+        while lo < n and not _may_cut(toks, lo):
+            lo += 1
+        while hi > 0 and not _may_cut(toks, hi):
+            hi -= 1
+        pairs[k: k + 1] = [(lo, hi - 1)] if hi > lo else []
+    return pairs
+
+
 def _whole_sentences(pairs: list[tuple[int, int]], toks: list[_Tok], lo: float, hi: float, min_s: float,
                      max_s: float) -> list[tuple[int, int]]:
     """The ranges, each made to end on a full sentence (unless the next one goes
@@ -295,6 +341,11 @@ def _whole_sentences(pairs: list[tuple[int, int]], toks: list[_Tok], lo: float, 
 
     def length(p) -> float:
         return _length(_spans(p, toks, lo, hi))
+
+    def sure(p):
+        return _sure_cuts(p, toks, lambda longer: length(longer) <= max_s)
+
+    pairs = sure(pairs)
 
     # ---- the ends, last range first: what follows a range is settled by then
     for k in range(len(pairs) - 1, -1, -1):
@@ -329,6 +380,13 @@ def _whole_sentences(pairs: list[tuple[int, int]], toks: list[_Tok], lo: float, 
             if later is None:
                 raise NotForReel(NO_SENTENCES)
             pairs = [(max(x, later), y) for x, y in pairs if y >= later]
+    # the opening may stand in the middle of a line whose times are a guess: then the line starts
+    # where it starts ("So the cache..."), unless that leans on something said before
+    settled = sure(pairs)
+    if settled != pairs:
+        pairs = settled
+        if not pairs or sentences.opening(pairs[0][0]) is None:
+            raise NotForReel(NO_SENTENCES)
     if not sentences.ends[pairs[-1][1]] or not min_s <= length(pairs) <= max_s:
         raise NotForReel(NO_SENTENCES)
     return pairs
@@ -489,6 +547,37 @@ def _settled(boards: list[Board], spans, first_word: float) -> list[Board]:
             i.at = round(i.at, 3)
         b.start = round(b.start, 3)
     return final
+
+
+# ------------------------------------------------------------------ cutting where it is quiet
+
+
+def at_quiet_spots(storyboard: Storyboard, clip: ShortClip, toks: list[_Tok], quiet, wide_s: float) -> Storyboard:
+    """The storyboard with each cut inside the clip at the quietest spot beside it
+    (`quiet`: edl/quiet.py with the clip's own sound). At a line whose times are a
+    guess the voice may be further away: there it looks `wide_s` around. The clip's own
+    ends were put in a quiet spot when it was picked."""
+    if not storyboard.keep:
+        return storyboard
+    kept = set(kept_words(storyboard, toks))
+    keep: list[tuple[float, float]] = []
+    for k, (a, b) in enumerate(storyboard.keep):
+        mine = [i for i in sorted(kept) if a <= (toks[i].start + toks[i].end) / 2 < b]
+        if not mine:
+            keep.append((a, b))
+            continue
+        first, last = toks[mine[0]], toks[mine[-1]]
+        # never past the word itself, nor into the part before or after
+        before = keep[-1][1] if keep else clip.start
+        after = storyboard.keep[k + 1][0] if k + 1 < len(storyboard.keep) else clip.end
+        if a > clip.start + 1e-3:
+            near = quiet if first.sure else quiet.within(wide_s)
+            a = (near.spot if first.sure else near.start)(a, lo=before, hi=(first.start + first.end) / 2)
+        if b < clip.end - 1e-3:
+            near = quiet if last.sure else quiet.within(wide_s)
+            b = (near.spot if last.sure else near.end)(b, lo=(last.start + last.end) / 2, hi=after)
+        keep.append((round(a, 3), round(b, 3)))
+    return replace(storyboard, keep=keep)
 
 
 # ------------------------------------------------------------------ cutting a plan shorter

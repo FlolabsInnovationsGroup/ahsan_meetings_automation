@@ -63,6 +63,7 @@ from .captions import (
     ass_document_new,
     caption_cues,
     choose_hook,
+    readable,
     srt_text,
     timed_words,
 )
@@ -103,8 +104,15 @@ from .profile import (
     probe_header,
     probe_media,
 )
+from .silence import (
+    FINE_STEP_S,
+    FINE_WINDOW_S,
+    WINDOW_SAMPLES,
+    SilenceMap,
+    fine_levels,
+    silent_runs,
+)
 from .silence import SAMPLE_RATE as SILENCE_RATE
-from .silence import WINDOW_SAMPLES, SilenceMap, silent_runs
 from .silence import _db as _window_db
 
 logger = get_logger(__name__)
@@ -557,6 +565,14 @@ class ShortResult:
     quality_state: str = ""
     quality_notes: list[str] = field(default_factory=list)
     critic: dict = field(default_factory=dict)  # the second opinion (reel/critic.py), {} = none was asked
+    # for the checks (quality/): the captions as burned in, and where two pieces of speech
+    # are joined, both in seconds of the finished Short
+    cues: list[Cue] = field(default_factory=list)
+    joins: list[float] = field(default_factory=list)
+    boards: list[str] = field(default_factory=list)  # the kinds of drawings in it, in order
+    fell_back: str = ""  # why it is not in the look that was asked for ("" = it is)
+    render_s: float = 0.0  # how long it took to make
+    checks: dict = field(default_factory=dict)  # what the checks found (quality/report.py)
 
 
 def clean_name(short: Path) -> Path:
@@ -684,6 +700,45 @@ def _pause_spans(audio_flac: Path, start_s: float, end_s: float, s: int, e: int,
     return kept_spans(start_s, end_s, ranges, max_pause_s, fps=fps)
 
 
+def _joins(spans: list[tuple[int, int]], fps: Fraction) -> list[float]:
+    """Where the kept source ranges meet, in seconds of the finished clip."""
+    done, out = 0, []
+    for s, e in spans[:-1]:
+        done += e - s
+        out.append(round(float(Fraction(done) / fps), 3))
+    return out
+
+
+def readable_cues(cues: list[Cue], total_s: float, max_chars: int) -> list[Cue]:
+    """captions.readable with the owner's limits."""
+    from publish.settings import current as publishing
+
+    cfg = publishing()
+    return readable(cues, total_s, min_s=cfg.check_caption_min_s, max_cps=cfg.check_caption_cps, max_chars=max_chars)
+
+
+def _at_edges(words: list[Word], clip: ShortClip) -> list[Word]:
+    """The transcript for this clip. Its ends lie where it is quiet, so a line may start a
+    little before the clip or end a little after it although all of it is heard inside:
+    such a line gets the clip's edge as its time, and keeps all its words."""
+    from publish.settings import current as publishing
+
+    slack = publishing().cut_search_s + SHORT_EDGE_S
+    out = []
+    for w in words:
+        start, end = w.start, w.end
+        if clip.start <= (start + end) / 2 < clip.end:
+            if clip.start - slack <= start < clip.start:
+                start = clip.start
+            if clip.end < end <= clip.end + slack:
+                end = clip.end
+        out.append(w if (start, end) == (w.start, w.end) else w.model_copy(update={"start": start, "end": end}))
+    return out
+
+
+SHORT_EDGE_S = 0.05
+
+
 def _aligned_times(audio_flac: Path, words: list[Word], start_s: float, end_s: float):
     """Aligned word times for a Short's captions ({} = spread by character weight)."""
     from publish.settings import current as publishing
@@ -726,6 +781,7 @@ def render_short_clip(
     a plan that says "this is no reel" raises reel.storyboard.NotForReel, unless
     `plain_reason` (what it said before) asks for the reel without drawings.
     `critic` (reel/critic.Critic) looks at the finished plan before it is rendered."""
+    words = _at_edges(words, clip)
     if style == "reel":
         return _render_short_reel(source, audio_flac, clip, media, words, out_path, srt_path, work_dir, font,
                                   width=width, height=height, burn_captions=burn_captions, look=look,
@@ -745,7 +801,8 @@ def render_short_clip(
     piece = AudioPiece(src_start=a0, samples=a1 - a0, fade_in=True, fade_out=True)
     _, pre = audio_input_args(audio_flac, piece)
     start_s, end_s = float(Fraction(s) / fps), float(Fraction(e) / fps)
-    cues = caption_cues(words, start_s, end_s, word_times=_aligned_times(audio_flac, words, start_s, end_s))
+    cues = readable_cues(caption_cues(words, start_s, end_s, word_times=_aligned_times(audio_flac, words, start_s, end_s)),
+                         end_s - start_s, 30)
     work_dir.mkdir(parents=True, exist_ok=True)
     notes = []
     try:
@@ -773,7 +830,8 @@ def render_short_clip(
         srt_path.parent.mkdir(parents=True, exist_ok=True)
         os.replace(tmp, out_path)
         os.replace(srt_tmp, srt_path)
-        return ShortResult(clip, out_path, srt_path, frames, float(Fraction(frames) / fps), len(cues), header, notes)
+        return ShortResult(clip, out_path, srt_path, frames, float(Fraction(frames) / fps), len(cues), header, notes,
+                           cues=cues)
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 
@@ -882,6 +940,8 @@ def _render_short_reel(source, audio_flac, clip, media, words, out_path, srt_pat
             storyboard, plain = None, f"{type(exc).__name__}: {exc}"
         if storyboard is not None and critic is not None:
             storyboard, verdict = critic.reel(clip, storyboard, words, word_times, min_s=REEL_MIN_S, max_s=max_s)
+        if storyboard is not None:
+            storyboard = _quiet_storyboard(storyboard, audio_flac, clip, words, word_times)
         if storyboard is None:
             # still a reel, without drawings: the speaker on white and the captions
             storyboard = _plain_storyboard(clip, words)
@@ -918,7 +978,29 @@ def _render_short_reel(source, audio_flac, clip, media, words, out_path, srt_pat
             recording_type=recording_type, job_id=job_id, index=index, silences=silences, card_title=card_title,
             card_picture=card_picture)
         result.notes.append(f"reel look not possible ({reason}): standard look used")
+        result.fell_back = reason
         return result
+
+
+def _quiet_storyboard(storyboard, audio_flac: Path, clip: ShortClip, words: list[Word], word_times: dict):
+    """The storyboard with its cuts moved to the quietest spot beside them; as it was when
+    the sound can't be measured."""
+    from edl.quiet import Quiet
+    from publish.settings import current as publishing
+    from reel.storyboard import _tokens, at_quiet_spots
+
+    cfg = publishing()
+    if cfg.reel_cut_search_s <= 0:
+        return storyboard
+    try:
+        levels = fine_levels(audio_flac, clip.start, clip.end)
+        quiet = Quiet(levels, cfg.reel_cut_search_s, cfg.cut_lead_in_s, FINE_STEP_S, FINE_WINDOW_S, max(0.0, clip.start))
+        return at_quiet_spots(storyboard, clip, _tokens(clip, words, word_times), quiet, cfg.cut_search_s)
+    except Exception as exc:
+        if is_fatal(exc):
+            raise
+        logger.warning("short %s: its cuts are where the word times say (%s: %s)", clip.index, type(exc).__name__, exc)
+        return storyboard
 
 
 def _render_short_new(
@@ -1011,6 +1093,7 @@ def _render_short_new(
     if len(spans) > 1:  # captions follow the picture: cues move up over the removed pauses
         cues = remap_cues(cues, [(float(Fraction(a - s) / fps), float(Fraction(b - s) / fps)) for a, b in spans])
     out_s = float(Fraction(frames) / fps)
+    cues = readable_cues(cues, out_s, look.caption_max_chars)
     title = _said_in(clip, words, clip.title)
     hook = choose_hook(_said_in(clip, words, clip.screen_hook), title)
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -1102,6 +1185,6 @@ def _render_short_new(
                            gain_db=gain_db, hook_text=hook, look=look.as_dict(), analysis_s=analysis_s,
                            trimmed_s=round(trimmed_s, 3),
                            speech_s=float(Fraction(speech_frames) / fps) if card_frames else None,
-                           clean_path=clean_path, clean_problem=clean_problem)
+                           clean_path=clean_path, clean_problem=clean_problem, cues=cues, joins=_joins(spans, fps))
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)

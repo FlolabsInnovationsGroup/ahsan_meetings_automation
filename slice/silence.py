@@ -38,6 +38,7 @@ peak test at a fixed level, and one click ends a silence.
 from __future__ import annotations
 
 import json
+import zipfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -74,8 +75,12 @@ ACTIVE_DB = 10.0
 # over screen share, a hot mic) becomes "speech" and lifts the threshold into
 # the quiet talkers; the median of the active windows barely moves.
 TALK_GAP_DB = 10.0
+FINE_WINDOW_S, FINE_STEP_S = 0.02, 0.005  # fine_levels
 # bump when the detection itself changes, so cached results are redone
 DETECTION_VERSION = 2
+
+
+LEVELS_FILE = "levels.npz"  # beside silences.json
 
 
 @dataclass(frozen=True)
@@ -132,6 +137,39 @@ def window_levels(source: Path, duration_s: float = 0.0) -> np.ndarray:
     return np.concatenate(levels) if levels else np.zeros(0)
 
 
+def measured_levels(source: Path, cache_path: Path, duration_s: float = 0.0) -> np.ndarray:
+    """window_levels, kept in `cache_path` (the job's levels.npz) for this very file:
+    finding the pauses and finding a quiet spot for each cut need the same numbers."""
+    st = source.stat()
+    key = f"{DETECTION_VERSION}:{WINDOW_S}:{st.st_size}:{st.st_mtime_ns}"
+    try:
+        with np.load(cache_path, allow_pickle=False) as data:
+            if str(data["key"]) == key:
+                return data["levels"].astype(np.float64)
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+        pass
+    levels = window_levels(source, duration_s)
+    try:
+        np.savez_compressed(cache_path, key=np.array(key), levels=levels.astype(np.float32))
+    except OSError as exc:  # only the cache is lost
+        logger.warning("could not save %s: %s", cache_path, exc)
+    return levels
+
+
+def fine_levels(flac: Path, start_s: float, end_s: float) -> np.ndarray:
+    """The level of every 20 ms of a stretch of the audio, measured each 5 ms: for the
+    cuts inside a reel, where the gap between two words is short."""
+    dur = max(0.0, end_s - start_s)
+    cmd = [ffmpeg_bin(), *BASE_ARGS, "-ss", f"{max(0.0, start_s):.3f}", "-t", f"{dur:.3f}", "-i", str(flac), "-vn",
+           "-ac", "1", "-ar", str(SAMPLE_RATE), "-c:a", "pcm_s16le", "-f", "s16le", "-"]
+    raw = b"".join(stream_checked(cmd, 1 << 20, timeout=ffmpeg_timeout(max(dur, 1.0) / 2.0 + 30.0)))
+    size, step = round(SAMPLE_RATE * FINE_WINDOW_S), round(SAMPLE_RATE * FINE_STEP_S)
+    pcm = np.frombuffer(raw[: len(raw) // 2 * 2], dtype="<i2")
+    if len(pcm) < size:
+        return np.zeros(0)
+    return _db(np.lib.stride_tricks.sliding_window_view(pcm, size)[::step])
+
+
 def _db(windows: np.ndarray) -> np.ndarray:
     x = windows.astype(np.float64) / 32768.0
     rms = np.sqrt(np.mean(x * x, axis=1))
@@ -186,11 +224,11 @@ def silent_runs(levels: np.ndarray, threshold_db: float, min_s: float,
 
 
 def detect_silences(source: Path, params: SilenceParams, duration_s: float = 0.0,
-                    span: tuple[float, float] | None = None) -> SilenceMap:
-    """Measure the source and find its silences (no cache). The threshold's
+                    span: tuple[float, float] | None = None, levels: np.ndarray | None = None) -> SilenceMap:
+    """Measure the source (unless its `levels` are known) and find its silences. The threshold's
     statistics come from `span` (source seconds, the part the transcript
     covers) when given; silences are found anywhere."""
-    levels = window_levels(source, duration_s)
+    levels = window_levels(source, duration_s) if levels is None else levels
     audio_s = len(levels) * WINDOW_S
     if not len(levels):
         return SilenceMap(audio_s=0.0, note="no audio decoded")
@@ -228,7 +266,8 @@ def find_silences(source: Path, cache_path: Path, params: SilenceParams, duratio
                               audio_s=data["audio_s"], note=data.get("note", ""))
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    found = detect_silences(source, params, duration_s, span)
+    found = detect_silences(source, params, duration_s, span,
+                            measured_levels(source, cache_path.with_name(LEVELS_FILE), duration_s))
     try:
         cache_path.write_text(json.dumps({
             "key": key,

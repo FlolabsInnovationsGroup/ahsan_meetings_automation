@@ -13,6 +13,7 @@ import os
 import shutil
 import statistics
 import subprocess
+import tempfile
 import time
 import wave
 from collections.abc import Iterator
@@ -58,6 +59,8 @@ MAX_SLOWNESS = 45.0  # give up when a second of reel takes longer than this to m
 TAKEAWAY_S = 2.4
 FOLLOW_S = 1.2  # how slowly the picture follows the head
 CAPTION_CHARS = 34
+JOINED_CHARS = 52  # two short captions as one: still two rows of the picture
+SHORT_BY = 3  # the last frames of a file that may be missing
 HIDDEN = 0.55  # the cut-out found less than this much of the person it usually finds
 
 
@@ -345,32 +348,41 @@ def phrases(words: list[Word], tl: Timeline, word_times: dict) -> list[Cue]:
         if i + 1 < len(out):
             last = out[i + 1][0].start if out[i + 1][0].start - last < 0.6 else last + 0.2
         cues.append(Cue(part[0].start, max(last, part[0].start + 0.1), " ".join(w.text for w in part)))
-    return cues
+    from slice.pipeline import readable_cues  # late: that module imports this one
+
+    return readable_cues(cues, tl.seconds, JOINED_CHARS)
 
 
 # ------------------------------------------------------------------ the frames
 
 
 def frames_of(source: Path, span: tuple[int, int], media: MediaInfo) -> Iterator[np.ndarray]:
-    """The meeting's frames in a range, one by one (BGR). The last one repeats if the file runs short."""
+    """The meeting's frames in a range, one by one (BGR). Only at the very end of the file the
+    last one may repeat (SHORT_BY frames: its length is rounded). A source that stops
+    decoding anywhere else is an error with ffmpeg's own words, not a frozen picture."""
     s, e = span
     size = media.width * media.height * 3
-    proc = subprocess.Popen(
-        [ffmpeg_bin(), "-v", "error", "-nostdin", "-ss", f"{float(Fraction(s) / media.fps):.6f}", "-i", str(source),
-         "-map", "0:v:0", "-vf", f"fps={rate_str(media.fps)}", "-frames:v", str(e - s), "-f", "rawvideo", "-pix_fmt",
-         "bgr24", "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=size)
-    last = None
-    try:
-        for _ in range(e - s):
-            raw = proc.stdout.read(size) if proc.stdout else b""
-            if len(raw) == size:
-                last = np.frombuffer(raw, np.uint8).reshape(media.height, media.width, 3)
-            elif last is None:
-                raise RenderAssertError("the reel could not read the meeting's video")
-            yield last
-    finally:
-        proc.kill()
-        proc.wait()
+    with tempfile.TemporaryFile() as err:  # not a pipe: nobody reads it while the frames come
+        proc = subprocess.Popen(
+            [ffmpeg_bin(), "-v", "error", "-nostdin", "-ss", f"{float(Fraction(s) / media.fps):.6f}", "-i", str(source),
+             "-map", "0:v:0", "-vf", f"fps={rate_str(media.fps)}", "-frames:v", str(e - s), "-f", "rawvideo", "-pix_fmt",
+             "bgr24", "-"], stdout=subprocess.PIPE, stderr=err, bufsize=size)
+        last = None
+        try:
+            for i in range(e - s):
+                raw = proc.stdout.read(size) if proc.stdout else b""
+                if len(raw) == size:
+                    last = np.frombuffer(raw, np.uint8).reshape(media.height, media.width, 3)
+                elif last is None or e - s - i > SHORT_BY or e < media.total_frames - SHORT_BY:
+                    proc.wait(timeout=30)
+                    err.seek(0)
+                    said = " ".join(err.read().decode("utf-8", "replace").split())[-300:]
+                    at = float(Fraction(s + i) / media.fps)
+                    raise RenderAssertError(f"the meeting's video stops at {at:.1f}s: {said or 'no more pictures'}")
+                yield last
+        finally:
+            proc.kill()
+            proc.wait()
 
 
 def _paste(buf: np.ndarray, img: np.ndarray, alpha: np.ndarray | None, x: int, y: int, bottom: int) -> None:
@@ -522,6 +534,7 @@ def render_reel(
     from slice.pipeline import (  # late: that module imports this one
         AAC_TOLERANCE_S,
         ShortResult,
+        _joins,
     )
 
     if (width, height) != (W, H):
@@ -617,7 +630,8 @@ def render_reel(
                             "screen": any(b.kind == "screen" for b in compose.boards)},
             gain_db=gain, hook_text=storyboard.hook, look=look.as_dict(), analysis_s=round(found, 2),
             trimmed_s=round(max(0.0, clip.end - clip.start - tl.seconds), 3),
-            speech_s=tl.seconds if card_frames else None, said=" ".join(q.text for q in cues))
+            speech_s=tl.seconds if card_frames else None, said=" ".join(q.text for q in cues), cues=cues,
+            joins=_joins(tl.spans, fps), boards=[b.kind for b in compose.boards])
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 

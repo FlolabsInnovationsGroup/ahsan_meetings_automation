@@ -40,6 +40,7 @@ from decide.repair import repair_fragments
 from deliver import DeliverInputs, deliver
 from edl import build_edl, complement
 from edl.highlights import (
+    SHORT_TAIL_PAD_S,
     calibrate_by_rank,
     candidate_moments,
     ranked_shorts,
@@ -47,6 +48,7 @@ from edl.highlights import (
     select_highlights,
     why_no_short,
 )
+from edl.quiet import Quiet
 from ingest import zoom
 from ingest.store import title_from_filename
 from ingest.validate import AVSyncError, check_length, validate_video
@@ -54,7 +56,14 @@ from ingest.youtube import download_youtube
 from outputs import RenderInputs
 from slice.intro_outro import find_intro_outro
 from slice.profile import MediaInfo, probe_media
-from slice.silence import SilenceParams, find_silences, reach_end, trim_to_speech
+from slice.silence import (
+    LEVELS_FILE,
+    SilenceParams,
+    find_silences,
+    measured_levels,
+    reach_end,
+    trim_to_speech,
+)
 from transcribe import (
     fetch_youtube_transcript,
     flag_overlaps,
@@ -221,6 +230,7 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
             fade = fade_frames_for(media.fps, settings.transition_target_s) if transitions else 0
             with _stage(job, "silence"):
                 silences = _detect_silences(job, job_dir, source_path, media, duration, opts, settings, words)
+                quiet = _quiet_spots(job, job_dir, source_path, media, duration)
             from publish.settings import current as publishing
 
             margin = publishing().privacy_margin_s
@@ -235,6 +245,7 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
                 total_frames=media.total_frames,
                 silences=silences,
                 never=never,
+                quiet=quiet,
             )
             _write_json(job_dir / "edl.json", edl.model_dump())
             job.edl_path = str(job_dir / "edl.json")
@@ -254,7 +265,7 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
                 job.warnings.append("nothing was kept after filtering; the output is the full video")
                 moments = []
             reel, reel_edl, shorts, spares = _select(job, job_dir, judgments, moments, words, media, fade, duration,
-                                                     opts, settings, silences, never_shown_off)
+                                                     opts, settings, silences, never_shown_off, quiet)
 
         if opts.decide_only:
             job.status = JobStatus.DECIDED
@@ -302,6 +313,7 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
                 reel_plan=reel_plan,
                 critic=critic,
                 private=never_shown_off,
+                quiet=quiet,
             ),
             reel=reel,
             chapter_fn=chapter_fn if settings.chapters_enabled else None,
@@ -593,8 +605,28 @@ def _detect_silences(job: JobRecord, job_dir: Path, source_path: Path, media: Me
     return reach_end(found.ranges, found.audio_s, duration)
 
 
+def _quiet_spots(job: JobRecord, job_dir: Path, source_path: Path, media: MediaInfo, duration: float) -> Quiet | None:
+    """How loud the recording is, for moving every cut to a quiet spot (edl/quiet.py). None
+    when the owner switched that off (cut_search_s 0) or it can't be measured: the
+    cuts are then where the transcript says."""
+    from publish.settings import current as publishing
+
+    cfg = publishing()
+    if cfg.cut_search_s <= 0 or not media.has_audio:
+        return None
+    try:
+        levels = measured_levels(source_path, job_dir / LEVELS_FILE, duration)
+    except Exception as exc:
+        if is_fatal(exc):
+            raise
+        logger.exception("job %s: the sound could not be measured", job.job_id)
+        job.warnings.append("the sound could not be measured, so cuts are where the transcript says and a word may be clipped")
+        return None
+    return Quiet(levels, cfg.cut_search_s, cfg.cut_lead_in_s) if len(levels) else None
+
+
 def _select(job, job_dir, judgments, moments, words, media, fade, duration, opts, settings, silences=None,
-            private=None):
+            private=None, quiet: Quiet | None = None):
     """Choose the highlights reel and the shorts; write selection.json and
     edl_highlights.json. Returns (reel moments, reel EDL or None, shorts, spare
     shorts). Without a Short the reason goes on the job. `private`: stretches of the
@@ -632,6 +664,7 @@ def _select(job, job_dir, judgments, moments, words, media, fade, duration, opts
             total_frames=media.total_frames,
             min_gap_s=HIGHLIGHT_MIN_GAP_S,
             never=private,
+            quiet=quiet,
         )
         if silences and reel_edl.ranges:
             reel_edl = build_edl(
@@ -684,9 +717,14 @@ def _select(job, job_dir, judgments, moments, words, media, fade, duration, opts
             s.start, s.end, silences, settings.silence_pad_after_s, settings.silence_pad_before_s,
             min_end=s.end), strict=True)))
             for s in clips] for clips in (shorts, spares))
+    if quiet is not None:
+        most = {"standard": max(settings.shorts_min_s, settings.shorts_max_s - card_s),
+                "long": publishing().shorts_long_max_seconds - card_s}
+        shorts, spares = ([_at_quiet_ends(s, quiet, duration, most[s.length_type]) for s in clips]
+                          for clips in (shorts, spares))
     if private:
         found = len(shorts)
-        shorts, spares = _off_private(shorts, private), _off_private(spares, private)
+        shorts, spares = _off_private(shorts, private, quiet), _off_private(spares, private, quiet)
         if len(shorts) < found:
             shorts, spares = _fill_up(shorts, spares, count)
         shorts = [s.model_copy(update={"index": k}) for k, s in enumerate(shorts, 1)]
@@ -713,13 +751,29 @@ def _select(job, job_dir, judgments, moments, words, media, fade, duration, opts
     return reel, reel_edl, shorts, spares
 
 
-def _off_private(clips: list, private) -> list:
-    """The clips with their ends moved off the private stretches; one with a private
-    stretch in the middle (two people talking at once) is left out."""
+def _at_quiet_ends(clip, quiet: Quiet, duration: float, most_s: float):
+    """The clip with both ends in a quiet spot, no longer than `most_s` (or than it was)."""
+    middle = (clip.start + clip.end) / 2
+    start = quiet.start(clip.start, lo=0.0, hi=middle)
+    longest = max(most_s, clip.end - clip.start)
+    end = quiet.end(clip.end, lo=max(middle, clip.end - SHORT_TAIL_PAD_S), hi=min(duration, start + longest))
+    return clip.model_copy(update={"start": round(start, 3), "end": round(min(end, start + longest), 3)})
+
+
+def _off_private(clips: list, private, quiet: Quiet | None = None) -> list:
+    """The clips with their ends moved off the private stretches (and on, away from
+    them, to a quiet spot); one with a private stretch in the middle (two people
+    talking at once) is left out."""
     kept = []
     for clip in clips:
         window = privacy.clear_of(clip.start, clip.end, private)
         if window is not None:
+            start, end = window
+            if quiet is not None and start != clip.start:
+                start = quiet.start(start, lo=start, hi=(start + end) / 2)
+            if quiet is not None and end != clip.end:
+                end = quiet.end(end, lo=(start + end) / 2, hi=end)
+            window = (start, end)
             kept.append(clip.model_copy(update={"start": window[0], "end": window[1]}))
     return kept
 

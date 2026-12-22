@@ -24,6 +24,7 @@ logger = get_logger(__name__)
 FILLED = "filled_at"  # meta: the first fill is done
 MAX_TOPICS = 30
 MAX_EXCERPT = 1500
+EDGE_S = 0.5
 _UNNAMED = {"", "speaker", "unknown"}
 _lock = threading.RLock()
 
@@ -84,12 +85,14 @@ def _speakers(words) -> list[str]:
 
 
 def _said(words, start: float | None, end: float | None) -> str:
-    """The words spoken in [start, end] of the recording."""
+    """The words spoken in [start, end] of the recording. A line may stick out a little: a
+    cut lies where it is quiet, not where the transcript says the line starts."""
     if start is None or end is None or not isinstance(words, list):
         return ""
     try:
         said = (str(w["word"]).strip() for w in words
-                if start - 0.05 <= float(w["start"]) and float(w["end"]) <= end + 0.05)
+                if start - EDGE_S <= float(w["start"]) and float(w["end"]) <= end + EDGE_S
+                and start <= (float(w["start"]) + float(w["end"])) / 2 <= end)
         return " ".join(" ".join(said).split())
     except (KeyError, TypeError, ValueError):
         return ""

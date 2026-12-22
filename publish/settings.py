@@ -40,6 +40,8 @@ _CHOICES: dict[str, tuple[str, ...]] = {
     "privacy_mode": ("off", "warn", "cut"),
     "privacy_unsure": ("hold", "cut", "keep"),
     "critic_mode": ("off", "advise", "decide"),
+    "check_failed_short": ("drop", "hold", "warn"),
+    "check_failed_long": ("hold", "warn"),
     # "" = the model the server was set up with (ANTHROPIC_MODEL), or for the other
     # three the one that cuts the meetings
     "ai_model": ("", *MODELS),
@@ -175,6 +177,51 @@ class Publishing:
     critic_weight_concrete: float = 15.0
     # The most critic calls for one meeting (reels and topic cuts together).
     critic_max_calls: int = 4
+
+    # --- where cuts are made (edl/quiet.py) --------------------------------
+    # The times in a transcript are estimates: each cut moves to the quietest spot at
+    # most this many seconds away (0 = cut exactly at the transcript's times)...
+    cut_search_s: float = 0.4
+    # ...and a kept part starts this long before the voice, and ends as long after it.
+    cut_lead_in_s: float = 0.12
+    # The cuts between two words inside a reel move less: there the word times are measured.
+    reel_cut_search_s: float = 0.12
+    # A word whose time the measurement is less sure of than this (0-1) is not cut at:
+    # the cut goes to the end of its sentence.
+    reel_cut_min_confidence: float = 0.3
+
+    # --- the checks of every finished video (quality/) ---------------------
+    checks_on: bool = True
+    # A Short with a black picture, an empty first frame or missing sound is made once
+    # more in the "new" look. When that fails too: "drop" it, "hold" it for a person, or
+    # let it go out with a note ("warn").
+    check_failed_short: str = "drop"
+    # The same faults in a full or topic video: "hold" it for a person, or only note it.
+    check_failed_long: str = "hold"
+    # The limits: seconds of black picture in a Short or topic video, and in a full video
+    # (only every tenth second of that is looked at)...
+    check_black_s: float = 0.5
+    check_full_black_s: float = 10.0
+    # ...of a picture that does not move, and of nobody speaking...
+    check_frozen_s: float = 3.0
+    check_gap_s: float = 1.2
+    # ...how far the loudness may be off the chosen one (LU), and the highest peak (dBTP)...
+    check_loudness_lu: float = 1.0
+    check_peak_db: float = -1.0
+    # ...a caption's shortest time on screen and most characters a second, and how many
+    # captions (%) may be outside that; the same for cuts in the middle of a word.
+    check_caption_min_s: float = 0.7
+    check_caption_cps: float = 20.0
+    check_caption_pct: float = 10.0
+    check_split_words_pct: float = 10.0
+
+    # --- the owner's own rating of the reels (archive/ratings.py) ----------
+    # Show the AI the last reels the owner called good and not good when it picks.
+    use_ratings: bool = True
+    # How many of each.
+    ratings_examples: int = 3
+    # After this many rated reels the page says how often the critic agreed.
+    ratings_for_critic: int = 30
 
     # --- what the AI may cost, and which model does what (costs/budget.py) --
     # Dollars. Each limit has its own switch; off = no limit. Close to a limit the
@@ -389,6 +436,22 @@ _RANGES: dict[str, tuple[float, float]] = {
     "critic_weight_takeaway": (0, 100),
     "critic_weight_concrete": (0, 100),
     "critic_max_calls": (0, 1000),
+    "cut_search_s": (0, 1),
+    "cut_lead_in_s": (0, 0.4),
+    "reel_cut_search_s": (0, 0.3),
+    "reel_cut_min_confidence": (0, 1),
+    "check_black_s": (0.1, 30),
+    "check_full_black_s": (1, 600),
+    "check_frozen_s": (1, 60),
+    "check_gap_s": (0.5, 30),
+    "check_loudness_lu": (0.5, 10),
+    "check_peak_db": (-6, 3),
+    "check_caption_min_s": (0.1, 2),
+    "check_caption_cps": (10, 60),
+    "check_caption_pct": (0, 100),
+    "check_split_words_pct": (0, 100),
+    "ratings_examples": (0, 10),
+    "ratings_for_critic": (5, 500),
     # the owner's money: no ceiling of ours, only a check against a slip of the finger
     "ai_meeting_cap_usd": (0, 1_000_000),
     "ai_daily_cap_usd": (0, 1_000_000),

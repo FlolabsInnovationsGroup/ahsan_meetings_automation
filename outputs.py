@@ -99,6 +99,8 @@ class RenderInputs:
     # what neither a Short nor the opening of a topic cut may contain: private stretches
     # of the recording (source seconds, with their margin)
     private: list[tuple[float, float]] = field(default_factory=list)
+    # how loud the recording is, for a cut that is made later (edl/quiet.Quiet); None = unknown
+    quiet: object | None = None
     # moments that take the place of a Short whose plan says "this is no reel", best
     # first, and how many Shorts to make at most (None = as many as `shorts`)
     spares: list[ShortClip] = field(default_factory=list)

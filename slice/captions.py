@@ -120,6 +120,41 @@ def caption_cues(
     return out
 
 
+def readable(cues: list[Cue], total_s: float, *, min_s: float = 0.7, max_cps: float = 20.0,
+             max_chars: int = 30) -> list[Cue]:
+    """The cues, each long enough on screen to be read: one that goes too soon stays into
+    the pause after it, else it joins the caption beside it while both fit in
+    `max_chars`. Fast speech can still leave some that are too quick; the checks count
+    them (quality/checks.py)."""
+    def needs(text: str) -> float:
+        return max(min_s, len(text) / max_cps)
+
+    def held(row: list[Cue]) -> list[Cue]:
+        out = []
+        for i, c in enumerate(row):
+            room = row[i + 1].start if i + 1 < len(row) else total_s
+            out.append(Cue(c.start, round(max(c.end, min(room, c.start + needs(c.text))), 3), c.text))
+        return out
+
+    row = held(cues)
+    i = 0
+    while i < len(row):
+        c = row[i]
+        if c.end - c.start >= needs(c.text) - 1e-6:
+            i += 1
+            continue
+        beside = [(len(a.text) + len(b.text), k) for k in (i - 1, i) if 0 <= k < len(row) - 1
+                  for a, b in [(row[k], row[k + 1])]
+                  if len(a.text) + 1 + len(b.text) <= max_chars and b.start - a.end < 0.5]
+        if not beside:
+            i += 1
+            continue
+        k = min(beside)[1]
+        row[k: k + 2] = [Cue(row[k].start, row[k + 1].end, f"{row[k].text} {row[k + 1].text}")]
+        row, i = held(row), max(0, k)
+    return row
+
+
 def _srt_time(t: float) -> str:
     ms = max(0, round(t * 1000))
     h, rem = divmod(ms, 3_600_000)

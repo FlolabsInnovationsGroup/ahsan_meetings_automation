@@ -7,6 +7,8 @@ from core.logging import get_logger
 from core.models import Decision, EditDecisionList, EDLRange, RemovedRange, Word
 from core.timeline import parse_rate, rate_str, round_half_up
 
+from .quiet import Quiet
+
 logger = get_logger(__name__)
 
 
@@ -66,6 +68,38 @@ def _snap_to_word_boundaries(
         new_end = snap_end(end)
         snapped.append((new_start, max(new_end, new_start)))
     return snapped
+
+
+def _quiet_edges(ranges: list[tuple[float, float]], quiet: Quiet, needed: float,
+                 duration: float) -> list[tuple[float, float]]:
+    """The (sorted) keep ranges with each cut moved to the quietest spot near it, so
+    that no word is split. A gap shorter than `needed` is no cut (it is put back
+    later): its edges stay. A cut never grows over the middle of what it removes or
+    of what is kept beside it, and one that would become too short to be a cut (the
+    removed "yeah" would be back) only moves into the kept parts."""
+    out = [list(r) for r in ranges]
+    middle = [(s + e) / 2 for s, e in ranges]
+    if out and ranges[0][0] > 0:
+        out[0][0] = quiet.start(ranges[0][0], lo=0.0, hi=middle[0])
+    if out and ranges[-1][1] < duration:
+        out[-1][1] = quiet.end(ranges[-1][1], lo=middle[-1], hi=duration)
+    for i in range(len(ranges) - 1):
+        end, start = ranges[i][1], ranges[i + 1][0]
+        if start - end < needed:
+            continue
+        between = (end + start) / 2
+        new_end = quiet.end(end, lo=middle[i], hi=between)
+        new_start = quiet.start(start, lo=between, hi=middle[i + 1])
+        if new_start - new_end < needed:
+            new_end, new_start = min(new_end, end), max(new_start, start)
+        out[i][1], out[i + 1][0] = new_end, new_start
+    return [(s, e) for s, e in out]
+
+
+def _quiet_never(never: list[tuple[float, float]], quiet: Quiet) -> list[tuple[float, float]]:
+    """The stretches that must go, each grown (never shrunk) to the nearest quiet spot
+    outside it: better a neighbouring word gone than half of it left."""
+    return _coalesce_overlaps([(quiet.end(s, hi=s), quiet.start(e, lo=e)) for s, e in never])
 
 
 def _silence_cuts(
@@ -194,6 +228,7 @@ def build_edl(
     silences: list[tuple[float, float]] | None = None,
     silence_pad_s: tuple[float, float] | None = None,
     never: list[tuple[float, float]] | None = None,
+    quiet: Quiet | None = None,
 ) -> EditDecisionList:
     """Turn keep/remove decisions into a validated EDL.
 
@@ -201,6 +236,9 @@ def build_edl(
     the output whatever the rules below say (private lines, decide/privacy.py).
     They win over everything: over a kept line that overlaps them, over joining
     short gaps and short keeps, and over the "nothing was kept" fallback.
+
+    `quiet` (edl/quiet.py; frame grid only): how loud the recording is, to move every
+    cut to the quietest spot near it, right after the word snapping.
 
     Without `fps` this is the original seconds-based builder. With `fps` (v2)
     every boundary is additionally snapped to the source frame grid and the
@@ -235,6 +273,10 @@ def build_edl(
     ranges = _coalesce_overlaps(ranges)
     ranges = _snap_to_word_boundaries(ranges, words)
     ranges = _coalesce_overlaps(ranges)  # snapping can push neighbors into overlap
+    if quiet is not None and fps is not None:
+        ranges = _coalesce_overlaps(_quiet_edges(
+            ranges, quiet, max(min_gap_s, float((fade_frames + 2) / parse_rate(fps))), source_duration))
+        never = _quiet_never(never, quiet) if never else never
     taken: list[tuple[float, float]] = []
     if silences:
         pad_after, pad_before = ((settings.silence_pad_after_s, settings.silence_pad_before_s)
