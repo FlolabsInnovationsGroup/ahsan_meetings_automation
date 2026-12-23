@@ -16,6 +16,7 @@ from ledger import audit, files
 from publish import series
 from publish import settings as publishing
 from tests.console_house import NEW, OWNER, PRIVATE, House
+from tests.never_post_list import FROM_THE_PAGE
 from tests.test_buddy import PREFIX, client, hub, rt  # noqa: F401  (fixtures)
 from tests.test_budget import spend
 
@@ -266,6 +267,8 @@ def test_the_platforms_own_cases(house, client, hub, name):  # noqa: F811
 
 def test_the_chat_on_the_page(talk, client):  # noqa: F811
     talk.claude.rounds = [[("change_setting", {"key": "series_mode", "value": "allow_all"})]]
+    assert client.post("/chat", json={"message": "post every team"}).status_code == 403 and not talk.claude.sent  # another program
+    client.headers.update(FROM_THE_PAGE)
     card = client.post("/chat", json={"message": "post every team"}).json()["card"]
     again = client.get("/chat").json()  # the page was opened again
     assert [m["role"] for m in again["messages"]] == ["user", "assistant"] and again["cards"][0]["id"] == card["id"] and again["enabled"]

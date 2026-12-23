@@ -29,6 +29,7 @@ from core.config import get_settings
 from core.errors import JobCancelled
 from core.logging import get_logger
 from core.models import ArtifactInfo, JobRecord, JobStatus, Segment, ShortClip, Word
+from core.registry import SETTINGS
 from ledger import audit
 from publish import media
 from publish import settings as publishing
@@ -36,6 +37,7 @@ from publish import settings as publishing
 logger = get_logger(__name__)
 
 LOOKS = ("reel", "new", "classic")
+LOOK_LABELS = {value: label.split(" (")[0] for value, label in SETTINGS["shorts_style"].choices if value in LOOKS}
 DRAWINGS = ("keep", "none")
 AROUND_S = 60.0  # how much before and after the reel is shown to choose the ends from
 PAD_BEFORE_S, PAD_AFTER_S = 0.25, 0.35  # around the first and the last sentence, as far as there is room
@@ -183,6 +185,7 @@ def read(reel_id: str) -> dict:
               if s.end > reel.clip.start - AROUND_S and s.start < reel.clip.end + AROUND_S
               and not _share(s, reel.private)]
     return {"reel_id": reel_id, "title": reel.clip.title, "look": reel.style,
+            "looks": [{"value": v, "label": LOOK_LABELS[v]} for v in LOOKS],
             "hook": reel.plan["hook"] if reel.plan else reel.row["hook"] or "",
             "takeaway": reel.plan["takeaway"] if reel.plan else "", "drawings": len(reel.plan["boards"]) if reel.plan else 0,
             "seconds": reel.row["duration_s"], "on_youtube": _on_youtube(reel),
@@ -202,6 +205,7 @@ def _on_youtube(reel: _Reel) -> bool:
 def _words_ok(what: str, text: str, reel: _Reel, spoken: said.Spoken, chars: int, count: int | None) -> str:
     """The text for the picture or the title, or CantFix: never something nobody said, a person's
     name or an address, and never cut without saying so."""
+    from publish.describe import _grounded
     from reel.storyboard import _people, _text
 
     text = " ".join(text.split())
@@ -211,6 +215,8 @@ def _words_ok(what: str, text: str, reel: _Reel, spoken: said.Spoken, chars: int
         raise CantFix(f"{what} is too long: at most {f'{count} words and ' if count else ''}{chars} characters.")
     if missing := said.unsaid(text, spoken, ordinary=said.lower_case(w.word for w in reel.words)):
         raise CantFix(f'Nobody says "{missing}" in this reel, so it can\'t stand in {what[0].lower()}{what[1:]}.')
+    if not _grounded(text, spoken.text):  # the rule of every title: half of its main words were said
+        raise CantFix(f'Nobody says anything like "{text}" in this reel, so it can\'t stand in {what[0].lower()}{what[1:]}.')
     shown = _text(text, chars, count or 100, _people(w.speaker for w in reel.words), sentence=True)
     if shown.strip(" ,;:-") != text.strip(" ,;:-"):
         raise CantFix(f"{what} can't hold a person's name, a link, an address or a phone number.")

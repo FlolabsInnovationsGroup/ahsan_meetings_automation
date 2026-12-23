@@ -293,6 +293,39 @@ other programs read that list; the page holds no setting names of its own.
 | `GET /audit?q=&before=&limit=` | what was changed, by whom and when, newest first |
 | `POST /audit/{id}/undo` | puts back exactly what that change did (settings, teams, notes, skipped meetings); `409` with the reason when it was changed again since |
 
+### Running it from the Command Center, and by talking to it
+
+`buddy/console.py` answers the eight `console_*` tools of the hub (contract:
+`contracts/console-v1.schema.json`): how things stand, the settings, what can be done
+(`buddy/console_actions.py`), what waits for a person, what happened, and five reports
+(`buddy/console_reports.py`). `buddy/chatbot.py` is the chat over the same console. The
+loop, the tokens and the rule when a yes is needed are the hub's shared kit in `buddy/kit/`,
+a copy that is changed only in the hub.
+
+- **Two steps.** A preview says what will happen ("3 waiting meetings go public over the next
+  2 days"). What makes things quieter or can be taken back runs at once; what becomes public or
+  costs money needs a person's yes to exactly that sentence; taking something off the
+  never-post list is done only on the page.
+- **A meeting that must never be posted has no name there**, not in an answer and not in a
+  question to the model: it is only counted (`buddy/names.py`). A team nobody has decided about
+  is named only in the question about it.
+- **The chat costs only what it must.** Pause, yes, no and every button work without the AI. It
+  has limits of its own per day and month, and says when one is reached.
+- **One reel made again** (`reels/fix.py`): other words on the first frame, another last line or
+  title, another first or last sentence, no drawings, another look. It works while the meeting's
+  files are on the server and asks no AI. The words must be about what is said in the reel. The
+  old reel stays until the new one has passed every check. A Short on YouTube is not replaced.
+- **A new action** is one `Action` in `console_actions.py` and a line in `evals/golden.jsonl`.
+  `tests/test_chat.py` runs every line there with a made-up model.
+
+| Route (only for the page, behind its login) | What it does |
+|---|---|
+| `GET /overview` | the strip at the top: running or paused, what it does now, what needs a person, what goes out next, the AI cost |
+| `POST /console/{tool}` | the same tools as the Command Center's: `overview`, `settings`, `set_setting`, `actions`, `run`, `inbox`, `activity`, `numbers` |
+| `GET`, `POST /chat`, `POST /chat/click` | the last messages and open questions; a message; a button (`yes`, `no`, `undo`) |
+| `GET /preview/reel/{reel_id}` | the reel to look at, in parts as a player asks for them |
+| `GET /reels/{reel_id}/text`, `GET /reels/fix/{id}` | what "Change this reel" starts from; how far it is |
+
 ### Publishing to YouTube (the final video and its shorts)
 
 A finished job's page has a **Publish to YouTube** panel (set up once, see

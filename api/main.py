@@ -70,7 +70,7 @@ from costs import budget
 from decide import privacy as private_lines
 from ingest import zoom
 from ingest.store import store_transcript, store_video, title_from_filename
-from ledger import prefs
+from ledger import audit, prefs
 from ledger import uploads as ledger_uploads
 from ledger.audit import Who
 from ledger.uploads import get_ledger
@@ -1497,6 +1497,15 @@ def get_reel_text(reel_id: str) -> dict:
         raise HTTPException(status_code=404 if str(exc) == reel_fix.NO_SUCH else 409, detail=str(exc)) from exc
 
 
+@app.get("/reels/fix/{fix_id}")
+def get_reel_fix(fix_id: str) -> dict:
+    """How far a reel is that is being made again (the id comes from the console's `fix_reel`)."""
+    found = reel_fix_state(fix_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="That is not known any more. How it ended stands under What changed.")
+    return found
+
+
 @app.get("/preview/reel/{reel_id}")
 def preview_reel(reel_id: str) -> FileResponse:
     """The reel to look at, in parts as a player asks for them; the Command Center shows it beside a question.
@@ -1527,7 +1536,11 @@ def _person(request: Request) -> str:
     return f"user:{changes.who(request).name or 'owner'}"
 
 
-def _console_answer(work: Callable[[], dict]):
+def _console_answer(request: Request, work: Callable[[], dict]):
+    """Only for the page itself: another program comes through the platform's door (buddy/routes.py), where a
+    signed token says which person is behind it."""
+    if not changes.from_our_page(request):
+        return JSONResponse(status_code=403, content={"error_code": "ACCESS_DENIED", "detail": "This is only for the Editor's own page."})
     try:
         return work()
     except BuddyError as exc:
@@ -1547,7 +1560,7 @@ def use_console(tool: str, request: Request, given: dict = _CONSOLE_BODY):
     from buddy.kit.console import Who as Person
 
     who = Person(_person(request), "page", request.headers.get("x-request-id") or uuid.uuid4().hex)
-    return _console_answer(lambda: buddy_console.console().call(f"console_{tool}", given, who))
+    return _console_answer(request, lambda: buddy_console.console().call(f"console_{tool}", given, who))
 
 
 class ChatRequest(BaseModel):
@@ -1572,14 +1585,14 @@ def get_chat(request: Request) -> dict:
 
 @app.post("/chat")
 def post_chat(body: ChatRequest, request: Request):
-    return _console_answer(lambda: buddy_chat.chat().say(
+    return _console_answer(request, lambda: buddy_chat.chat().say(
         body.message, person=_person(request), chat=PAGE_CHAT, request_id=request.headers.get("x-request-id") or uuid.uuid4().hex).as_dict())
 
 
 @app.post("/chat/click")
 def click_chat(body: ChatClick, request: Request):
     """A button of a question or of something that was done: yes, no or undo."""
-    return _console_answer(lambda: buddy_chat.chat().click(
+    return _console_answer(request, lambda: buddy_chat.chat().click(
         body.card, body.choice, person=_person(request), chat=PAGE_CHAT,
         request_id=request.headers.get("x-request-id") or uuid.uuid4().hex).as_dict())
 
@@ -2392,7 +2405,6 @@ _changes_trimmed = 0.0  # when the list of changes was last trimmed (monotonic)
 def _forget_old_changes() -> None:
     """Once a day: lines of "What changed" older than the owner keeps them."""
     global _changes_trimmed
-    from ledger import audit
     from publish import settings as publishing
 
     if _changes_trimmed and time.monotonic() - _changes_trimmed < 24 * 3600:
@@ -2549,29 +2561,34 @@ def start_reel_fix(change: reel_fix.Fix, by: Who) -> str:
         def work() -> None:
             try:
                 done = reel_fix.run(change, check=lambda: job_queue.check(job_id))
-                _fixed[fix_id] = {"reel_id": change.reel_id, "state": "succeeded" if done else "failed"}
+                said = next((e.get("text") for e in reversed(audit.entries()) if e.get("key") == change.reel_id
+                             and e["kind"] in ("reel_fixed", "reel_failed")), "")
+                _fixed[fix_id] = {"reel_id": change.reel_id, "state": "succeeded" if done else "failed", "text": f"{said}."}
             finally:
                 _fixing.pop(change.reel_id, None)
                 for old in list(_fixed)[:-50]:
                     _fixed.pop(old, None)
 
+        _fixing[change.reel_id] = fix_id  # before it can start, and so before it can end
         try:
             job_queue.submit(job_id, work)
         except QueueFull as exc:
+            _fixing.pop(change.reel_id, None)
             raise ValueError("The server has too much to do right now. Try again later.") from exc
-        _fixing[change.reel_id] = fix_id
     changes.log(by, "reel_fix", "Make one reel again", key=change.reel_id, private=True)
     return fix_id
 
 
 def reel_fix_state(fix_id: str) -> dict | None:
-    """{reel_id, state}: queued, running, succeeded or failed; None when it is not known (any more)."""
+    """{reel_id, state, text}: queued, running, succeeded or failed, with how it ended in words; None when it is not
+    known (any more)."""
     if fix_id in _fixed:
         return _fixed[fix_id]
     reel_id = next((r for r, found in list(_fixing.items()) if found == fix_id), None)
     if reel_id is None:
         return None
-    return {"reel_id": reel_id, "state": "running" if job_queue.running_job_id == reel_id.split(":")[0] else "queued"}
+    running = job_queue.running_job_id == reel_id.split(":")[0]
+    return {"reel_id": reel_id, "state": "running" if running else "queued", "text": ""}
 
 
 @app.post("/jobs/{job_id}/cancel")

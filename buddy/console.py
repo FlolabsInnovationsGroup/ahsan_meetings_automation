@@ -135,7 +135,7 @@ def _id(text: str) -> str:
     return hashlib.sha256(re.sub(r"\d+", "", text).encode()).hexdigest()[:16]
 
 
-def _warning(severity: str, text: str, fix: str = "Look at it on the Editor's page.") -> dict:
+def _warning(severity: str, text: str, fix: str = 'Look under "On YouTube" on the Editor\'s page.') -> dict:
     return {"id": _id(text), "severity": severity, "text": text, "fix_text": fix, "link": page_url()}
 
 
@@ -158,7 +158,7 @@ def _warnings() -> list[dict]:
     for line in health.lines():
         if not line["ok"]:
             urgent = "YouTube" in line["text"] or "stuck" in line["text"]
-            found.append(_warning("urgent" if urgent else "warning", line["text"]))
+            found.append(_warning("urgent" if urgent else "warning", line["text"], 'Look under "The server" on the Editor\'s page.'))
     money = budget.status()
     if money["text"] and not money["waiting"]:  # when it is used up it stands among the open problems
         found.append(_warning("info", money["text"], 'The limits are in the settings under "What the AI may cost".'))

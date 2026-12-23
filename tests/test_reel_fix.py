@@ -105,6 +105,8 @@ def test_a_hook_nobody_said_is_refused(studio):
     _refused(fix.Wish(hook="Kubernetes in ten minutes"), "Nobody says|too long")
     _refused(fix.Wish(takeaway="We saved 40 dollars"), 'Nobody says "40')
     _refused(fix.Wish(title="How FloBrain does it"), 'Nobody says "FloBrain"')
+    _refused(fix.Wish(hook="Quantum sales"), 'Nobody says anything like "Quantum sales"')
+    _refused(fix.Wish(takeaway="Buy it today"), "Nobody says anything like")
     assert fix.plan(REEL, fix.Wish(hook="Ten minutes")).changes == ('the first frame says "Ten minutes"',)
     # it was said, but not in what is left of the reel
     _refused(fix.Wish(hook="Ten minutes", start_sentence=4), 'Nobody says "10"')

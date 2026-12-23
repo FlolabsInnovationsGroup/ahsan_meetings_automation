@@ -106,6 +106,7 @@ def _read_reel(a: dict, _person: str) -> dict:
     kept = [s["n"] for s in out["sentences"] if s["in_reel"]]
     lines = [f"{s['n']}{'*' if s['in_reel'] else ''} {s['text']}" for s in out["sentences"]
              if not kept or kept[0] - 4 <= s["n"] <= kept[-1] + 4]
+    out.pop("looks")  # fix_reel names them already
     return {**out, "sentences": "\n".join(lines), "how_to_read": "number, * when it is in the reel, the words"}
 
 

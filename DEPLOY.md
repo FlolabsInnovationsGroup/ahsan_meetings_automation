@@ -501,7 +501,7 @@ without a price there cannot be counted, and the page says so. Publishing panel:
 | AI model that cuts the meetings (`ai_model`) | as in `.env` | The choices are Claude models with a known price; they count when `LLM_PROVIDER` is `anthropic` |
 | AI model for reels, for the second opinion, for texts (`reel_model`, `critic_model`, `texts_model`) | the same | One model per job, if you like |
 
-The chat (the "Ask" button on the page, and the Command Center's chat). It has a share
+The chat (the "Ask or change something" button on the page, and the Command Center's chat). It has a share
 of the limits above, so asking questions never stops the videos. "Pause", yes, no and
 the buttons work without the AI, also at the limit. Publishing panel, "Chat":
 

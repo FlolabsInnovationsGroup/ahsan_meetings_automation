@@ -581,6 +581,46 @@
   .cost-table td { padding: 2px 3px; }
   .cost-table input[type="number"] { width: 58px; }
   .cost-table input.cost-model { width: 100%; min-width: 90px; }
+
+  /* how things stand, above everything else */
+  .strip { padding: 16px 20px; margin-bottom: 20px; font-size: 13px; line-height: 1.5; }
+  @media (min-width: 1180px) { .strip { grid-column: 1 / -1; } }
+  .strip-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+  .strip-state { margin: 0; font-weight: 600; }
+  .strip-facts { display: flex; flex-wrap: wrap; gap: 4px 24px; margin: 8px 0 0; }
+  .strip-facts div { min-width: 0; overflow-wrap: anywhere; }
+  .strip-facts dt { display: inline; color: var(--ink-muted); }
+  .strip-facts dd { display: inline; margin: 0 0 0 4px; }
+  .strip-needs { margin-top: 8px; }
+  .strip-needs > summary { cursor: pointer; font-weight: 600; }
+  .strip-needs video { display: block; width: 132px; margin-top: 6px; background: var(--ink); }
+  .ap-dot.problem { background: var(--red); }
+
+  /* the chat: a sheet at the right edge, the whole width on a phone */
+  .chat-sheet {
+    position: fixed; top: 0; right: 0; bottom: 0; z-index: 20; width: min(420px, 100%); display: flex; flex-direction: column;
+    padding: 18px 18px 16px; font-size: 13px; line-height: 1.5; border-left: 3px solid var(--blue);
+  }
+  .chat-sheet[hidden] { display: none; }
+  .chat-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+  .chat-log { flex: 1; min-height: 0; overflow-y: auto; margin: 12px 0; }
+  .chat-line { margin: 0 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .chat-line.me { margin-left: 32px; padding: 6px 10px; background: var(--bond-dim); }
+  .chat-line p { margin: 0 0 6px; }
+  .chat-card { border-left: 3px solid var(--blue); padding: 6px 10px; margin: 6px 0; background: var(--blue-wash); }
+  .chat-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .chat-acts .small-btn, .strip .small-btn, .chat-head .small-btn { padding: 4px 10px; font-size: 11.5px; text-align: left; }
+  .chat-form { display: flex; gap: 8px; align-items: flex-end; }
+  .chat-form textarea {
+    flex: 1; min-width: 0; resize: vertical; background: var(--bond-dim); border: 1.5px dashed var(--ink-muted); padding: 7px 8px;
+    color: var(--ink); font: inherit;
+  }
+  .chat-form textarea:focus { outline: 2px solid var(--blue); outline-offset: 2px; }
+
+  /* one reel made again with a few things changed */
+  .reel-change { margin-top: 5px; font-family: 'IBM Plex Sans'; font-size: 12px; text-align: left; }
+  .reel-form { margin-top: 6px; }
+  .reel-form input[type="text"], .reel-form select { display: block; width: 100%; }
 </style>
 </head>
 <body>
@@ -594,6 +634,18 @@
 
   <div class="desk">
     <div class="desk-inner">
+    <section class="sheet strip" id="strip" aria-label="How things stand" hidden>
+      <div class="strip-head">
+        <p class="strip-state" id="stripState" role="status"></p>
+        <button type="button" class="small-btn" id="chatOpen" aria-expanded="false" aria-controls="chatSheet">Ask or change something</button>
+      </div>
+      <dl class="strip-facts" id="stripFacts"></dl>
+      <details class="strip-needs" id="stripNeeds" hidden>
+        <summary id="stripNeedsTitle"></summary>
+        <p class="side-empty" id="stripNote" role="status"></p>
+        <div id="stripList"></div>
+      </details>
+    </section>
     <div class="sheet work-sheet">
       <div class="sheet-main">
         <div class="sheet-head">
@@ -1032,6 +1084,19 @@
     </aside>
     </div>
   </div>
+
+  <aside class="sheet chat-sheet" id="chatSheet" role="dialog" aria-labelledby="chatTitle" hidden>
+    <div class="chat-head">
+      <h2 class="side-title" id="chatTitle">Ask or change something</h2>
+      <button type="button" class="small-btn" id="chatClose">Close</button>
+    </div>
+    <div class="chat-log" id="chatLog" role="log" aria-live="polite" tabindex="0" aria-label="The conversation"></div>
+    <p class="side-empty" id="chatNote" role="status"></p>
+    <form class="chat-form" id="chatForm">
+      <textarea id="chatInput" rows="2" maxlength="4000" aria-label="Your message" placeholder="For example: at most 3 hashtags on a video"></textarea>
+      <button type="submit" class="small-btn" id="chatSend">Send</button>
+    </form>
+  </aside>
 
 <script>
 // API key: only needed when the server sets HC_API_TOKEN. Kept in this
@@ -2191,7 +2256,13 @@ async function loadShortRatings(jobId) {
           fig.querySelector(".rating").appendChild(sideEl("div", "err", e.message));
         }
       });
-      fig.querySelector("figcaption").appendChild(box);
+      const cap = fig.querySelector("figcaption"), change = fig.querySelector(".reel-change");
+      cap.insertBefore(box, change);
+      if (!change) {
+        cap.appendChild(changeReel(reel, () => { // the file has the same name: the player has to fetch it again
+          fig.querySelector("video").src = `${artifactUrl(jobId, fig.dataset.name)}?again=${Date.now()}`;
+        }));
+      }
     });
   }
   try {
@@ -2954,6 +3025,7 @@ async function loadSide() {
     if (!apRes || apRes.status === 401) return; // no key (the prompt was cancelled)
     const ap = apRes.ok ? await apRes.json().catch(() => null) : null;
     if (ap) renderAutopilot(ap);
+    await loadStrip();
     const posted = await fetch("/posted").then((r) => (r.ok ? r.json() : null)).catch(() => null);
     await loadFollowUps();
     if (posted) renderPosted(posted);
@@ -3633,6 +3705,309 @@ auditSection.addEventListener("toggle", () => {
 });
 if (auditSection.open) loadAudit();
 
+// --- The console: what a person can do, by the rules of buddy/console.py ----
+// A preview says what will happen; when it says that a yes is needed, the person is asked.
+async function consoleCall(tool, given) {
+  const res = await fetch(`/console/${tool}`, {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Request-Id": newId() }, body: JSON.stringify(given || {}) });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(detailText(body) || "That didn't work.");
+  return body;
+}
+
+function newId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// null when the person said no
+async function runAction(action, input) {
+  const told = await consoleCall("run", { action, input, preview: true });
+  const given = { action, input, preview: false };
+  if (told.risk >= 2) {
+    if (!window.confirm(told.effect_text)) return null;
+    given.confirmation = { state_token: told.state_token, confirmed_by: "page", confirmed_at: new Date().toISOString() };
+  }
+  return consoleCall("run", given);
+}
+
+// Something was changed here or in the chat: every open part of the page shows it.
+function somethingChanged() {
+  loadSide();
+  loadChoices();
+  if (pubSection.open) loadPublishing();
+  if (auditSection.open) loadAudit();
+}
+
+// --- The strip: how things stand, and what needs a person (GET /overview) ---
+const stripNote = document.getElementById("stripNote");
+let stripShown = "";
+
+async function loadStrip() {
+  const res = await fetch("/overview").catch(() => null);
+  if (!res || !res.ok) return;
+  const o = await res.json().catch(() => null);
+  if (!o) return;
+  document.getElementById("strip").hidden = false;
+  const dot = { running: "on", paused: "paused", problem: "problem" }[o.state];
+  const state = document.getElementById("stripState");
+  if (state.dataset.said !== o.state_text) { // a line that stays the same is not read out again
+    state.dataset.said = o.state_text;
+    state.textContent = "";
+    state.append(sideEl("span", "ap-dot" + (dot ? " " + dot : "")), o.state_text);
+  }
+  const money = (n) => `$${n.toFixed(2)}`;
+  const facts = [["Now", o.busy_with || "Nothing is being made."],
+    ["Next out", o.next_out ? o.next_out.text : "Nothing is waiting to go public."],
+    ["AI this month", money(o.cost.month_usd) + (o.cost.limit_usd === null ? ", no limit" : ` of ${money(o.cost.limit_usd)}`)]];
+  const list = document.getElementById("stripFacts");
+  list.textContent = "";
+  facts.forEach(([name, text]) => { const row = sideEl("div"); row.append(sideEl("dt", "", name), sideEl("dd", "", text)); list.appendChild(row); });
+  const needs = o.inbox_count + o.warnings.filter((w) => w.severity !== "info").length;
+  document.getElementById("stripNeeds").hidden = !(needs || o.warnings.length);
+  document.getElementById("stripNeedsTitle").textContent = needs ? `${needs} thing${needs === 1 ? " needs" : "s need"} you` : "Good to know";
+  if (document.getElementById("stripNeeds").open) await loadNeeds(o);
+}
+
+async function loadNeeds(overview) {
+  let items;
+  try { items = (await consoleCall("inbox")).items; } catch (e) { stripNote.textContent = e.message; return; }
+  const list = document.getElementById("stripList"), now = JSON.stringify([overview.warnings, items]);
+  if (now === stripShown) return; // nothing new: a video that plays and the keyboard's place stay
+  stripShown = now;
+  list.textContent = "";
+  overview.warnings.forEach((w) => {
+    const row = sideEl("div", "side-row");
+    row.append(sideEl("div", w.severity === "info" ? "" : "what", w.text), sideEl("div", "when", w.fix_text));
+    list.appendChild(row);
+  });
+  items.forEach((item) => {
+    const row = sideEl("div", "side-row"), acts = sideEl("div", "acts");
+    row.append(sideEl("div", "what", item.title), sideEl("div", "", item.why), sideEl("div", "when", item.if_nothing_text));
+    if (item.preview.type === "video") {
+      const video = sideEl("video");
+      video.controls = true; video.preload = "none"; video.src = new URL(item.preview.video_url, window.location.href).pathname;
+      video.setAttribute("aria-label", `The first reel of ${item.title}`);
+      row.appendChild(video);
+    }
+    acts.setAttribute("role", "group"); acts.setAttribute("aria-label", item.title);
+    item.choices.forEach((c) => sideButton(acts, c.label, async () => {
+      try {
+        const done = await runAction(c.action, c.input);
+        if (!done) return;
+        stripNote.textContent = done.result_text;
+        stripShown = "";
+        somethingChanged();
+      } catch (e) { stripNote.textContent = e.message; }
+    }));
+    row.appendChild(acts);
+    list.appendChild(row);
+  });
+}
+document.getElementById("stripNeeds").addEventListener("toggle", (e) => { if (e.target.open) loadStrip(); });
+
+// --- One reel made again with a few things changed (reels/fix.py) -----------
+function changeReel(reel, onNew) {
+  const box = sideEl("div", "reel-change");
+  const open = sideButton(box, "Change this reel", async () => {
+    const old = box.querySelector(".reel-form");
+    if (old) { old.remove(); open.setAttribute("aria-expanded", "false"); return; }
+    const form = sideEl("form", "reel-form pub-set"), note = sideEl("p", "side-empty", "Loading…");
+    note.setAttribute("role", "status");
+    form.appendChild(note);
+    box.appendChild(form);
+    open.setAttribute("aria-expanded", "true");
+    let now;
+    try {
+      const res = await fetch(`/reels/${encodeURIComponent(reel.reel_id)}/text`);
+      now = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(detailText(now) || "Couldn't load the reel.");
+    } catch (e) { note.textContent = e.message; return; }
+    fillReelForm(form, note, reel, now, onNew);
+  });
+  open.setAttribute("aria-expanded", "false");
+  return box;
+}
+
+function fillReelForm(form, note, reel, now, onNew) {
+  const field = (label, el, value) => {
+    const row = sideEl("div", "pub-field"), name = sideEl("label", "", label);
+    name.appendChild(el);
+    el.value = value;
+    row.appendChild(name);
+    form.insertBefore(row, note);
+    return el;
+  };
+  const text = (label, value, longest) => { const el = sideEl("input"); el.type = "text"; el.maxLength = longest; return field(label, el, value); };
+  const pick = (label, options, value) => {
+    const el = sideEl("select");
+    options.forEach(([v, words]) => { const o = sideEl("option", "", words); o.value = v; el.appendChild(o); });
+    return field(label, el, value);
+  };
+  const inside = now.sentences.filter((s) => s.in_reel), lines = now.sentences.map((s) => [String(s.n), `${s.n}. ${s.text}`]);
+  const first = inside.length ? String(inside[0].n) : "", last = inside.length ? String(inside[inside.length - 1].n) : "";
+  const parts = { title: [text("Title", now.title, 100), now.title] };
+  if (now.look !== "classic") parts.hook = [text("Words on the first frame", now.hook, 100), now.hook];
+  if (now.look === "reel") parts.takeaway = [text("Last line", now.takeaway, 100), now.takeaway];
+  if (inside.length) {
+    parts.start_sentence = [pick("Starts with", lines, first), first];
+    parts.end_sentence = [pick("Ends with", lines, last), last];
+  }
+  if (now.drawings) parts.drawings = [pick("Drawings", [["keep", "Keep them"], ["none", "Leave them out"]], "keep"), "keep"];
+  parts.look = [pick("Look", now.looks.map((l) => [l.value, l.label]), now.look), now.look];
+  note.textContent = "Words may only say what is said in the reel." + (now.on_youtube ? " The Short on YouTube stays as it is; YouTube can't swap a video." : "");
+  const send = sideEl("button", "small-btn", "Make it again");
+  send.type = "submit";
+  form.insertBefore(send, note);
+  parts.title[0].focus();
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const input = { reel_id: reel.reel_id };
+    Object.entries(parts).forEach(([key, [el, was]]) => {
+      if (el.value.trim() !== was) input[key] = key.endsWith("_sentence") ? Number(el.value) : el.value.trim();
+    });
+    if (Object.keys(input).length === 1) { note.textContent = "Nothing was changed."; return; }
+    send.disabled = true;
+    try {
+      const done = await runAction("fix_reel", input);
+      if (done) await reelMade(done.job_id, note, onNew);
+    } catch (err) { note.textContent = err.message; }
+    send.disabled = false;
+  });
+}
+
+async function reelMade(id, note, onNew) {
+  for (;;) {
+    const res = await fetch(`/reels/fix/${encodeURIComponent(id)}`).catch(() => null);
+    const body = res ? await res.json().catch(() => ({})) : {};
+    if (res && !res.ok) { note.textContent = detailText(body) || "Couldn't see how far it is."; return; }
+    if (body.state === "succeeded" || body.state === "failed") {
+      note.textContent = body.text;
+      if (body.state === "succeeded" && onNew) onNew();
+      somethingChanged();
+      return;
+    }
+    if (body.state) note.textContent = body.state === "running" ? "It is being made. This takes a few minutes; you can go on with something else." : "It waits for its turn.";
+    await new Promise((r) => setTimeout(r, 3000));
+  }
+}
+
+// --- The chat (buddy/chatbot.py): ask, or change something in words ---------
+(() => {
+  const sheet = document.getElementById("chatSheet"), openBtn = document.getElementById("chatOpen");
+  const log = document.getElementById("chatLog"), note = document.getElementById("chatNote");
+  const input = document.getElementById("chatInput"), sendBtn = document.getElementById("chatSend");
+  const FIRST = ["What is going on right now?", "What do I still have to decide?", "What did the AI cost this month?"];
+  let busy = false, loaded = false;
+
+  function line(who, text) {
+    const el = sideEl("div", "chat-line" + (who === "user" ? " me" : ""));
+    if (text) el.appendChild(sideEl("p", "", text));
+    log.appendChild(el);
+    return el;
+  }
+
+  function buttons(el, list) { // [{label, run}]; one click, then they are gone
+    const acts = sideEl("div", "chat-acts");
+    list.forEach((b) => {
+      const btn = sideEl("button", "small-btn", b.label);
+      btn.type = "button";
+      btn.addEventListener("click", () => { if (!busy) { acts.remove(); b.run(); } });
+      acts.appendChild(btn);
+    });
+    el.appendChild(acts);
+  }
+
+  function drawCard(el, card) {
+    log.querySelectorAll(`[data-card="${card.id}"]`).forEach((old) => old.remove()); // the same question once more
+    const box = sideEl("div", "chat-card");
+    box.dataset.card = card.id;
+    card.steps.forEach((s, i) => box.appendChild(sideEl("p", "", (card.steps.length > 1 ? `${i + 1}. ` : "") + s.text)));
+    buttons(box, [{ label: card.yes, run: () => click(card.id, "yes", card.yes) }, { label: card.no, run: () => click(card.id, "no", card.no) }]);
+    el.appendChild(box);
+  }
+
+  function draw(answer) {
+    const el = line("assistant", answer.text);
+    answer.done.forEach((d) => {
+      if (!answer.text.includes(d.text)) el.appendChild(sideEl("p", "", d.text));
+      if (d.undo) buttons(el, [{ label: answer.done.length > 1 ? `Undo: ${d.text}` : "Undo", run: () => click(d.undo, "undo", "Undo") }]);
+    });
+    if (answer.card) drawCard(el, answer.card);
+    if (answer.choices.length) buttons(el, answer.choices.map((c) => ({ label: c.label, run: () => say(c.say) })));
+    answer.links.forEach((l) => { const p = sideEl("p"); addLink(p, l.url, l.label, { newTab: true }).rel = "noopener"; el.appendChild(p); });
+    if (answer.done.length) somethingChanged();
+  }
+
+  async function ask(path, body, shown) {
+    if (busy) return false;
+    busy = true;
+    sendBtn.disabled = true;
+    const empty = log.querySelector(".chat-first");
+    if (empty) empty.remove();
+    const mine = line("user", shown);
+    note.textContent = "Thinking…";
+    log.scrollTop = log.scrollHeight;
+    let ok = false;
+    try {
+      const res = await fetch(path, {
+        method: "POST", headers: { "Content-Type": "application/json", "X-Request-Id": newId() }, body: JSON.stringify(body) });
+      const answer = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(detailText(answer) || "That didn't work.");
+      note.textContent = "";
+      draw(answer);
+      ok = true;
+    } catch (e) {
+      mine.remove();
+      note.textContent = e instanceof TypeError ? "Can't reach the server. It may or may not have happened: look before you try again." : e.message;
+    }
+    busy = false;
+    sendBtn.disabled = false;
+    log.scrollTop = log.scrollHeight;
+    return ok;
+  }
+  const click = (card, choice, label) => ask("/chat/click", { card, choice }, label);
+  async function say(text) {
+    input.value = "";
+    if (!(await ask("/chat", { message: text }, text)) && !input.value) input.value = text;
+    input.focus();
+  }
+
+  async function load() {
+    try {
+      const res = await fetch("/chat");
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) { note.textContent = detailText(body) || "Couldn't load the conversation."; return; }
+      loaded = true;
+      body.messages.forEach((m) => line(m.role, [m.text, m.note].filter(Boolean).join("\n")));
+      body.cards.forEach((c) => drawCard(line("assistant", ""), c));
+      if (!body.enabled) note.textContent = 'The chat is switched off. Switch it on under Publishing, "Chat". Pausing still works here.';
+      if (!body.messages.length) {
+        const first = line("assistant", "Ask what is going on, or say what should be different. What makes something public or costs money is done only after your yes.");
+        first.classList.add("chat-first");
+        buttons(first, FIRST.map((q) => ({ label: q, run: () => say(q) })));
+      }
+      log.scrollTop = log.scrollHeight;
+    } catch (e) { note.textContent = "Can't reach the server: " + e.message; }
+  }
+
+  function show(open) {
+    sheet.hidden = !open;
+    openBtn.setAttribute("aria-expanded", String(open));
+    if (open) { if (!loaded) load(); input.focus(); } else openBtn.focus();
+  }
+  openBtn.addEventListener("click", () => show(sheet.hidden));
+  document.getElementById("chatClose").addEventListener("click", () => show(false));
+  sheet.addEventListener("keydown", (e) => { if (e.key === "Escape") show(false); });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); document.getElementById("chatForm").requestSubmit(); }
+  });
+  document.getElementById("chatForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const text = input.value.trim();
+    if (text && !busy) say(text);
+  });
+})();
+
 // --- Your view of the reels (archive/ratings.py) ----------------------------
 (() => {
   const section = document.getElementById("ratingsSection");
@@ -3665,6 +4040,7 @@ if (auditSection.open) loadAudit();
       });
       criticBox.appendChild(row);
     }
+    const forms = new Map([...list.children].map((r) => [r.dataset.reel, r.querySelector(".reel-change")]));
     list.textContent = "";
     if (!body.reels.length) list.appendChild(sideEl("p", "side-empty", "No reels yet."));
     body.reels.forEach((reel) => {
@@ -3685,6 +4061,7 @@ if (auditSection.open) loadAudit();
           focusRating(again && again.querySelector(".rating"));
         } catch (e) { note.textContent = e.message; }
       }));
+      row.appendChild(forms.get(reel.reel_id) || changeReel(reel)); // an open form stays open
       list.appendChild(row);
     });
   }

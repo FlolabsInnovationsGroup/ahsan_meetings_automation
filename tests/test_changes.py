@@ -241,6 +241,7 @@ def test_every_route_that_changes_something_is_told_who_did_it():
     reads_or_logs_itself = {
         "create_job", "create_youtube_job", "create_zoom_job", "render_decided_job",  # a job is its own record
         "zoom_webhook_event",  # Zoom, signed
+        "use_console", "post_chat", "click_chat",  # buddy/console.py writes down the person it is given (tests/test_console.py)
         "run_channel_check", "post_views_pull", "retry_follow_up", "panel_test_key",  # look again, change nothing of the owner's
     }
     missing = []

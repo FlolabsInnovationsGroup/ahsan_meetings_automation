@@ -29,10 +29,12 @@ from tests.console_house import (
     fits,
 )
 from tests.contract_check import CONTRACTS
+from tests.never_post_list import FROM_THE_PAGE
 from tests.test_buddy import PREFIX, client, hub, rt  # noqa: F401  (fixtures)
 from tests.test_reel_fix import Studio
 
 SCOPE = "console:manage"
+ROOT = CONTRACTS.parent
 OURS = json.loads((CONTRACTS / "console-v1.schema.json").read_text(encoding="utf-8"))["x-buddies"]["video-editing"]
 READS = ("overview", "settings", "actions", "inbox", "activity", "numbers")
 
@@ -369,7 +371,10 @@ def test_one_reel_is_made_again_after_a_yes(house, desk, client, hub, monkeypatc
     r = _ask(client, hub, "run", {**given, "preview": False, "confirmation": {
         "state_token": told["state_token"], "confirmed_by": OWNER, "confirmed_at": datetime.now(UTC).isoformat()}}).json()
     assert r["status"] == "job" and r["result"]["job_id"] == r["job"]["id"] and not r["result"]["done"]
-    assert _wait(r["job"]["id"]) == {"reel_id": REEL, "state": "succeeded"}
+    assert _wait(r["job"]["id"])["state"] == "succeeded"
+    assert client.get(f"/reels/fix/{r['job']['id']}").json() == {
+        "reel_id": REEL, "state": "succeeded", "text": "A reel was made again and took the place of the old one."}
+    assert client.get("/reels/fix/none").status_code == 404
     assert house.reel_file().read_bytes() == b"new 1"
     job = client.get(f"{PREFIX}/jobs/{r['job']['id']}", headers=hub.auth(tool="jobs", scopes=[]))
     assert job.status_code == 200 and job.json()["result"]["state"] == "succeeded"
@@ -393,6 +398,14 @@ def test_a_short_on_youtube_stays_and_the_question_says_so(house, desk):
     assert "on YouTube already stays as it is" in desk.ask("fix_reel", reel_id=REEL, hook="The page feels quick")["effect_text"]
 
 
+def test_what_change_this_reel_starts_from(house, client):  # noqa: F811
+    now = client.get(f"/reels/{REEL}/text").json()
+    assert (now["hook"], now["look"], now["drawings"]) == ("The cache", "reel", 1)
+    assert [s["n"] for s in now["sentences"] if s["in_reel"]] == [2, 4, 5]
+    assert [look["value"] for look in now["looks"]] == ["reel", "new", "classic"] and all(look["label"] for look in now["looks"])
+    assert client.get("/reels/none/text").status_code == 404
+
+
 def test_the_preview_of_a_reel_is_sent_in_parts_and_never_a_private_one(house, client):  # noqa: F811
     whole = house.reel_file().read_bytes()
     r = client.get(f"/preview/reel/{REEL}", headers={"Range": "bytes=2-4"})
@@ -410,7 +423,21 @@ def test_the_page_uses_the_same_console_with_the_same_rules(house, client):  # n
     over = client.get("/overview").json()
     assert over["state"] in ("running", "problem") and over["inbox_count"] == 2 and over["next_out"] is None
     assert PRIVATE not in json.dumps(over)
-    assert client.post("/console/run", json={"action": "pause", "input": {}, "preview": False}).json()["done"]
+    pause = {"action": "pause", "input": {}, "preview": False}
+    assert client.post("/console/run", json=pause).status_code == 403 and not house.state.paused  # another program
+    client.headers.update(FROM_THE_PAGE)
+    assert client.post("/console/run", json=pause).json()["done"]
     r = client.post("/console/run", json={"action": "resume", "input": {}, "preview": False})
     assert r.status_code == 403 and r.json()["detail"] == "This needs a yes first."
     assert audit.entries()[-1]["where"] == "page" and client.post("/console/nothing", json={}).status_code >= 400
+
+
+def test_the_page_calls_only_routes_that_exist():
+    """The strip, the chat and "Change this reel" are on the page, and what they ask for is there."""
+    page = (ROOT / "web" / "app.html").read_text(encoding="utf-8")
+    for id in ("strip", "stripNeeds", "chatSheet", "chatForm", "choicesSection"):
+        assert f'id="{id}"' in page, id
+    paths = {route.path for route in api_main.app.routes}
+    for asked, path in (("/overview", "/overview"), ("/console/${tool}", "/console/{tool}"), ("/chat", "/chat"), ("/chat/click", "/chat/click"),
+                        ("/reels/fix/$", "/reels/fix/{fix_id}"), ("/text`", "/reels/{reel_id}/text")):
+        assert asked in page and path in paths, path
