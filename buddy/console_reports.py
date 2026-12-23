@@ -154,7 +154,10 @@ def spending(days: int) -> dict:
     for purpose, usd in _by_purpose(since):
         jobs[PURPOSES.get(purpose, purpose)] += usd
     chat = Counter({k: v for k, v in jobs.items() if k == PURPOSES["chat"]})
-    return {"days": days, "dollars": round(sum(jobs.values()), 2), "for": {k: round(v, 3) for k, v in jobs.most_common()},
+    now = [f"{name} ${money[scope]['spent_usd']:.2f} of " + (f"${limit:.2f}" if (limit := money[scope]["limit_usd"]) else "no limit")
+           for name, scope in (("This month", "monthly"), ("today", "daily"))]
+    return {"sentence": f"{', '.join(now)}. In the last {_s(days, 'day')} the AI cost ${sum(jobs.values()):.2f}.",
+            "days": days, "dollars": round(sum(jobs.values()), 2), "for": {k: round(v, 3) for k, v in jobs.most_common()},
             "of_that_chat": round(sum(chat.values()), 3),
             "limits": {name: {"spent": money[scope]["spent_usd"], "limit": money[scope]["limit_usd"] or "no limit"}
                        for name, scope in (("today", "daily"), ("this month", "monthly"))}}

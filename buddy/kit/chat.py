@@ -19,7 +19,18 @@ from typing import Any, Protocol
 
 from . import prices, result
 from .chat_store import Card, ChatStore, Message
-from .chat_tools import ROWS_TOLD, Backend, ExtraTool, Member, Private, Reader, definitions, fit, private_names
+from .chat_tools import (
+    ROWS_TOLD,
+    Backend,
+    ExtraTool,
+    Member,
+    Private,
+    Reader,
+    definitions,
+    every_setting,
+    fit,
+    private_names,
+)
 from .clock import utcnow
 from .console import Who
 from .errors import BuddyError
@@ -27,6 +38,7 @@ from .safety import canonical, looks_secret, wrap_data
 from .schema import first_error
 from .tokens import is_person
 from .values import SettingView, full_name, platform_name
+from .values import say as in_words
 
 log = logging.getLogger("kit.chat")
 
@@ -50,6 +62,11 @@ _FILLER = re.compile(r"^(?:please )+|(?: (?:please|right now|for now|now))+$")
 _PAUSE = re.compile(r"pause(?: (?:it|(?P<what>.+)))?")
 _ALL = {"everything", "all", "it all", "all of them", "all of it", "everybody", "everyone"}
 _STATUS = re.compile(r"(?:the )?status(?: report)?(?: of (?:the )?(?P<of>.+))?|(?P<whose>.+?)(?:'s)? status")
+_GOING_ON = {"what is going on", "what's going on", "how do things stand"}
+_WAITS = {"what waits for me", "what is waiting for me", "what needs me"}
+_DECIDE = {"what do i still have to decide", "what do i have to decide"}
+_COST = {"what did the ai cost", "what did the ai cost this month"}
+LISTED = 10  # things of one buddy in an answer that code gives; the rest is counted
 _HELP = {"help", "help me", "what can you do", "what can i ask", "what can i say"}
 EXAMPLES = ("What waits for me?", "What happened since yesterday?", "What do I still have to decide?", "What did the AI cost?")
 HELP = ("Ask in your own words, or say what should change. What could do harm waits for your yes. For example:\n"
@@ -249,6 +266,18 @@ def _of_now(history: list[Message], now: datetime) -> list[Message]:
     return history
 
 
+def _now_is(row: Mapping) -> str:
+    """The value of a setting in words, from what its console gave."""
+    view = SettingView(row["key"], row["label"], "", "", row["type"], row["value"], None, unit=row.get("unit"),
+                       choices=tuple((c["value"], c["label"]) for c in row["choices"] or ()), none_label="no limit")
+    return in_words(view, row["value"])
+
+
+def _listing(head: str, lines: list[str], count: int) -> str:
+    more = [f"- and {count - LISTED} more"] if count > LISTED else []
+    return "\n".join([head, *(f"- {line}" for line in lines[:LISTED]), *more])
+
+
 def _says(text: str, words: set[str]) -> bool:
     return any(re.search(rf"(?<!\w){re.escape(w.lower())}(?!\w)", text.lower()) for w in words if w)
 
@@ -418,26 +447,37 @@ class Chat:
         return self._finish(run, "\n".join(said) if said else "Paused." if len(members) == 1 else "All paused.")
 
     def _without_the_model(self, run: _Run, word: str) -> Answer | None:
-        """How things stand, and what one can ask: said by code, so it costs nothing and also works at the limit."""
+        """How things stand, what one can ask, and the questions that the pages offer themselves: said by code, so they cost
+        nothing and also work at the limit. Any other words are for the model."""
         if word in _HELP:
             run.answer.choices = [{"label": x, "say": x} for x in (*EXAMPLES, "Status")]
             return self._finish(run, HELP)
-        found = _STATUS.fullmatch(word)
-        what = found and (found["of"] or found["whose"] or "").removeprefix("the ")
-        members = [m for m in self.backend.members() if not what or what in _ALL or what in {
-            m.id.lower(), m.name.lower(), *(w.lower() for w in m.words)}]
-        if found is None or not members:
-            return None
-        return self._finish(run, "\n".join(self._named({"buddy": m.id}, self._status(run, m)) for m in members))
+        if word in _COST:
+            said = self.backend.costs(30).get("sentence")
+            return self._finish(run, said) if said else None
+        members, tell = list(self.backend.members()), {**dict.fromkeys(_WAITS, self._waiting), **dict.fromkeys(
+            _DECIDE, self._undecided), **dict.fromkeys(_GOING_ON, self._status)}.get(word)
+        if tell is None:
+            found = _STATUS.fullmatch(word)
+            what = found and (found["of"] or found["whose"] or "").removeprefix("the ")
+            members = [m for m in members if not what or what in _ALL or what in {
+                m.id.lower(), m.name.lower(), *(w.lower() for w in m.words)}]
+            if found is None or not members:
+                return None
+            tell = self._status
+        return self._finish(run, "\n".join(self._named({"buddy": m.id}, self._told_by(run, m, tell)) for m in members))
 
-    def _status(self, run: _Run, member: Member) -> str:
+    def _told_by(self, run: _Run, member: Member, tell: Callable[[_Run, Member], str]) -> str:
         try:
-            now = self.backend.call(member.id, "console_overview", {}, run.who)
+            return tell(run, member)
         except BuddyError as exc:
             return _sentence(exc.message)
         except Exception:  # noqa: BLE001 - one broken buddy must not hide the others
-            log.exception("the overview of %s failed", member.id)
+            log.exception("%s could not be asked how it is", member.id)
             return "Something went wrong, so I do not know how it is."
+
+    def _status(self, run: _Run, member: Member) -> str:
+        now = self.backend.call(member.id, "console_overview", {}, run.who)
         waiting, warnings = now["inbox_count"], now["warnings"]
         said = [_sentence(now["state_text"]), *(_sentence(w["text"]) for w in warnings[:3])]
         if len(warnings) > 3:
@@ -445,6 +485,25 @@ class Chat:
         if waiting:
             said.append("1 thing waits for you." if waiting == 1 else f"{waiting} things wait for you.")
         return " ".join(said)
+
+    def _waiting(self, run: _Run, member: Member) -> str:
+        """These words are kept, so a private title is not among them."""
+        out = self.backend.call(member.id, "console_inbox", {"limit": LISTED}, run.who)
+        if not out["items"]:
+            return "Nothing waits for you."
+        if member.page_url:
+            run.answer.links.append({"label": member.name, "url": member.page_url})
+        n = out["total"]
+        return _listing("1 thing waits for you." if n == 1 else f"{n} things wait for you.", [
+            f"{PRIVATE}." if i["private_title"] else f"{full_name(i['title'], i.get('platform'))}: {_sentence(i['why'])}"
+            for i in out["items"]], n)
+
+    def _undecided(self, run: _Run, member: Member) -> str:
+        rows = [s for s in every_setting(self.backend, member.id, {}, run.who) if s.get("owner_choice") and not s.get("chosen")]
+        if not rows:
+            return "Nothing is left to decide."
+        return _listing("1 choice is open." if len(rows) == 1 else f"{len(rows)} choices are open.", [
+            f"{full_name(s['label'], s['platform'])}: {_now_is(s)}." for s in rows], len(rows))
 
     # ================================================================ the loop
     def _capped(self, config: ChatConfig, now: datetime) -> str | None:

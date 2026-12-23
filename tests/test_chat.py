@@ -2,6 +2,7 @@
 the model sends for each sentence stands in evals/golden.jsonl; what may come of it is decided by our code."""
 
 import json
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -181,7 +182,7 @@ def test_the_fixed_part_is_the_same_for_every_question(talk, monkeypatch):
 
 def test_each_step_and_the_next_message_begin_with_the_whole_conversation_before(talk):
     """So the provider has it ready: byte by byte the same as far as it goes."""
-    talk.say("how do things stand?", [("overview", {})], "All is well.")
+    talk.say("is everything going out as planned?", [("overview", {})], "All is well.")
     talk.say("and which reels are there?", [("find_reels", {})], "Two.")
     sent = talk.claude.sent
     assert len(sent) == 4
@@ -190,9 +191,15 @@ def test_each_step_and_the_next_message_begin_with_the_whole_conversation_before
             [earlier["tools"], earlier["system"], earlier["messages"]])
 
 
-def test_how_things_stand_costs_nothing(talk):
-    said = talk.say("status")
-    assert said.text and not talk.claude.sent
+def test_the_questions_the_page_offers_cost_nothing(talk):
+    """On a cold start each would be the dearest message of a conversation."""
+    page = (Path(__file__).resolve().parent.parent / "web" / "app.html").read_text(encoding="utf-8")
+    offered = json.loads(re.search(r"const FIRST = (\[.*?\]);", page)[1])
+    assert len(offered) == 3
+    said = [talk.say(words) for words in (*offered, "status", "what waits for me?")]
+    assert talk.claude.sent == [] and all(x.text for x in said) and PRIVATE not in " ".join(x.plain for x in said)
+    assert "choices are open.\n- " in said[1].text and said[2].text.startswith("This month $0.00 of $25.00, today $0.00 of $4.00.")
+    assert "things wait for you.\n- " in said[4].text and "a new team's meeting" in said[4].text and NEW not in said[4].text
 
 
 def test_the_request_stays_small(house, talk):
