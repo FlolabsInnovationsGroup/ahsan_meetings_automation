@@ -20,7 +20,8 @@ from ledger.audit import Who
 from publish import settings as publishing
 from reels import shelf
 
-from . import outside_settings, reels, repeats, signing, stats
+from . import chatbot, outside_settings, reels, repeats, signing, stats
+from .console import console
 from .errors import BuddyError, error_body
 from .paging import CURSOR_MOST
 from .registration import load_manifest
@@ -76,6 +77,7 @@ Claims = Annotated[dict, Depends(authed)]
 
 class ToolRequest(BaseModel):
     input: dict = Field(default_factory=dict)
+    conversation: dict | None = None  # for `chat`: {id, history} of the program that asks
 
 
 @router.get("/healthz")
@@ -252,13 +254,32 @@ TOOLS = {
     "list_video_stats": _list_video_stats, "get_channel_stats": _get_channel_stats, "list_meetings": _list_meetings,
     "get_video_days": _get_video_days, "get_video_detail": _get_video_detail, "list_search_terms": _list_search_terms,
     "add_ai_note": _add_note, "remove_ai_note": _remove_note, "list_ai_notes": _list_notes,
-    "list_settings": _list_settings, "apply_setting": _apply_setting,
+    "list_settings": _list_settings, "apply_setting": _apply_setting, "chat": lambda args, claims: {},
 }
 CHANGES = ("add_ai_note", "remove_ai_note", "apply_setting")  # done once, however often the same call arrives
 
 
+@router.get("/jobs/{job_id}")
+def job_status(job_id: str, request: Request, claims: Claims) -> dict:
+    """How far a reel is that is being made again (the only work a console action starts and leaves running)."""
+    from api import main as app
+
+    if claims.get("tool") != "jobs":
+        raise BuddyError("ACCESS_DENIED", "This call token is for another tool.")
+    found = app.reel_fix_state(job_id)
+    if found is None:
+        raise BuddyError("NOT_FOUND", "There is no such job, or it ended long ago.")
+    over = found["state"] in ("succeeded", "failed")
+    view = {"id": job_id, "tool": "fix_reel", "state": found["state"], "progress": 1.0 if over else 0.0, "result": None,
+            "error": "The reel could not be made again; the old one stays. The reason stands under What happened."
+            if found["state"] == "failed" else None}
+    return {**_envelope(view, request), "job": {"id": job_id, "state": found["state"], "poll_after_s": 0 if over else 5}}
+
+
 @router.post("/tools/{name}")
 def call_tool(name: str, body: ToolRequest, request: Request, claims: Claims) -> dict:
+    if name.startswith("console_"):  # the kit checks the token, the person, the yes and repeats
+        return console().handle(name, body.input, claims, request.state.request_id)
     tool = TOOLS.get(name)
     if tool is None:
         raise BuddyError("NOT_FOUND", f"There is no tool called {name}.")
@@ -266,6 +287,8 @@ def call_tool(name: str, body: ToolRequest, request: Request, claims: Claims) ->
         raise BuddyError("ACCESS_DENIED", "This call token is for another tool.")
     if f"tool:{name}" not in (claims.get("scopes") or []):
         raise BuddyError("ACCESS_DENIED", "This caller is not allowed to do that.")
+    if name == "chat":  # answers its own envelope: it may abstain, and says what the model used
+        return chatbot.tool(body.input, claims, body.conversation, request.state.request_id)
     if name in CHANGES:
         return _envelope(repeats.once(_caller(claims), name, request.headers.get("x-request-id"), body.input,
                                       lambda: tool(body.input, claims)), request)

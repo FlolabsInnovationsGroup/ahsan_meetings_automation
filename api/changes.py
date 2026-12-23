@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 from fastapi import Request
 
 from autopilot import loop as autopilot_loop
+from autopilot import never_post
 from autopilot import notes as ai_notes
 from autopilot.store import store as autopilot_store
 from core.registry import SETTINGS, say, say_change
@@ -123,6 +124,42 @@ def _engine():
     if engine is None:
         raise ValueError("The autopilot is not ready yet. Try again in a moment.")
     return engine
+
+
+def set_paused(paused: bool, by: audit.Who, reason: str = "") -> None:
+    _engine().set_paused(paused)
+    audit.write(by, "autopilot", text=f"The autopilot was {'paused' if paused else 'resumed'}", reason=reason)
+    if not paused:
+        autopilot_loop.wake()
+
+
+def set_enabled(on: bool, by: audit.Who) -> None:
+    _engine().set_enabled(on)
+    log(by, "autopilot", f"The autopilot was switched {'on' if on else 'off'}")
+    if on:
+        autopilot_loop.wake()
+
+
+def retry_meeting(uuid: str, by: audit.Who) -> None:
+    """Try a meeting again, or post one that was held after all."""
+    _engine().retry(uuid)
+    log(by, "meeting", "Try again, or post it after all", key=uuid, private=True)
+    autopilot_loop.wake()
+
+
+def edit_meeting_again(uuid: str, by: audit.Who) -> None:
+    _engine().edit_again(uuid)
+    log(by, "meeting", "Edit it again", key=uuid, private=True)
+    autopilot_loop.wake()
+
+
+def set_never_post(entries: list[str], by: audit.Who, typed=()) -> None:
+    """Save the never-post list. `typed`: see never_post.set_entries."""
+    before = never_post.entries()
+    never_post.set_entries(entries, typed=typed)
+    if said := never_post_says(before, never_post.entries()):
+        log(by, "never_post", said, private=True)
+    autopilot_loop.wake()
 
 
 def skip_meeting(uuid: str, by: audit.Who) -> None:
@@ -356,13 +393,18 @@ def _shown(value) -> str:
     return value if isinstance(value, str) else ""
 
 
+def undoable(found: list[dict]) -> set[str]:
+    """The ids of the lines that can be taken back now: the newest one about its thing, not taken back yet."""
+    gone = audit.undone(found)
+    newest = {(e.get("kind"), e.get("key")): e for e in found}
+    return {e["id"] for (kind, key), e in newest.items() if kind in _UNDO and "undo" in e and e["id"] not in gone
+            and not (kind == "setting" and key in SETTINGS and SETTINGS[key].hidden)}
+
+
 def listing(limit: int = 30, before: str | None = None, q: str = "") -> dict:
     """The newest changes first, for the page. `before`: the id of the last one shown."""
     found = audit.entries()
-    gone = audit.undone(found)
-    newest: dict[tuple, str] = {}
-    for e in found:
-        newest[e.get("kind"), e.get("key")] = e["id"]
+    gone, can = audit.undone(found), undoable(found)
     zone, words = publishing.team_zone(), q.casefold().split()
     rows, more, skipping = [], False, before is not None
     for e in reversed(found):
@@ -375,14 +417,12 @@ def listing(limit: int = 30, before: str | None = None, q: str = "") -> dict:
         if len(rows) == limit:
             more = True
             break
-        s = SETTINGS.get(e.get("key") or "") if e["kind"] == "setting" else None
         note = e["kind"] in ("note", "buddy_note")
         rows.append({
             "id": e["id"], "at": e["at"], "when": _clock(e["at"], zone), "by": by, "kind": e["kind"], "text": text,
             "before": _shown(e.get("old")) if note else None, "after": _shown(e.get("new")) if note else None,
             "reason": e.get("reason") or None, "undone": e["id"] in gone, "undo_of": e.get("undoes") or None,
-            "can_undo": (e["kind"] in _UNDO and "undo" in e and e["id"] not in gone and not (s is not None and s.hidden)
-                         and newest[e["kind"], e.get("key")] == e["id"]),
+            "can_undo": e["id"] in can,
         })
     return {"changes": rows, "next": rows[-1]["id"] if more and rows else None}
 

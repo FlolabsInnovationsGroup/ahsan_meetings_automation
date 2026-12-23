@@ -2,7 +2,7 @@ schema: flobrain.buddy/v1
 id: video-editing
 name: Editor Buddy
 icon: clapperboard
-version: 0.3.0
+version: 0.4.0
 class: B
 data_class: D1
 owner:
@@ -12,7 +12,16 @@ owner:
 summary: Turns meeting recordings into edited videos and vertical reels, publishes them to YouTube and hands the reels to other buddies.
 visibility: org
 sources: none
+intents:
+  - name: editing_status
+    examples: ["what is the editor doing", "is the autopilot running", "what goes out next", "what needs me"]
+  - name: editing_change
+    examples: ["pause the editor", "post the Garden Robots team", "change the hook of the last reel", "raise the AI limit"]
 tools:
+  - name: chat
+    mode: sync
+    scopes: []
+    effects: none
   - name: list_reels
     mode: sync
     kind: lookup
@@ -94,9 +103,15 @@ events:
     - media.reel.withdrawn.v1
   subscribes: []
 models:
-  needs: []
+  needs: [text]
   quality: normal
   on_failure: abstain
+console:
+  version: 1
 modules:
   - reels
   - stats
+  - console
+evals:
+  suite: evals/golden.jsonl
+  min_pass: 0.90
