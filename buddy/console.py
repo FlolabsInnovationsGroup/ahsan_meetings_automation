@@ -64,8 +64,8 @@ def _view(row: dict) -> SettingView:
 
 
 def _reason(exc: ValueError) -> str:
-    """The sentence without the setting's name and key, which the console says itself."""
-    return re.sub(r"^[^(]*\([a-z0-9_]+\): ", "", str(exc)).rstrip(".")
+    """The sentence without the setting's name, which the console says itself."""
+    return getattr(exc, "why", str(exc)).rstrip(".")
 
 
 def _clean(view: SettingView, value):

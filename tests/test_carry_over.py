@@ -253,10 +253,10 @@ def test_no_meeting_id_account_or_server_address_is_in_the_code():
                             check=False, cwd=ROOT, capture_output=True, text=True)
     if listed.returncode:
         pytest.skip("not a git checkout")
-    number = re.compile(r"(?<![\d.])8[1-9]\d{9}(?!\d)")
+    number = re.compile(r"(?<![\d.])8[1-9]\d{8,10}(?!\d)")  # also one digit short or long
     address = re.compile(r"(?<![\d.])(?!127\.|0\.0|10\.|192\.168|172\.1[67]\.|203\.0\.113|169\.254|255\.)"
                          r"\d{1,3}(?:\.\d{1,3}){3}(?![\d.])")
-    made_up = re.compile(r"8111110\d{4}|81234567890|86012345678|88123456789")
+    made_up = re.compile(r"8111110\d{3,5}|81234567890|86012345678|88123456789")
     found = []
     for name in listed.stdout.splitlines():
         text = (ROOT / name).read_text(encoding="utf-8")

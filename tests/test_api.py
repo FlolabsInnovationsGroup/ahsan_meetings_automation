@@ -15,6 +15,7 @@ from api.jobs import job_store
 from api.queue import reconcile_on_startup
 from core.config import get_settings
 from core.models import JobStatus
+from publish import settings as publishing_settings
 
 
 @pytest.fixture(autouse=True)
@@ -282,6 +283,8 @@ def test_cancel_times_are_on_the_teams_clock(monkeypatch):
     assert api_main._team_time(datetime(2026, 11, 4, 0, 5, tzinfo=UTC)) == "Nov 4, 5:05 AM"
     assert api_main._team_time(datetime(2026, 11, 3, 7, 0, tzinfo=UTC)) == "Nov 3, 12:00 PM"
     assert api_main._team_time(datetime(2026, 11, 3, 19, 0, tzinfo=UTC)) == "Nov 4, 12:00 AM"
+    publishing_settings.save({"local_timezone": "Europe/Berlin"})  # chosen on the page: it wins over .env
+    assert api_main._team_time(datetime(2026, 11, 3, 18, 16, tzinfo=UTC)) == "Nov 3, 7:16 PM"
 
 
 def test_cancel_kills_a_long_running_subprocess_via_heartbeat(monkeypatch):

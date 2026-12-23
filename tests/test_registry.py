@@ -221,6 +221,55 @@ def test_a_bad_value_of_the_new_settings_is_refused(web, name, bad):
     assert res.status_code == 400 and SETTINGS[name].label in res.json()["detail"]
 
 
+@pytest.mark.parametrize("name", ["shorts_categories", "outside_allowed_keys"])
+@pytest.mark.parametrize("bad", [[["a"]], [{}], [None]])
+def test_a_list_of_something_else_than_names_is_refused_and_never_stops_the_app(web, name, bad):
+    res = _save(web, {name: bad}, yes=True)
+    assert res.status_code == 400 and "a list of names is needed" in res.json()["detail"]
+    files.write_json(files.state_dir() / "prefs.json", {"publishing": {name: bad, "_rules_version": 7}})
+    assert publishing.current() == dataclasses.replace(publishing.defaults(), **({name: ()} if name == "outside_allowed_keys" else {}))
+
+
+def test_a_refused_value_is_explained_without_raw_names(web):
+    def refused(changes):
+        res = _save(web, changes, yes=True)
+        assert res.status_code == 400
+        return res.json()
+
+    assert refused({"review_hours": 900}) == {
+        "detail": "Hours to wait before going public: choose between 0 and 72.", "key": "review_hours"}
+    said = refused({"reel_no_plan": "maybe"})["detail"]
+    assert said.endswith("choose one of: No reel this time, and say why; Make a plain reel of the best moment, without drawings.")
+    assert refused({"no_such": 1}) == {"detail": "There is no such setting.", "key": "no_such"}
+    for name, s in SETTINGS.items():
+        if s.choices and publishing.kind_of(name) == "choice":
+            said = refused({name: "no such choice"})["detail"]
+            assert not [v for v, label in s.choices if "_" in str(v) and str(v) in said], said
+
+
+def test_taking_a_private_word_away_asks_for_a_yes_and_never_shows_it(web):
+    assert _save(web, {"private_words": "Acme Rockets, Blue Heron"}).status_code == 200  # a longer list is only quieter
+    assert _save(web, {"private_words": "acme rockets, Blue Heron, Initech"}).status_code == 200
+    for value, gone in (("", 3), ("Blue Heron, Initech, Another", 1)):
+        res = _save(web, {"private_words": value})
+        assert res.status_code == 409 and res.json()["error_code"] == "needs_yes" and "acme" not in res.text.lower()
+        assert f"{gone} of them" in res.json()["needs_yes"][0]
+    assert publishing.current().private_words == "acme rockets\nBlue Heron\nInitech"
+    assert _save(web, {"private_words": ""}, yes=True).status_code == 200 and not publishing.current().private_words
+
+
+def test_switching_a_paid_call_on_asks_for_a_yes(web):
+    for name in ("ai_descriptions", "thumbnail_ai"):
+        assert _save(web, {name: False}).status_code == 200
+        assert _save(web, {name: True}).json()["error_code"] == "needs_yes"
+
+
+def test_the_help_of_every_model_says_where_a_cheaper_one_does():
+    for name in SETTINGS:
+        if name.endswith("_model"):
+            assert re.search(r"cheap|Haiku", SETTINGS[name].help), name
+
+
 def test_lists_can_be_typed_or_sent():
     assert publishing.save({"autopilot_retry_minutes": "10, 60"}).autopilot_retry_minutes == (10, 60)
     assert publishing.save({"shorts_categories": ["insight", "insight"]}).shorts_categories == ("insight",)
@@ -318,6 +367,21 @@ def test_the_owners_private_words_count_at_once_and_are_not_written_into_the_job
     assert "private_words" not in kept and "autopilot_privacy" not in kept and kept["critic_mode"] == "advise"
 
 
+def test_what_is_private_counts_at_once_also_for_a_job_that_started_before(tmp_path):
+    publishing.save({"privacy_mode": "warn", "privacy_money": False, "privacy_margin_s": 0})
+    with publishing.for_job(tmp_path):
+        assert publishing.current().privacy_mode == "warn"
+    # a job of the version before kept these with its look
+    path = tmp_path / publishing.JOB_FILE
+    kept = json.loads(path.read_text(encoding="utf-8"))
+    assert not [k for k in kept if k.startswith("privacy_")]
+    path.write_text(json.dumps(kept | {"privacy_mode": "warn", "privacy_money": False}), encoding="utf-8")
+    publishing.save({"privacy_mode": "cut", "privacy_money": True, "privacy_margin_s": 1})
+    with publishing.for_job(tmp_path):  # tried again later, or made again with the answers
+        cfg = publishing.current()
+        assert (cfg.privacy_mode, cfg.privacy_money, cfg.privacy_margin_s) == ("cut", True, 1)
+
+
 def test_a_job_file_that_cannot_be_read_does_not_stop_the_job(tmp_path):
     (tmp_path / publishing.JOB_FILE).write_text("{", encoding="utf-8")
     with publishing.for_job(tmp_path):
@@ -334,7 +398,8 @@ def test_what_no_other_program_may_ever_change():
     never = ("autopilot_privacy", "series_mode", "series_archive_privacy", "private_words", "pull_back_days", "outside_allowed_keys",
              "outside_tests", "checks_on", "check_failed_short", "check_failed_long", "use_ratings", "buddy_accept_notes",
              "buddy_share_speaker_names", "buddy_share_archive_reels", "translations", "altered_content", "review_hours", "scheduled",
-             "quota_daily_units", "highlights_criteria", "shorts_criteria", "brand_line", "links_text")
+             "quota_daily_units", "highlights_criteria", "shorts_criteria", "brand_line", "links_text",
+             "ai_descriptions", "thumbnail_ai", "thumbnail_faces")
     for name, s in SETTINGS.items():
         if name in never or re.match(r"privacy_|critic_|ai_(meeting|daily|monthly|near|model)|.*_model$|hold_", name):
             assert not s.outside, name

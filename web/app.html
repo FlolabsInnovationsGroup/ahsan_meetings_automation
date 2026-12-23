@@ -3683,10 +3683,17 @@ function auditRow(c) {
   row.appendChild(sideEl("div", "when", [c.when, c.by, c.reason && `because: ${c.reason}`, c.undone && "taken back since"].filter(Boolean).join(" · ")));
   if (c.can_undo) {
     const btn = sideButton(row, "Undo", async () => {
-      if (!window.confirm(`Take this back?\n\n${c.text}`)) return;
+      const send = async (yes) => {
+        const res = await fetch(`/audit/${encodeURIComponent(c.id)}/undo` + (yes ? "?confirmed=true" : ""), { method: "POST" });
+        return [res, await res.json().catch(() => ({}))];
+      };
       try {
-        const res = await fetch(`/audit/${encodeURIComponent(c.id)}/undo`, { method: "POST" });
-        const body = await res.json().catch(() => ({}));
+        // the server says what would be true then, and whether that needs a yes
+        let [res, body] = await send(false);
+        if (res.status === 409 && body.needs_yes) {
+          if (!window.confirm(`Take this back? Then it is:\n\n${body.needs_yes.join("\n")}`)) return;
+          [res, body] = await send(true);
+        }
         await loadAudit(false, detailText(body) || (res.ok ? "Taken back." : "Couldn't take it back."));
         if (res.ok) { if (pubSection.open) loadPublishing(); loadChoices(); }
       } catch (e) { auditNote.textContent = "Can't reach the server: " + e.message; }

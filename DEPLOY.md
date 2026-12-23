@@ -299,7 +299,9 @@ another program changed the same setting since you opened the page, nothing is s
 the page says who and when. "Your choices" lists the decisions that are yours, the ones you
 have not looked at first; until you choose, the recommended value counts. "What changed"
 lists every change with who made it, and takes back settings, teams, notes and skipped
-meetings with Undo. A meeting that is being edited keeps the settings it started with.
+meetings with Undo; when that makes something public again or may cost more, it asks first.
+A meeting that is being edited keeps the settings it started with, except for what is
+private: there the newest choice always counts.
 
 These used to be lines in `.env`. What stands there is still the starting value, so nothing
 changes with the update; a value saved on the page wins over it:

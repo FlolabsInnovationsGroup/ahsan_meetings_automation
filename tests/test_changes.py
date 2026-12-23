@@ -38,8 +38,8 @@ def _changes(web, **query):
     return web.get("/audit", params=query).json()["changes"]
 
 
-def _undo(web, row):
-    return web.post(f"/audit/{row['id']}/undo")
+def _undo(web, row, yes=True):
+    return web.post(f"/audit/{row['id']}/undo" + ("?confirmed=true" if yes else ""))
 
 
 # ------------------------------------------------------------------ settings
@@ -74,6 +74,46 @@ def test_an_undo_can_be_undone_and_nothing_is_undone_twice(web):
     back, first = _changes(web)[:2]
     assert back["undo_of"] == first["id"] and first["undone"] and not first["can_undo"] and back["can_undo"]
     assert _undo(web, back).status_code == 200 and publishing.current().hashtags_max == 3
+
+
+def test_taking_a_quiet_change_back_asks_for_a_yes_to_what_will_be_true(web):
+    publishing.save({"series_mode": "allow_all", "ai_daily_cap_usd": 9}, CHAT)
+    publishing.save({"series_mode": "allow_list"}, CHAT)
+    publishing.save({"ai_daily_cap_usd": 2}, CHAT)
+    cap, mode = _changes(web)[:2]
+    for row, words in ((mode, "Teams that post: Every team instead of Only teams on the list"),
+                       (cap, "AI limit per day: $9.00 instead of $2.00")):
+        res = _undo(web, row, yes=False)
+        assert res.status_code == 409 and res.json()["error_code"] == "needs_yes" and res.json()["needs_yes"] == [words]
+    cfg = publishing.current()
+    assert (cfg.series_mode, cfg.ai_daily_cap_usd) == ("allow_list", 2)
+    assert _undo(web, mode).status_code == _undo(web, cap).status_code == 200
+    cfg = publishing.current()
+    assert (cfg.series_mode, cfg.ai_daily_cap_usd) == ("allow_all", 9)
+    for row in _changes(web)[:2]:  # and back to the quiet side without a question
+        assert _undo(web, row, yes=False).status_code == 200
+
+
+def test_taking_never_or_a_skip_back_asks_for_a_yes(web, world):
+    _held(world)
+    web.post("/autopilot/meetings/skip", json={"uuid": "m1"})
+    res = _undo(web, _changes(web)[0], yes=False)
+    assert res.json()["needs_yes"] == ["No longer skipped: Garden Robots Meeting"] and world.meeting("m1").state == "skipped"
+    series.set_row("garden robots", label="Garden Robots", tier="public")
+    web.post("/series/never", json={"key": "garden robots"})
+    res = _undo(web, _changes(web)[0], yes=False)
+    assert res.json()["needs_yes"] == ["Team Garden Robots: goes on YouTube as Public instead of Never"]
+    assert series.lookup_key("garden robots").tier == "never"
+
+
+def test_a_team_nobody_decided_about_is_loud_only_when_every_team_posts(web, world):
+    _held(world)
+    web.post("/series/never", json={"key": "garden robots"})
+    row = _changes(web)[0]
+    publishing.save({"series_mode": "allow_all"})
+    assert _undo(web, row, yes=False).json()["error_code"] == "needs_yes"
+    publishing.save({"series_mode": "allow_list"})
+    assert _undo(web, row, yes=False).status_code == 200
 
 
 def test_a_value_somebody_changed_again_is_not_undone(web):
@@ -228,7 +268,7 @@ def test_every_switch_and_list_a_person_changes_is_written_down(web, world):
                          "Never-post list: added board", "The autopilot was resumed", "The autopilot was paused"]
     assert not any(r["can_undo"] for r in _changes(web)[:6])
     # E7 must know what may not leave the page
-    private = {e["kind"]: bool(e.get("private")) for e in audit.entries()}
+    private = {r["kind"]: r["private"] for r in _changes(web)}
     assert private["never_post"] and private["account"] and private["glossary"] and not private["autopilot"]
 
 

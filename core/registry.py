@@ -75,8 +75,9 @@ def _models(same: str) -> tuple[tuple[str, str], ...]:
 
 
 # What a finished video is posted with, and what the app does around it, is looked up when it
-# is needed; how a video is made is frozen with its job.
-LIVE_GROUPS = ("When videos go public", "Private meetings", "Teams", "Autopilot", "How long things are kept", "Upload fields",
+# is needed; how a video is made is frozen with its job. What is private is looked up as well: a
+# job that is tried again after the owner became stricter must not go on with the looser rule.
+LIVE_GROUPS = ("When videos go public", "Private things said aloud", "Private meetings", "Teams", "Autopilot", "How long things are kept", "Upload fields",
                "Playlists", "Caption tracks", "Translations", "Views", "YouTube quota", "Other programs", "Buddy hub", "Chat")
 
 # These start with the value in .env (core/config.py), so a server that was set up there keeps
@@ -373,10 +374,10 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
         _s("hashtags", 1, "Add hashtags",
            "Hashtags at the end of each description.",
            outside=True, aliases=("tags",)),
-        _s("ai_descriptions", 1, "Let the AI write long descriptions",
+        _s("ai_descriptions", 2, "Let the AI write long descriptions",
            "One AI call per video (cached): what the video covers, bullet points and takeaways, from what was said. Off = the "
            "short template summary.",
-           outside=True, quieter="off", aliases=("long descriptions", "description text")),
+           quieter="off", aliases=("long descriptions", "description text")),
         _s("hashtags_max", 1, "Most hashtags per video",
            "0-15; 0 = none. Tools and the field named in the video come first, the company's own hashtag is always last. "
            "YouTube shows the first 3 above the title, and ignores all of them when a video has more than 60.",
@@ -400,7 +401,7 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
         _s("thumbnail_faces", 1, "Allow faces",
            "Allow a camera or gallery frame (people's faces) when the moment has no shared screen; off = a text card in the "
            "team's colour.",
-           outside=True, aliases=("faces on thumbnails",)),
+           aliases=("faces on thumbnails",)),
         _s("thumbnail_label", 1, "Add a short label",
            "A 2-5 word label (from the checked title or hook) and the team chip on the thumbnail.",
            outside=True, aliases=("words on thumbnails",)),
@@ -411,10 +412,10 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
            choices=(("smart", "Smart: frame or designed card (recommended)"), ("frame_only", "Real frames only"),
                     ("card_only", "Designed cards only")),
            outside=True, aliases=("thumbnail look",)),
-        _s("thumbnail_ai", 1, "Let the AI design cards for videos without a good frame",
+        _s("thumbnail_ai", 2, "Let the AI design cards for videos without a good frame",
            "One short AI call per card (about a cent); the words must come from the video and are checked like a title. Off = a "
            "card from the topic title.",
-           outside=True, quieter="off", aliases=("designed cards", "AI thumbnails")),
+           quieter="off", aliases=("designed cards", "AI thumbnails")),
     )),
     ("Private things said aloud", (
         _s("privacy_mode", 2, "Lines a company would not say in public",
@@ -455,7 +456,7 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
         _s("private_words", 3, "Your own private words",
            "Names of clients and projects, separated by commas or lines. A sentence with one of them is private, and none of "
            "them stands in a title or description. Kept on the server only.",
-           own_words=True, longest=5000, lines=True, hidden=True, live=True,
+           own_words=True, longest=5000, lines=True, hidden=True,
            aliases=("private names", "client list", "own private words")),
         _s("privacy_margin_s", 2, "Seconds cut away around a private line",
            "0-2. The times of words are estimates; a little more on both sides makes sure no half word is left.",
@@ -625,18 +626,20 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
            "0-100. At this share the second opinion stops; the other extras follow one by one until the limit.",
            low=0, high=100, unit="%", advanced=True, live=True, aliases=("extras stop",)),
         _s("ai_model", 2, "AI model that cuts the meetings",
-           "It decides what is kept, finds what is private and chooses the moments. More than half of the cost.",
+           "It decides what is kept, finds what is private and chooses the moments: more than half of the cost. That is where "
+           "a stronger model pays; a cheaper one misses more.",
            choices=_models("As set up on the server"), owner_choice=True,
            aliases=("anthropic_model", "Claude model", "main model")),
         _s("reel_model", 2, "AI model that plans the reels",
-           "What to keep of a reel and what to draw.",
+           "What to keep of a reel and what to draw. One short call per reel, so a cheaper model saves little here.",
            choices=_models("The same as above"), owner_choice=True, aliases=("reel planner model",)),
         _s("critic_model", 2, "AI model for the second opinion",
-           "Another model than the one that chose sees other things. As long as it only advises, a cheap one is enough.",
+           "Another model than the one that chose sees other things. A cheaper one still finds a weak opening, but judges less "
+           "surely whether a reel can be understood alone.",
            choices=_models("The same as the one that cuts"), owner_choice=True, aliases=("second opinion model",)),
         _s("texts_model", 2, "AI model for chapters, descriptions, cards and translations",
-           "Used for the words a video is uploaded with, about a third of the cost. Code checks every line of them, so a "
-           "cheap model is enough here.",
+           "Used for the words a video is uploaded with, about a third of the cost. They come out as well with the cheapest "
+           "model, and code checks every line.",
            choices=_models("The same as the one that cuts"), owner_choice=True, aliases=("description model",)),
     )),
     ("Autopilot", (
