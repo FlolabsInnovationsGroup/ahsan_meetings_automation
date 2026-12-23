@@ -90,8 +90,9 @@ Fill in `.env`:
 - `ANTHROPIC_API_KEY` — the AI pass (keep/remove, highlight scores, re-rank,
   chapters). `LLM_PROVIDER` picks the provider: `anthropic` (default), `openai`
   or `gemini`. `ANTHROPIC_MODEL` defaults to `claude-sonnet-5-5` ($2 / 1M input,
-  $10 / 1M output tokens: about $0.20 to $0.25 for a meeting of an hour, see "What the
-  AI costs"). The page has a model for each kind of work ("What the AI may cost").
+  $10 / 1M output tokens: about $0.20 for a meeting of an hour and $0.30 for one of 105
+  minutes, see "What the AI costs"). The page has a model for each kind of work ("What the
+  AI may cost"); the words of the uploads are a third of the cost and need no dear one.
   The account needs credit — a key without it fails the job with `llm_quota_exhausted`.
 - `LLM_PROVIDER=openai` uses `OPENAI_API_KEY` / `OPENAI_MODEL` (default
   `gpt-6-luna`, $0.10 / $0.50 per 1M tokens ≈ $0.02 per 98-minute meeting,
@@ -104,7 +105,8 @@ Fill in `.env`:
   retry, a new render or a look at the page asks nothing twice. What the next call repeats
   is marked for Claude's prompt cache (`decide/reuse.py`): the rules of the judging, and
   the transcript that the chapters and the long description both read, one right after the
-  other. `tests/test_token_use.py` holds the size of every request.
+  other and on the same model (`texts_model`). `tests/test_token_use.py` holds the size of
+  every request.
 - `ZOOM_ACCOUNT_ID`, `ZOOM_CLIENT_ID`, `ZOOM_CLIENT_SECRET` — a Zoom
   Server-to-Server OAuth app (Zoom Marketplace → Develop → Build app). It
   must be **activated** and have the scopes

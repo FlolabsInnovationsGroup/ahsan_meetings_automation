@@ -359,6 +359,12 @@ def test_the_texts_have_a_fixed_part_and_a_size(api):
         describe.topic_description(topic(index=index, title=f"Topic number {index}"), job)
     one, two = api.bodies
     assert one["system"] == two["system"] and marked(one) == [] and tokens(one) < 3200
+    del api.bodies[:]
+    for index in (1, 2):
+        describe.short_description(describe.ShortInfo(index, f"shorts/short_0{index}.mp4", f"A fast page {index}", "", 0, 40, 10, " ".join(SAID)), job)
+    one, two = api.bodies[:2]
+    assert one["system"] == two["system"] and marked(one) == [] and tokens(one) < 900
+    del api.bodies[2:]
     card = {"title": "A fast page", "hook": "It asked again.", "team": "Web", "excerpt": " ".join(SAID * 9), "corpus": " ".join(SAID)}
     for title in ("A fast page", "Another page"):
         thumbdesign.ask(job, **{**card, "title": title})

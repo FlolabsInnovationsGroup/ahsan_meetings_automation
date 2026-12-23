@@ -632,7 +632,7 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
            "What to keep of a reel and what to draw.",
            choices=_models("The same as above"), owner_choice=True, aliases=("reel planner model",)),
         _s("critic_model", 2, "AI model for the second opinion",
-           "Another model than the one that chose sees other things.",
+           "Another model than the one that chose sees other things. As long as it only advises, a cheap one is enough.",
            choices=_models("The same as the one that cuts"), owner_choice=True, aliases=("second opinion model",)),
         _s("texts_model", 2, "AI model for chapters, descriptions, cards and translations",
            "Used for the words a video is uploaded with, about a third of the cost. Code checks every line of them, so a "

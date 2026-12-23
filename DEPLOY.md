@@ -499,7 +499,7 @@ without a price there cannot be counted, and the page says so. Publishing panel:
 | AI limit per meeting (`ai_meeting_cap_usd`, switch `ai_meeting_cap_on`) | $1, on | Only stops the extras |
 | Extras stop from (`ai_near_cap_pct`) | 70 % of a limit (0-100) | The second opinion stops here, the others follow until the limit |
 | AI model that cuts the meetings (`ai_model`) | as in `.env` | The choices are Claude models with a known price; they count when `LLM_PROVIDER` is `anthropic` |
-| AI model for reels, for the second opinion, for texts (`reel_model`, `critic_model`, `texts_model`) | the same | One model per job, if you like |
+| AI model for reels, for the second opinion, for texts (`reel_model`, `critic_model`, `texts_model`) | the same | One model per job, if you like. The texts (chapters, descriptions, cards, translations) are a third of the cost, and code checks every line of them, so a cheap model is enough there |
 
 The chat (the "Ask or change something" button on the page, and the Command Center's chat). It has a share
 of the limits above, so asking questions never stops the videos. "Pause", yes, no and
