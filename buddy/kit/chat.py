@@ -454,7 +454,7 @@ class Chat:
             return self._finish(run, HELP)
         if word in _COST:
             said = self.backend.costs(30).get("sentence")
-            return self._finish(run, said) if said else None
+            return self._finish(run, said, told=True) if said else None
         members, tell = list(self.backend.members()), {**dict.fromkeys(_WAITS, self._waiting), **dict.fromkeys(
             _DECIDE, self._undecided), **dict.fromkeys(_GOING_ON, self._status)}.get(word)
         if tell is None:
@@ -465,7 +465,7 @@ class Chat:
             if found is None or not members:
                 return None
             tell = self._status
-        return self._finish(run, "\n".join(self._named({"buddy": m.id}, self._told_by(run, m, tell)) for m in members))
+        return self._finish(run, "\n".join(self._named({"buddy": m.id}, self._told_by(run, m, tell)) for m in members), told=True)
 
     def _told_by(self, run: _Run, member: Member, tell: Callable[[_Run, Member], str]) -> str:
         try:
@@ -926,9 +926,10 @@ class Chat:
 
         return _LINK.sub(keep, text)
 
-    def _finish(self, run: _Run, text: str, *, kept: str | None = None, again: Card | None = None) -> Answer:
+    def _finish(self, run: _Run, text: str, *, kept: str | None = None, again: Card | None = None, told: bool = False) -> Answer:
         """Make the card, say it in plain words, and store the two messages. `kept`: the text to store when the shown one
-        holds something private. `again`: a card that is shown once more."""
+        holds something private. `again`: a card that is shown once more. `told`: our code put the text together from what
+        the buddies say. Titles are in it, so it is stored as a note: the model reads it as data, not as its own words."""
         out, card = run.answer, again
         if run.steps:
             minutes = min(max(run.config.confirm_minutes, 1), 10)
@@ -957,8 +958,8 @@ class Chat:
             self.store.show(card.id, _digest(out.plain))
         if run.keep:
             self.store.add_message(run.chat, run.who.id, Message("user", run.message), run.now)
-            self.store.add_message(run.chat, run.who.id, Message("assistant", out.text if kept is None else kept, out.note,
-                                                                 card.id if card else None), run.now)
+            said, note = ("", out.plain) if told else (out.text if kept is None else kept, out.note)
+            self.store.add_message(run.chat, run.who.id, Message("assistant", said, note, card.id if card else None), run.now)
         elif kept is not None:
             out.text = kept  # another program stores what it gets
         return out
