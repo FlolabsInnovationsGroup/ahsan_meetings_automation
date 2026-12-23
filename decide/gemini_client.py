@@ -53,7 +53,7 @@ from .prompts import (
     rerank_prompt,
     transcript_lines,
 )
-from .reuse import Once
+from .reuse import Once, Shared
 
 if TYPE_CHECKING:
     from .anthropic_client import AnthropicCaller
@@ -413,13 +413,15 @@ def make_caller() -> GeminiCaller | OpenAICaller | AnthropicCaller:
 
 def _judge_contents(chunk: list[tuple[int, Segment]], before: list[tuple[int, Segment]],
                     after: list[tuple[int, Segment]], note: str = "", notes: str = "") -> str:
+    """The owner's notes stand first: they are the same for every chunk of the meeting."""
     parts = [note] if note else []
     if before:
         parts += ["CONTEXT (do not judge):", *transcript_lines(before, prefix="~")]
     parts += ["JUDGE:", *transcript_lines(chunk)]
     if after:
         parts += ["CONTEXT (do not judge):", *transcript_lines(after, prefix="~")]
-    return ai_notes.with_notes("\n".join(parts), notes)
+    text, told = "\n".join(parts), ai_notes.block(notes)
+    return Shared(told, text) if told else text
 
 
 _JUDGE_LINE = re.compile(r"^~?\[?(\d+)\]?[.:]?\s+([kr])\s+(\d{1,2})((?:\s+\S+){0,3})$", re.IGNORECASE)

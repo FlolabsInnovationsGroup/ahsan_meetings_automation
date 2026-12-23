@@ -152,6 +152,13 @@ def test_judging_sends_its_rules_once_and_then_reads_them(api):
     assert max(tokens(b) for b in api.bodies) < 4600
 
 
+def test_the_owners_notes_are_sent_with_every_chunk_but_paid_for_once(api):
+    api.answer = judged
+    judge_segments(meeting(180), caller=api.caller(), notes="Look for what we learned about caches. " * 30)
+    assert len(api.bodies) == 3 and len({begins(b) for b in api.bodies}) == 1
+    assert [t.startswith("<owner_notes>") for t in marked(api.bodies[2])] == [False, True]
+
+
 def moments(js, n):
     return [Moment(id=k, start=js[k * 15].start, end=js[k * 15 + 4].end, first_index=k * 15, last_index=k * 15 + 4, score=6.0,
                    category="concept", peak_index=k * 15 + 1) for k in range(n)]

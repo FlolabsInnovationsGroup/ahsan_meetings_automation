@@ -635,7 +635,7 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
            "Another model than the one that chose sees other things.",
            choices=_models("The same as the one that cuts"), owner_choice=True, aliases=("second opinion model",)),
         _s("texts_model", 2, "AI model for descriptions, cards and translations",
-           "Used when a video is uploaded.",
+           "Used for what a video is uploaded with. Code checks every line of it, so a cheap model is enough here.",
            choices=_models("The same as the one that cuts"), owner_choice=True, aliases=("description model",)),
     )),
     ("Autopilot", (
@@ -741,7 +741,8 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
     )),
     ("Translations", (
         _s("translations", 2, "Translate titles and descriptions",
-           "Sent with the upload, one AI call per video. YouTube's rules require your consent to add translations.",
+           "Sent with the upload, one AI call per video, which costs about as much as cutting the meeting unless a cheap "
+           "model writes the texts. YouTube's rules require your consent to add translations.",
            owner_choice=True, quieter="off", aliases=("translate", "other languages")),
         _s("translation_languages", 1, "Languages",
            "1-10 codes separated by commas (es, pt, hi, id, ja, de = Spanish, Portuguese, Hindi, Indonesian, Japanese, German); "

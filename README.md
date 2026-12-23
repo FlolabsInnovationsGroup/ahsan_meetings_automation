@@ -5,7 +5,7 @@ produces one zip per meeting: the highlights reel followed by the cleaned
 meeting, vertical shorts, a video of everything removed, a PDF report,
 transcripts and YouTube chapters (see "What a finished job delivers").
 The platform's own transcript (Zoom's VTT, YouTube's captions) is reused when
-there is one, else WhisperX transcribes; an LLM pass (Claude `claude-haiku-4-5`
+there is one, else WhisperX transcribes; an LLM pass (Claude `claude-sonnet-5-5`
 by default, OpenAI or Gemini via `LLM_PROVIDER`) judges every sentence; ffmpeg does the cutting. Includes a small web
 UI.
 
@@ -89,14 +89,22 @@ Fill in `.env`:
   downloading the gated model weights.
 - `ANTHROPIC_API_KEY` — the AI pass (keep/remove, highlight scores, re-rank,
   chapters). `LLM_PROVIDER` picks the provider: `anthropic` (default), `openai`
-  or `gemini`. `ANTHROPIC_MODEL` defaults to `claude-haiku-4-5`, Anthropic's
-  cheapest model ($1 / 1M input, $5 / 1M output tokens: a 98-minute meeting is
-  about 100k in + 15k out ≈ $0.18). The account needs credit — a key without
-  it fails the job with `llm_quota_exhausted`.
+  or `gemini`. `ANTHROPIC_MODEL` defaults to `claude-sonnet-5-5` ($2 / 1M input,
+  $10 / 1M output tokens: about $0.20 to $0.25 for a meeting of an hour, see "What the
+  AI costs"). The page has a model for each kind of work ("What the AI may cost").
+  The account needs credit — a key without it fails the job with `llm_quota_exhausted`.
 - `LLM_PROVIDER=openai` uses `OPENAI_API_KEY` / `OPENAI_MODEL` (default
   `gpt-6-luna`, $0.10 / $0.50 per 1M tokens ≈ $0.02 per 98-minute meeting,
   `OPENAI_REASONING_EFFORT=none`); `LLM_PROVIDER=gemini` uses `GEMINI_API_KEY`,
   `GEMINI_MODEL`.
+
+  **What the AI costs.** A meeting of an hour is about 22 short calls: judging the
+  sentences (10), the re-rank, two reel plans, up to three second opinions, the chapters
+  and the texts of the uploads. Every answer is kept with a hash of what was asked, so a
+  retry, a new render or a look at the page asks nothing twice. What the next call repeats
+  is marked for Claude's prompt cache (`decide/reuse.py`): the rules of the judging, and
+  the transcript that the chapters and the long description both read, one right after the
+  other. `tests/test_token_use.py` holds the size of every request.
 - `ZOOM_ACCOUNT_ID`, `ZOOM_CLIENT_ID`, `ZOOM_CLIENT_SECRET` — a Zoom
   Server-to-Server OAuth app (Zoom Marketplace → Develop → Build app). It
   must be **activated** and have the scopes
