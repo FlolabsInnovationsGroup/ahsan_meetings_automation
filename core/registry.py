@@ -49,7 +49,7 @@ class Setting:
     outside: bool = False
     test_values: tuple = ()  # the two values a test compares; empty = can't be tested
     owner_choice: bool = False
-    own_words: bool = False  # the owner's own content: "Use the recommended settings" leaves it alone
+    own_words: bool = False  # the owner's own content or decision: "Use the recommended settings" leaves it alone
     hidden: bool = False  # its value is shown on the page only: not in the log, not to other programs
     live: bool | None = None
     env: str | None = None  # the name in .env that gives the starting value
@@ -473,7 +473,7 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
            "Allow list: a meeting from a team that isn't in the Teams list waits for you. Allow all: every team posts unless it "
            "is on the never-post list.",
            choices=(("allow_list", "Only teams on the list (recommended)"), ("allow_all", "Every team")), owner_choice=True,
-           order=("allow_list", "allow_all"), aliases=("new teams", "all teams", "allow list")),
+           order=("allow_list", "allow_all"), own_words=True, aliases=("new teams", "all teams", "allow list")),
         _s("series_archive_privacy", 2, "Archive teams",
            "The full meeting uploaded unlisted (no Shorts, no topic cut, no playlists), or nothing processed at all.",
            choices=(("unlisted", "Upload unlisted"), ("skip", "Skip")), order=("skip", "unlisted"),
@@ -644,7 +644,7 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
            choices=(("public", "Public: everybody"), ("unlisted", "Unlisted: only with the link"),
                     ("private", "Private: only you")),
            order=("private", "unlisted", "public"), owner_choice=True,
-           aliases=("visibility", "public or unlisted", "privacy of new videos")),
+           own_words=True, aliases=("visibility", "public or unlisted", "privacy of new videos")),
         _s("autopilot_check_minutes", 1, "Look for new recordings every (minutes)",
            "5-1440. Zoom also says so by itself when a recording is ready.",
            low=5, high=1440, unit="minutes", advanced=True, aliases=("check zoom", "how often")),
@@ -665,7 +665,7 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
         _s("job_retention_hours", 2, "Delete finished jobs after (hours)",
            "0-8760, 0 = never. The videos and the working files of a meeting nobody touched for this long. What is on YouTube "
            "stays there.",
-           low=0, high=8760, unit="hours", aliases=("retention", "delete old jobs", "clean up")),
+           low=0, high=8760, unit="hours", own_words=True, aliases=("retention", "delete old jobs", "clean up")),
         _s("held_keep_days", 1, "Keep the videos of a meeting that waits for you (days)",
            "0-90. Its videos, and Shorts kept back for you, stay on the server this long whatever \"Delete finished jobs "
            "after\" says. 0 = no longer than any other finished job. Only a full disk removes them sooner, after everything "
@@ -702,10 +702,10 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
         _s("altered_content", 2, "Tell YouTube that videos hold altered or synthetic content",
            "YouTube asks for this when something realistic was made or changed by a computer. The app only cuts real meetings "
            "and draws simple pictures, so it says no. On: YouTube shows a label on every new video.",
-           owner_choice=True, aliases=("synthetic media", "AI label", "altered content")),
+           owner_choice=True, own_words=True, aliases=("synthetic media", "AI label", "altered content")),
         _s("made_for_kids", 2, "Videos are made for children",
            "YouTube asks this for every upload. On: comments and notifications are off for every new video.",
-           advanced=True, aliases=("for kids", "children")),
+           advanced=True, own_words=True, aliases=("for kids", "children")),
     )),
     ("Playlists", (
         _s("playlists", 1, "Team playlists for full videos",
@@ -782,11 +782,11 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
         _s("outside_allowed_keys", 2, "Settings another program may change",
            "For example the Growth buddy, when you let it apply its advice. Everything else it can only propose. Privacy, "
            "costs, models, teams and the never-post list can never be chosen here.",
-           owner_choice=True, aliases=("auto apply", "what growth may change", "allowed settings")),
+           owner_choice=True, own_words=True, aliases=("auto apply", "what growth may change", "allowed settings")),
         _s("outside_tests", 2, "Let other programs run tests",
            "A test makes half of the next videos one way and half another way, to see what works better. Off: such a request is "
            "refused.",
-           owner_choice=True, quieter="off", aliases=("experiments", "A/B tests")),
+           owner_choice=True, quieter="off", own_words=True, aliases=("experiments", "A/B tests")),
     )),
     ("Buddy hub", (
         _s("buddy_link_minutes", 1, "Reel download link lasts (minutes)",

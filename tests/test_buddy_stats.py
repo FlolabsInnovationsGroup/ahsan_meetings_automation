@@ -356,6 +356,6 @@ def test_the_manifest_offers_every_tool_of_the_contract(client, hub):
     assert set(offered) == set(TOOLS)
     agreed = {name: t["kind"] for i in manifest["provides"] for name, t in tools_of(i).items()}
     assert offered == {name: agreed[name] for name in offered}
-    later = {"list_settings", "apply_setting", "start_experiment", "stop_experiment", "list_experiments"}
+    later = {"start_experiment", "stop_experiment", "list_experiments"}
     assert set(agreed) - set(offered) == later
     assert manifest["events"]["publishes"] == ["media.reel.published.v1", "media.reel.withdrawn.v1"]

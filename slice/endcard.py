@@ -49,9 +49,9 @@ def _picture(path: Path | None) -> Image.Image | None:
 
 
 def render_end_card(dest: Path, title: str, size: tuple[int, int] = (_W, _H), picture: Path | None = None, *,
-                    headline: str = HEADLINE, line: str = CUE) -> Path:
+                    headline: str = HEADLINE, cue: str = CUE) -> Path:
     """Draw the card to `dest` (a PNG of `size`). Text only when `picture` is
-    missing or unreadable; no `line` = nothing under the arrow. Words the font can't draw
+    missing or unreadable; no `cue` = nothing under the arrow. Words the font can't draw
     give way to the usual ones."""
     w, h = size
     pic = _picture(picture)
@@ -63,7 +63,7 @@ def render_end_card(dest: Path, title: str, size: tuple[int, int] = (_W, _H), pi
     if not art.renderable(title):
         title = ""
     headline = headline.strip() if headline.strip() and art.renderable(headline) else HEADLINE
-    line = line.strip() if art.renderable(line) else CUE
+    cue = cue.strip() if not cue.strip() or art.renderable(cue) else CUE
     head = _wrap(headline, 112, 900, 2)
     tlines = _wrap(title, 52, 900, 2, bold=False) if title else []
 
@@ -105,8 +105,8 @@ def render_end_card(dest: Path, title: str, size: tuple[int, int] = (_W, _H), pi
     ax = _W / 2
     c.line([(ax, y), (ax, y + 70)], art.rgb(art.YELLOW), 14)
     c.poly([(ax - 44, y + 52), (ax + 44, y + 52), (ax, y + 110)], fill=art.rgb(art.YELLOW))
-    if line:
-        c.text(_W / 2, y + 190, _wrap(line, 44, 960, 1)[0], art.heavy(44), art.rgb(art.WHITE), anchor="ms")
+    if cue:
+        c.text(_W / 2, y + 190, _wrap(cue, 44, 960, 1)[0], art.heavy(44), art.rgb(art.WHITE), anchor="ms")
     art.brand(c, left=False, margin=58, bottom=120, size=34)
 
     img = c.finish()

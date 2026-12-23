@@ -10,7 +10,7 @@ from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache, partial
 from pathlib import Path
 from typing import Literal
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import (
@@ -76,7 +76,7 @@ from publish import youtube
 from reels import shelf as reel_shelf
 from transcribe import glossary
 
-from . import external, notify
+from . import changes, external, notify
 from . import health as server_health
 from .auth import ApiKeyMiddleware, auth_enabled
 from .jobs import is_valid_job_id, job_store
@@ -706,29 +706,36 @@ def get_zoom_emails() -> dict:
 
 
 @app.post("/zoom/emails")
-def add_zoom_email(body: EmailRequest) -> dict:
+def add_zoom_email(body: EmailRequest, request: Request) -> dict:
     try:
-        return {"emails": zoom_emails.add_email(body.email)}
+        emails = zoom_emails.add_email(body.email)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    changes.log(changes.who(request), "account", f"Zoom account added: {body.email}", private=True)
+    return {"emails": emails}
 
 
 @app.post("/zoom/emails/remove")
-def remove_zoom_email(body: EmailRequest) -> dict:
+def remove_zoom_email(body: EmailRequest, request: Request) -> dict:
     try:
-        return {"emails": zoom_emails.remove_email(body.email)}
+        emails = zoom_emails.remove_email(body.email)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="That email isn't in the list.") from exc
+    changes.log(changes.who(request), "account", f"Zoom account removed: {body.email}", private=True)
+    return {"emails": emails}
 
 
 @app.post("/zoom/emails/autopilot")
-def set_zoom_email_autopilot(body: EmailAutopilotRequest) -> dict:
+def set_zoom_email_autopilot(body: EmailAutopilotRequest, request: Request) -> dict:
     try:
-        return {"emails": zoom_emails.set_autopilot(body.email, body.enabled)}
+        emails = zoom_emails.set_autopilot(body.email, body.enabled)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="That email isn't in the list.") from exc
+    changes.log(changes.who(request), "account",
+                f"The autopilot {'watches' if body.enabled else 'no longer watches'} {body.email}", private=True)
+    return {"emails": emails}
 
 
 # ------------------------------------------------------------------ Zoom's webhook
@@ -938,14 +945,6 @@ def get_autopilot_history(q: str = "", state: str = Query("", pattern="^(posted|
     return {"meetings": page, "total": len(found), "next": skip + limit if len(found) > skip + limit else None}
 
 
-def _from_our_page(request: Request) -> bool:
-    """The call comes from this app's own page in a browser: a browser names the
-    page's address in Origin with every POST, and a script or another program
-    has no reason to."""
-    origin = urlsplit(request.headers.get("origin") or "").netloc
-    return bool(origin) and origin == request.headers.get("host", "")
-
-
 @app.post("/autopilot/never-post")
 def set_never_post(body: NeverPostRequest, request: Request) -> dict:
     """The side panel's never-post list: words from a meeting's title, or Zoom
@@ -954,13 +953,16 @@ def set_never_post(body: NeverPostRequest, request: Request) -> dict:
     The owner's own groups (operations, project management, legal, HR, 1-to-1)
     stay on it: only a person on the page can take one of their entries off, by
     typing it out. Any other program is refused, whatever it sends."""
+    before = never_post.entries()
     try:
-        never_post.set_entries(body.entries, typed=body.typed if _from_our_page(request) else ())
+        never_post.set_entries(body.entries, typed=body.typed if changes.from_our_page(request) else ())
     except never_post.CoreEntry as exc:
         return JSONResponse(status_code=409, content={
             "error_code": "core_entries", "detail": str(exc), "entries": exc.entries})
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if said := changes.never_post_says(before, never_post.entries()):
+        changes.log(changes.who(request), "never_post", said, private=True)
     autopilot_loop.wake()
     return get_autopilot()
 
@@ -969,9 +971,10 @@ def set_never_post(body: NeverPostRequest, request: Request) -> dict:
 def never_post_is_complete(request: Request) -> dict:
     """After an update that could not take over the Zoom IDs (autopilot/carry_over.py): a
     person on the page says that the list is complete, and the autopilot goes on."""
-    if not _from_our_page(request):
+    if not changes.from_our_page(request):
         raise HTTPException(status_code=403, detail="Only a person on the page can say that the list is complete.")
     carry_over.confirm()
+    changes.log(changes.who(request), "never_post", "Said that the never-post list is complete", private=True)
     autopilot_loop.wake()
     return get_autopilot()
 
@@ -1146,10 +1149,12 @@ def post_views_pull() -> dict:
         _views_pull_lock.release()
 
 
-# --- the side panel's "Publishing" choices (publish/settings.py) -------------
+# --- the settings (core/registry.py says what each one is, publish/settings.py keeps them) ---
+
+
 @app.get("/publishing/settings")
 def get_publishing_settings() -> dict:
-    """Every publishing choice as it is now, and the recommended values."""
+    """Every setting as it is now, and the recommended values."""
     from publish import settings as publishing_settings
 
     return {"settings": publishing_settings.as_dict(),
@@ -1157,26 +1162,126 @@ def get_publishing_settings() -> dict:
             "warning": publishing_settings.capacity_warning()}
 
 
+@app.get("/settings/registry")
+def get_settings_registry() -> dict:
+    """Every setting with its name, help, limits, choices, value and last change, in the order
+    of the page. The page is drawn from this."""
+    from core.registry import GROUPS
+    from publish import settings as publishing_settings
+
+    found = publishing_settings.views()
+    return {"groups": GROUPS, "settings": found, "warning": publishing_settings.capacity_warning(),
+            "to_decide": sum(s["owner_choice"] and not s["chosen"] for s in found)}
+
+
 _PUBLISHING_BODY = Body(...)
 
 
+def _ask_first(more: list[str], says: str) -> JSONResponse:
+    return JSONResponse(status_code=409, content={
+        "error_code": "needs_yes", "needs_yes": more, "detail": f"{says}: " + "; ".join(more) + ". Nothing was saved yet."})
+
+
+def _saved_settings() -> dict:
+    from publish import settings as publishing_settings
+
+    return {"settings": publishing_settings.as_dict(), "warning": publishing_settings.capacity_warning()}
+
+
 @app.post("/publishing/settings")
-def set_publishing_settings(changes: dict = _PUBLISHING_BODY, confirmed: bool = False):
-    """Saves the changed choices; a refused value answers 400 in plain words
-    and nothing is saved. Raising an AI limit or switching it off needs a yes:
-    without ?confirmed=true it answers 409 with what it would change."""
+def set_publishing_settings(request: Request, sent: dict = _PUBLISHING_BODY, confirmed: bool = False):
+    """Saves these settings whatever they are now (for scripts; the page uses PATCH). A refused
+    value answers 400 in plain words and nothing is saved. Raising an AI limit or switching it
+    off needs a yes: without ?confirmed=true it answers 409 with what it would change."""
     from publish import settings as publishing_settings
 
     try:
-        more = budget.loosened(publishing_settings.current(), publishing_settings.checked(changes))
+        more = budget.loosened(publishing_settings.current(), publishing_settings.checked(sent))
         if more and not confirmed:
-            return JSONResponse(status_code=409, content={
-                "error_code": "needs_yes", "needs_yes": more,
-                "detail": "The AI may then cost more: " + "; ".join(more) + ". Nothing was saved yet."})
-        publishing_settings.save(changes)
+            return _ask_first(more, "The AI may then cost more")
+        publishing_settings.save(sent, changes.who(request))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"settings": publishing_settings.as_dict(), "warning": publishing_settings.capacity_warning()}
+    _after_settings(sent)
+    return _saved_settings()
+
+
+class SettingsPatch(BaseModel):
+    """`changes`: only what the person changed; `expected`: the value each of them had on the
+    page. When one is no longer true, somebody else changed it and nothing is saved."""
+
+    changes: dict
+    expected: dict = Field(default_factory=dict)
+
+
+@app.patch("/publishing/settings")
+def change_publishing_settings(body: SettingsPatch, request: Request, confirmed: bool = False):
+    """Saves only what was changed. 409 `changed_meanwhile` when one of them was changed since
+    the page was loaded (with who and when, and the settings as they are); 409 `needs_yes` for
+    a change that makes something public or may cost more, until ?confirmed=true."""
+    from publish import settings as publishing_settings
+
+    try:
+        publishing_settings.refuse_stale(body.changes, body.expected)
+        more = publishing_settings.needs_yes(body.changes)
+        if more and not confirmed:
+            return _ask_first(more, "This asks for your yes")
+        publishing_settings.save(body.changes, changes.who(request), expected=body.expected)
+    except publishing_settings.Stale as exc:
+        return JSONResponse(status_code=409, content={
+            "error_code": "changed_meanwhile", "detail": str(exc), "keys": exc.keys, **_saved_settings()})
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _after_settings(body.changes)
+    return _saved_settings()
+
+
+class KeepRequest(BaseModel):
+    keys: list[str] = Field(max_length=200)
+
+
+@app.post("/settings/keep")
+def keep_settings(body: KeepRequest, request: Request) -> dict:
+    """"Keep this": the owner looked at these choices and leaves them as they are."""
+    from publish import settings as publishing_settings
+
+    try:
+        publishing_settings.keep(body.keys, changes.who(request))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return get_settings_registry()
+
+
+def _after_settings(changed: dict) -> None:
+    """What has to happen at once when these were changed."""
+    if "job_retention_hours" in changed:
+        sweep_old_jobs()
+    if any(name.startswith("autopilot_") or name in ("series_mode", "pull_back_days") for name in changed):
+        autopilot_loop.wake()
+
+
+def _log(request: Request, kind: str, text: str, key: str = "") -> None:
+    changes.log(changes.who(request), kind, text, key=key, private=True)
+
+
+@app.get("/audit")
+def get_changes(limit: int = Query(30, ge=1, le=100), before: str | None = Query(None, max_length=64),
+                q: str = Query("", max_length=200)) -> dict:
+    """What people and other programs changed, the newest first."""
+    return changes.listing(limit, before, q)
+
+
+@app.post("/audit/{entry_id}/undo")
+def undo_change(entry_id: str, request: Request) -> dict:
+    """Put back exactly what one change did; 409 with the reason when that can't be done."""
+    try:
+        said = changes.undo(entry_id, changes.who(request))
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="There is no such change.") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    autopilot_loop.wake()
+    return {"detail": said}
 
 
 _KIND_LABELS = {"full": "Full video", "short": "Short", "topic": "Topic cut"}
@@ -1234,51 +1339,56 @@ def _meeting_name_for(source: str) -> str:
 
 
 @app.post("/autopilot/on")
-def turn_autopilot_on() -> dict:
+def turn_autopilot_on(request: Request) -> dict:
     """The side panel's switch: from now on new meetings of the ticked
     accounts are processed and posted publicly."""
     autopilot_engine.set_enabled(True)
+    changes.log(changes.who(request), "autopilot", "The autopilot was switched on")
     autopilot_loop.wake()
     return get_autopilot()
 
 
 @app.post("/autopilot/off")
-def turn_autopilot_off() -> dict:
+def turn_autopilot_off(request: Request) -> dict:
     """Stops starting anything; what is under way finishes. Switched on
     again, it starts from that day."""
     autopilot_engine.set_enabled(False)
+    changes.log(changes.who(request), "autopilot", "The autopilot was switched off")
     return get_autopilot()
 
 
 @app.post("/autopilot/pause")
-def pause_autopilot() -> dict:
+def pause_autopilot(request: Request) -> dict:
     autopilot_engine.set_paused(True)
+    changes.log(changes.who(request), "autopilot", "The autopilot was paused")
     return get_autopilot()
 
 
 @app.post("/autopilot/resume")
-def resume_autopilot() -> dict:
+def resume_autopilot(request: Request) -> dict:
     autopilot_engine.set_paused(False)
+    changes.log(changes.who(request), "autopilot", "The autopilot was resumed")
     autopilot_loop.wake()
     return get_autopilot()
 
 
 @app.post("/autopilot/meetings/retry")
-def retry_autopilot_meeting(body: MeetingActionRequest) -> dict:
+def retry_autopilot_meeting(body: MeetingActionRequest, request: Request) -> dict:
     try:
         autopilot_engine.retry(body.uuid)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="The autopilot doesn't follow that meeting.") from exc
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    changes.log(changes.who(request), "meeting", "Try again, or post it after all", key=body.uuid, private=True)
     autopilot_loop.wake()
     return get_autopilot()
 
 
 @app.post("/autopilot/meetings/skip")
-def skip_autopilot_meeting(body: MeetingActionRequest) -> dict:
+def skip_autopilot_meeting(body: MeetingActionRequest, request: Request) -> dict:
     try:
-        autopilot_engine.skip(body.uuid)
+        changes.skip_meeting(body.uuid, changes.who(request))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="The autopilot doesn't follow that meeting.") from exc
     except ValueError as exc:
@@ -1315,19 +1425,19 @@ def get_ai_notes() -> dict:
 
 
 @app.post("/ai-notes/general")
-def save_general_note(body: GeneralNoteRequest) -> dict:
+def save_general_note(body: GeneralNoteRequest, request: Request) -> dict:
     """Save the general note for `days` days (1 to 100); an empty text clears it.
     Never starts anything."""
     try:
-        return {"general": ai_notes_store.set_general(body.text, body.days)}
+        return {"general": changes.set_general_note(body.text, body.days, changes.who(request))}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/ai-notes/team")
-def save_team_note(body: TeamNoteRequest) -> dict:
+def save_team_note(body: TeamNoteRequest, request: Request) -> dict:
     try:
-        return {"key": body.key, "text": ai_notes_store.set_team(body.key, body.text)}
+        return {"key": body.key, "text": changes.set_team_note(body.key, body.text, changes.who(request))}
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="There is no such team in the list.") from exc
     except ValueError as exc:
@@ -1335,9 +1445,9 @@ def save_team_note(body: TeamNoteRequest) -> dict:
 
 
 @app.post("/ai-notes/meeting")
-def save_meeting_note(body: MeetingNoteRequest) -> dict:
+def save_meeting_note(body: MeetingNoteRequest, request: Request) -> dict:
     try:
-        return {"uuid": body.uuid, "text": ai_notes_store.set_meeting(body.uuid, body.text)}
+        return {"uuid": body.uuid, "text": changes.set_meeting_note(body.uuid, body.text, changes.who(request))}
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="The autopilot doesn't follow that meeting.") from exc
     except ValueError as exc:
@@ -1345,9 +1455,9 @@ def save_meeting_note(body: MeetingNoteRequest) -> dict:
 
 
 @app.delete("/ai-notes/buddy/{note_id}")
-def delete_buddy_note(note_id: str) -> dict:
+def delete_buddy_note(note_id: str, request: Request) -> dict:
     """Remove a note another buddy left."""
-    if not ai_notes_store.delete_buddy(note_id):
+    if not changes.delete_buddy_note(note_id, changes.who(request)):
         raise HTTPException(status_code=404, detail="There is no such note.")
     return {"buddy_notes": ai_notes_store.buddy_list()}
 
@@ -1369,13 +1479,15 @@ def get_reel_ratings(job_id: str | None = None) -> dict:
 
 
 @app.post("/reels/{reel_id}/rating")
-def rate_reel(reel_id: str, body: RatingRequest, one_job: bool = False) -> dict:
+def rate_reel(reel_id: str, body: RatingRequest, request: Request, one_job: bool = False) -> dict:
     try:
         reel_ratings.rate(reel_id, body.rating, body.reason)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="There is no such reel.") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    said = {"good": "Called a reel good", "bad": "Called a reel not good"}.get(body.rating, "Took the rating of a reel back")
+    changes.log(changes.who(request), "rating", said, key=reel_id, private=True)
     return reel_ratings.overview(reel_id.split(":")[0] if one_job else None)
 
 
@@ -1405,7 +1517,7 @@ def get_glossary() -> dict:
 
 
 @app.post("/glossary")
-def save_glossary_entry(body: GlossaryRequest) -> dict:
+def save_glossary_entry(body: GlossaryRequest, request: Request) -> dict:
     """Add an entry, or change the one with `id`. Counts from the next meeting on."""
     try:
         glossary.save(body.heard, body.write, body.team or None, body.id)
@@ -1413,26 +1525,30 @@ def save_glossary_entry(body: GlossaryRequest) -> dict:
         raise HTTPException(status_code=404, detail="There is no such entry or team.") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    changes.log(changes.who(request), "glossary", f'Names and terms: "{body.heard}" is written "{body.write}"', private=True)
     return get_glossary()
 
 
 @app.delete("/glossary/{entry_id}")
-def delete_glossary_entry(entry_id: str) -> dict:
+def delete_glossary_entry(entry_id: str, request: Request) -> dict:
+    gone = next((e for e in glossary.entries() if e["id"] == entry_id), None)
     if not glossary.remove(entry_id):
         raise HTTPException(status_code=404, detail="There is no such entry.")
+    changes.log(changes.who(request), "glossary", f'Names and terms: "{gone["write"] if gone else ""}" removed', private=True)
     return get_glossary()
 
 
 @app.post("/glossary/fine")
-def settle_glossary_word(body: GlossaryWordRequest) -> dict:
+def settle_glossary_word(body: GlossaryWordRequest, request: Request) -> dict:
     """An offered word is right as it is: never offer it again."""
     if not glossary.is_fine(body.word):
         raise HTTPException(status_code=404, detail="That word is not on the list.")
+    changes.log(changes.who(request), "glossary", f'Names and terms: "{body.word}" is right as it is', private=True)
     return get_glossary()
 
 
 @app.post("/autopilot/meetings/edit-again")
-def edit_autopilot_meeting_again(body: MeetingActionRequest) -> dict:
+def edit_autopilot_meeting_again(body: MeetingActionRequest, request: Request) -> dict:
     """Edit the meeting once more with the notes as they are now (one new job);
     refused once any of its videos is on YouTube."""
     try:
@@ -1441,12 +1557,13 @@ def edit_autopilot_meeting_again(body: MeetingActionRequest) -> dict:
         raise HTTPException(status_code=404, detail="The autopilot doesn't follow that meeting.") from exc
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    changes.log(changes.who(request), "meeting", "Edit it again", key=body.uuid, private=True)
     autopilot_loop.wake()
     return get_autopilot()
 
 
 @app.post("/jobs/{job_id}/edit-again")
-def edit_job_again(job_id: str) -> dict:
+def edit_job_again(job_id: str, request: Request) -> dict:
     """The same for a job: a Zoom meeting's job that is not on YouTube is replaced
     by one made with the current notes. A meeting the autopilot follows goes
     through it (so its state follows)."""
@@ -1458,17 +1575,20 @@ def edit_job_again(job_id: str) -> dict:
                 JobStatus.SKIPPED_EMPTY)
     if job_queue.contains(job_id) or job.youtube_busy or job.status not in finished:
         raise HTTPException(status_code=409, detail="This job is still running.")
+    by = changes.who(request)
     if meeting_uuid in autopilot_store.read().meetings:
         try:
             autopilot_engine.edit_again(meeting_uuid)
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        changes.log(by, "meeting", "Edit it again", key=meeting_uuid, private=True)
         autopilot_loop.wake()
         return {"ok": True, "autopilot": True}
     if already_on_youtube(f"zoom:{meeting_uuid}"):
         raise HTTPException(status_code=409, detail="Its videos are already on YouTube, so it can't be edited again here.")
     if (refused := _over_budget()) is not None:
         return refused
+    changes.log(by, "meeting", "Edit it again", key=meeting_uuid, private=True)
     _retire_job(job_id)
     try:
         new_id = _autopilot_submit(meeting_uuid, job.options.allow_asr)
@@ -1505,7 +1625,7 @@ def get_private_lines(job_id: str) -> dict:
 
 
 @app.post("/jobs/{job_id}/private")
-def answer_private_lines(job_id: str, body: PrivateAnswer) -> dict:
+def answer_private_lines(job_id: str, body: PrivateAnswer, request: Request) -> dict:
     """Keep a person's answers. They count for this meeting, also when it is edited
     again; the videos change only with POST /jobs/{id}/private/apply."""
     job = _get_job_or_404(job_id)
@@ -1513,6 +1633,9 @@ def answer_private_lines(job_id: str, body: PrivateAnswer) -> dict:
     if not set(body.lines) <= known:
         raise HTTPException(status_code=404, detail="That line is not on this meeting's list.")
     private_lines.answer(ledger_uploads.source_of(job), body.lines, body.answer)
+    said = {"private": "private", "fine": "not private"}.get(body.answer or "", "not decided")
+    changes.log(changes.who(request), "private_line", f"{len(body.lines)} line(s) of a meeting: {said}",
+                key=ledger_uploads.source_of(job), private=True)
     view = _private_view(job)
     # a line that waits for an answer is never in a Short; one that was let through may be
     in_shorts = sum(line["answer"] == "private" and line.get("action") in ("warn", "keep") for line in view["lines"])
@@ -1527,17 +1650,19 @@ def answer_private_lines(job_id: str, body: PrivateAnswer) -> dict:
 
 
 @app.post("/jobs/{job_id}/private/apply")
-def apply_private_answers(job_id: str) -> dict:
+def apply_private_answers(job_id: str, request: Request) -> dict:
     """Make the videos again with the answers: from the saved transcript and judgment,
     so the AI is asked next to nothing. Refused once anything of it is on YouTube."""
     job = _get_job_or_404(job_id)
     if job_queue.contains(job_id) or job.youtube_busy or job.status not in TERMINAL_STATUSES:
         raise HTTPException(status_code=409, detail="This job is still running.")
+    by = changes.who(request)
     if job.zoom_meeting_uuid and _followed_job(job):
         try:
             autopilot_engine.render_again(job.zoom_meeting_uuid)
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        changes.log(by, "job", "Make the videos of a meeting again with the answers about private lines", key=job_id, private=True)
         return {"ok": True, "job_id": job_id}
     if already_on_youtube(ledger_uploads.source_of(job)):
         raise HTTPException(status_code=409, detail="Its videos are already on YouTube, so they can't be made again here.")
@@ -1546,6 +1671,7 @@ def apply_private_answers(job_id: str) -> dict:
         return _busy_response()
     if how == "gone":
         raise HTTPException(status_code=409, detail="The files of this meeting are no longer on the server.")
+    changes.log(by, "job", "Make the videos of a meeting again with the answers about private lines", key=job_id, private=True)
     return {"ok": True, "job_id": job_id}
 
 
@@ -1650,29 +1776,11 @@ def _series_known(key: str) -> str:
     return row.key
 
 
-def _settle_held(key: str) -> None:
-    """A team's tier was set from its card (or two spellings merged): the
-    meetings held for it carry on or stop to match, as with the Waiting buttons.
-    Never skips them; Public or Archive releases them (and Archive stays Archive).
-    A team with no tier yet leaves them waiting."""
-    from publish import series as team_series
-
-    row = team_series.lookup_key(key)
-    if row is None or not row.tier:
-        return
-    if row.tier == "never":
-        autopilot_engine.never_series(row.key)
-    elif row.tier in ("public", "archive"):
-        autopilot_engine.allow_series(row.key, tier=row.tier)
-
-
 @app.post("/series")
-def save_series(body: SeriesChanges) -> dict:
+def save_series(body: SeriesChanges, request: Request) -> dict:
     """Save the teams the page changed (and only those: a stale page can't
     wipe the rest). A bad value answers 400 with a plain message; teams
     listed before it were saved."""
-    from publish import series as team_series
-
     for change in body.rows:
         sent = change.model_fields_set - {"key"}
         fields: dict = {name: getattr(change, name) for name in sent}
@@ -1685,9 +1793,7 @@ def save_series(body: SeriesChanges) -> dict:
         if not fields:
             continue
         try:
-            team_series.set_row(change.key, **fields)
-            if fields.get("tier"):
-                _settle_held(change.key)
+            changes.save_team(change.key, fields, changes.who(request))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=_series_plain(exc)) from exc
     autopilot_loop.wake()
@@ -1695,11 +1801,11 @@ def save_series(body: SeriesChanges) -> dict:
 
 
 @app.post("/series/allow")
-def allow_series(body: SeriesKeyRequest) -> dict:
+def allow_series(body: SeriesKeyRequest, request: Request) -> dict:
     """Post this team from now on: its held meetings carry on."""
     key = _series_known(body.key)
     try:
-        autopilot_engine.allow_series(key)
+        changes.allow_team(key, changes.who(request))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=_series_plain(exc)) from exc
     autopilot_loop.wake()
@@ -1707,26 +1813,25 @@ def allow_series(body: SeriesKeyRequest) -> dict:
 
 
 @app.post("/series/never")
-def never_series(body: SeriesKeyRequest) -> dict:
+def never_series(body: SeriesKeyRequest, request: Request) -> dict:
     """Never post this team: its held meetings are skipped."""
     key = _series_known(body.key)
     try:
-        autopilot_engine.never_series(key)
+        changes.never_team(key, changes.who(request))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=_series_plain(exc)) from exc
     return get_series()
 
 
 @app.post("/series/merge")
-def merge_series(body: SeriesMergeRequest) -> dict:
+def merge_series(body: SeriesMergeRequest, request: Request) -> dict:
     """Two spellings of one team: the first becomes a name of the second."""
     from publish import playlists
     from publish import series as team_series
 
     src = team_series.lookup_key(body.alias)
     try:
-        into = team_series.merge(body.alias, body.into)
-        _settle_held(into.key)
+        into = changes.merge_teams(body.alias, body.into, changes.who(request))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=_series_plain(exc)) from exc
     moved = {"queued": 0, "label": into.label, "old_playlists": []}
@@ -1800,7 +1905,7 @@ def _queue_thumbnail_in_background(upload) -> None:
 
 
 @app.post("/posted/resolve")
-def resolve_posted(body: ResolveRequest) -> dict:
+def resolve_posted(body: ResolveRequest, request: Request) -> dict:
     """A person looked on YouTube for an upload the app couldn't settle: it
     is there (with its link), or it isn't (then it may be uploaded again)."""
     try:
@@ -1811,6 +1916,7 @@ def resolve_posted(body: ResolveRequest) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ledger_uploads.Refused as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    _log(request, "job", f"Said that an upload {'is' if body.on_youtube else 'is not'} on YouTube", key=body.key)
     # the autopilot's meeting that waited for this check carries on posting
     autopilot_engine.after_check(upload.job_id, upload.source)
     autopilot_loop.wake()
@@ -1838,6 +1944,10 @@ async def render_decided_job(job_id: str):
         )
     if not _has_capacity():
         return _busy_response()
+    if job.status == JobStatus.DECIDED:  # nothing was made yet: the settings of now count
+        from publish.settings import forget_job
+
+        forget_job(get_settings().jobs_dir / job_id)
     return job if _run_again(job) else _busy_response()
 
 
@@ -1964,11 +2074,12 @@ def get_cost_settings() -> dict:
 
 
 @app.post("/costs/settings")
-def set_cost_settings(body: CostSettingsRequest) -> dict:
+def set_cost_settings(body: CostSettingsRequest, request: Request) -> dict:
     try:
         costs.write_config(prices=body.prices)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    changes.log(changes.who(request), "prices", "The prices of the AI models were changed")
     return costs.read_config()
 
 
@@ -2004,21 +2115,24 @@ class RetentionRequest(BaseModel):
 
 
 @app.post("/storage/retention")
-def set_retention(body: RetentionRequest) -> dict:
+def set_retention(body: RetentionRequest, request: Request) -> dict:
     """The side panel's "delete finished jobs after N hours" (0 = never).
     Saved on the server, and applied at once."""
-    prefs.set_retention_hours(body.hours)
+    from publish import settings as publishing_settings
+
+    publishing_settings.save({"job_retention_hours": body.hours}, changes.who(request))
     sweep_old_jobs()
     return get_storage()
 
 
 @app.post("/storage/clear-jobs")
-def clear_old_jobs() -> dict:
+def clear_old_jobs(request: Request) -> dict:
     """Delete every finished job: its videos, zip, transcripts and record.
     What went to YouTube stays in the posted list (data/state), so nothing
     can be posted twice afterwards."""
     deleted, freed = _delete_jobs(_clearable_jobs())
     logger.info("cleared %d old job(s), %.2f GB", deleted, freed / 1024**3)
+    _log(request, "job", f"Cleared {deleted} old job(s) from the server")
     return {"deleted": deleted, "freed_bytes": freed, **get_storage()}
 
 
@@ -2183,6 +2297,24 @@ def _pull_back() -> None:
         logger.exception("taking back never-post videos could not start")
 
 
+_changes_trimmed = 0.0  # when the list of changes was last trimmed (monotonic)
+
+
+def _forget_old_changes() -> None:
+    """Once a day: lines of "What changed" older than the owner keeps them."""
+    global _changes_trimmed
+    from ledger import audit
+    from publish import settings as publishing
+
+    if _changes_trimmed and time.monotonic() - _changes_trimmed < 24 * 3600:
+        return
+    _changes_trimmed = time.monotonic()
+    try:
+        audit.trim(publishing.current().audit_keep_days)
+    except Exception:
+        logger.exception("the list of changes could not be trimmed")
+
+
 def _sweep_loop() -> None:
     """Every few minutes while the app runs (startup itself is reconcile_on_startup's)."""
     while not _sweep_stop.wait(RETENTION_SWEEP_EVERY_S):
@@ -2192,6 +2324,7 @@ def _sweep_loop() -> None:
             sweep_old_jobs()
         except Exception:  # the next round tries again
             logger.exception("retention sweep failed")
+        _forget_old_changes()
         archive_upkeep.start()  # what was missed, the shelf, what is public or may not be used any more
         _run_follow_ups()  # thumbnails, caption tracks, playlist adds (publish/extras.py)
         _pull_forward()  # scheduled videos into earlier free slots (publish/repack.py)
@@ -2281,7 +2414,7 @@ def _cancel_job(job: JobRecord, how: str = "with its Cancel button") -> str:
 
 
 @app.post("/jobs/stop-all")
-def stop_all_jobs() -> dict:
+def stop_all_jobs(request: Request) -> dict:
     """The side panel's "Stop everything", e.g. before an update: pause the
     autopilot (so it starts nothing new) and cancel every unfinished job.
     YouTube uploads are left to finish: one cut off mid-way must be checked
@@ -2296,21 +2429,24 @@ def stop_all_jobs() -> dict:
     uploading = sum(1 for job_id in job_store.list_ids() if (j := _safe_get_job(job_id)) and j.youtube_busy)
     logger.warning("stop everything: autopilot paused, %d job(s) cancelled, %d upload(s) left running",
                    stopped, uploading)
+    _log(request, "job", f"Stop everything: the autopilot is paused and {stopped} job(s) were cancelled")
     return {"stopped": stopped, "uploads_running": uploading}
 
 
 @app.post("/jobs/{job_id}/cancel")
-def cancel_job(job_id: str) -> dict:
+def cancel_job(job_id: str, request: Request) -> dict:
     """Stop one job and keep its files (DELETE /jobs/{id} also deletes them)."""
     job = _get_job_or_404(job_id)
     if job.status in TERMINAL_STATUSES:
         raise HTTPException(status_code=409, detail={"error_code": "finished",
                                                      "message": f"job is already {job.status.value}"})
-    return {"job_id": job_id, "result": _cancel_job(job)}
+    result = _cancel_job(job)
+    _log(request, "job", "Cancelled a job", key=job_id)
+    return {"job_id": job_id, "result": result}
 
 
 @app.delete("/jobs/{job_id}")
-async def delete_job(job_id: str, force: bool = False):
+async def delete_job(job_id: str, request: Request, force: bool = False):
     """Queued -> removed and wiped. Running -> 409 unless ?force=true, which
     cancels it at the next checkpoint and wipes it afterwards. Finished ->
     wiped. A job folder containing `.keep` is protected."""
@@ -2331,9 +2467,11 @@ async def delete_job(job_id: str, force: bool = False):
                     detail={"error_code": "running", "message": "job is running; use ?force=true to cancel it"},
                 )
             job_queue.cancel(job_id, delete_after=True)
+            _log(request, "job", "Cancelled and deleted a job", key=job_id)
             return JSONResponse(status_code=202, content={"job_id": job_id, "cancelling": True})
         job_queue.cancel(job_id)
     await run_in_threadpool(delete_job_files, job_store, job_id)
+    _log(request, "job", "Deleted a job", key=job_id)
     archive_keep.withdraw(job_id)  # a person threw it away: Shorts that are not on YouTube are not used elsewhere
     return {"job_id": job_id, "deleted": True}
 
@@ -2479,7 +2617,7 @@ def youtube_callback(state: str = "", code: str = "", error: str = "") -> Redire
 
 
 @app.post("/youtube/disconnect")
-def youtube_disconnect() -> dict:
+def youtube_disconnect(request: Request) -> dict:
     """Forget the channel. Refused while an upload runs: it would lose its
     credentials half way and take the rest of the run down with it."""
     for job_id in job_store.list_ids():
@@ -2491,6 +2629,7 @@ def youtube_disconnect() -> dict:
         if job is not None and job.youtube_busy:
             raise HTTPException(status_code=409, detail="An upload is running. Disconnect when it has finished.")
     youtube.disconnect()
+    _log(request, "account", "YouTube was disconnected")
     return youtube.youtube_status()
 
 
@@ -2503,7 +2642,7 @@ def get_publish_options(job_id: str) -> dict:
 
 
 @app.post("/jobs/{job_id}/publish", response_model=JobRecord)
-def publish_to_youtube(job_id: str, body: PublishRequest, background_tasks: BackgroundTasks) -> JobRecord:
+def publish_to_youtube(job_id: str, body: PublishRequest, background_tasks: BackgroundTasks, request: Request) -> JobRecord:
     """Upload shorts, topic cuts, the full video, or any of them (the shorts
     first, so the full video's description can list them; a public upload on
     the release plan goes the other way round, with the topic cut first). Returns
@@ -2526,12 +2665,13 @@ def publish_to_youtube(job_id: str, body: PublishRequest, background_tasks: Back
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
         publish.prepare(job, plan)
         job_store.update(job)
+    _log(request, "job", f"Published a meeting by hand ({body.privacy})", key=job_id)
     background_tasks.add_task(publish.publish_job, job, job_store.update, plan)
     return job
 
 
 @app.delete("/jobs/{job_id}/files", response_model=JobRecord)
-def delete_files(job_id: str) -> JobRecord:
+def delete_files(job_id: str, request: Request) -> JobRecord:
     """Remove a finished job's videos, zip and transcripts from the server and
     keep its record, with the YouTube links."""
     with _publish_lock:
@@ -2546,6 +2686,7 @@ def delete_files(job_id: str) -> JobRecord:
             )
         publish.delete_job_files(job)
         job_store.update(job)
+    _log(request, "job", "Removed the files of a job", key=job_id)
     return job
 
 

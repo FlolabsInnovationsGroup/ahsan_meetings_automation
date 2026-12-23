@@ -385,7 +385,7 @@ def test_the_kept_job_of_a_waiting_retry_is_not_cleaned_up(real_jobs):
     w.step()
     w.step(minutes=1)
     assert w.meeting("abc==").state == "ready"
-    assert api_main._clearable_jobs() == [] and api_main.clear_old_jobs()["deleted"] == 0
+    assert api_main._clearable_jobs() == [] and api_main._delete_jobs(api_main._clearable_jobs()) == (0, 0)
 
 
 def test_a_job_cut_off_by_a_restart_uses_up_no_attempt(world):
@@ -439,6 +439,7 @@ def test_a_team_set_to_archive_is_never_public_on_the_way(world, monkeypatch):
     world.step()
     assert world.meeting("m1").series_hold
     monkeypatch.setattr(api_main, "autopilot_engine", world.engine)
+    monkeypatch.setattr(api_main.autopilot_loop, "_engine", world.engine)
     tiers = []
     real = series._save
 

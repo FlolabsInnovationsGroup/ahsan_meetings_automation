@@ -1172,7 +1172,7 @@ def _render_short_new(
         if card_frames:
             try:
                 card_png = render_end_card(work_dir / "end_card.png", card_title or clip.title, (width, height),
-                                           card_picture, headline=look.card_headline, line=look.card_line)
+                                           card_picture, headline=look.card_headline, cue=look.card_line)
             except Exception as exc:
                 if is_fatal(exc):
                     raise

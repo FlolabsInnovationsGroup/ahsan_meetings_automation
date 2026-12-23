@@ -145,7 +145,7 @@ def _held_of(key: str) -> list[str]:
     row = series.lookup_key(key)
     names = {row.key, *row.aliases} if row else {key}
     found = []
-    for m in autopilot_store.read().meetings.values():
+    for m in _engine().store.read().meetings.values():
         known = series.lookup(m.topic)
         if m.series_hold and ((known.key if known else m.series_key) in names or m.series_key in names):
             found.append(m.uuid)
@@ -178,7 +178,7 @@ def _change_team(key: str, by: audit.Who, work) -> None:
     changed = [f for f in _TEAM_FIELDS if old[f] != after[f]]
     if not changed:
         return
-    meetings = autopilot_store.read().meetings
+    meetings = _engine().store.read().meetings
     skipped = {u: was for u, was in held.items() if u in meetings and meetings[u].state == "skipped"}
     audit.write(by, "team", key=after["key"], old={f: old[f] for f in changed}, new={f: after[f] for f in changed},
                 undo={"meetings": skipped}, private=True)

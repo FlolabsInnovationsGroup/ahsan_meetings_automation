@@ -830,6 +830,7 @@ def test_settling_a_check_lets_the_autopilot_finish_posting(world, monkeypatch):
     world.step(minutes=1)
     assert world.meeting("m1").state == "needs_attention"
     monkeypatch.setattr(api_main, "autopilot_engine", world.engine)
+    monkeypatch.setattr(api_main.autopilot_loop, "_engine", world.engine)
     client = TestClient(api_main.app)
     [check] = client.get("/posted").json()["needs_check"]
     assert check["state"] == "unsure"

@@ -588,8 +588,6 @@ def _cross_check(values: dict) -> None:
             raise ValueError(f"{label} per day can't be more than videos per day.")
     if values["topic_min_minutes"] >= values["topic_max_minutes"]:
         raise ValueError("A topic cut's shortest length must be less than its longest.")
-    if values["shorts_min_s"] >= values["shorts_max_s"]:
-        raise ValueError("The shortest Short must be shorter than the longest.")
     if values["quota_reserve_units"] >= values["quota_daily_units"]:
         raise ValueError("The quota kept in reserve must be less than the daily quota.")
     if sum(values[f"critic_weight_{part}"] for part in ("opening", "alone", "payoff", "takeaway", "concrete")) <= 0:
@@ -789,6 +787,8 @@ def checked(changes: dict) -> Publishing:
     values = {f.name: getattr(now, f.name) for f in fields(Publishing)}
     for name, value in changes.items():
         values[name] = _check(name, value)
+    if {"shorts_min_s", "shorts_max_s"} & set(changes) and values["shorts_min_s"] >= values["shorts_max_s"]:
+        raise ValueError("The shortest Short must be shorter than the longest.")
     if "translation_languages" not in changes:
         _without_main_language(values)  # only an explicit list is refused for clashing
     _cross_check(values)
@@ -818,7 +818,7 @@ def save(changes: dict, who: audit.Who = audit.APP, expected: dict | None = None
     with _change_lock:
         before = current()
         if expected:
-            _refuse_stale(before, changes, expected)
+            refuse_stale(changes, expected, before)
         after = checked(changes)
         chosen = chosen_keys()
         new_chosen = dict(chosen)
@@ -844,7 +844,9 @@ def fields_of(before: Publishing, after: Publishing) -> list[str]:
     return [f.name for f in fields(Publishing) if not _same(getattr(before, f.name), getattr(after, f.name))]
 
 
-def _refuse_stale(before: Publishing, changes: dict, expected: dict) -> None:
+def refuse_stale(changes: dict, expected: dict, before: Publishing | None = None) -> None:
+    """Raises Stale when a value the person saw is no longer the one in force."""
+    before = before or current()
     lines, keys = [], []
     for name, seen in expected.items():
         if name not in SETTINGS or name not in changes:

@@ -34,7 +34,7 @@ from ledger.uploads import get_ledger
 from publish import describe
 from publish import series as team_series
 
-from . import keys, limits
+from . import changes, keys, limits
 from .jobs import is_valid_job_id, job_store
 
 logger = get_logger(__name__)
@@ -729,16 +729,18 @@ def panel_list_keys() -> dict:
 
 
 @admin_router.post("/api-keys")
-def panel_create_key(body: KeyBody) -> dict:
+def panel_create_key(body: KeyBody, request: Request) -> dict:
     try:
-        return keys.create(body.name, body.teams, body.include_private, all_teams=body.all_teams,
+        made = keys.create(body.name, body.teams, body.include_private, all_teams=body.all_teams,
                            notify_url=body.notify_url)
     except keys.KeyProblem as exc:
         raise _bad(exc) from None
+    changes.log(changes.who(request), "key", "An access key for another program was made", private=True)
+    return made
 
 
 @admin_router.post("/api-keys/{key_id}")
-def panel_edit_key(key_id: str, body: KeyEdit) -> dict:
+def panel_edit_key(key_id: str, body: KeyEdit, request: Request) -> dict:
     try:
         url = None if body.clear_notify_url else (body.notify_url if body.notify_url is not None else ...)
         rec = keys.update(key_id, name=body.name, teams=body.teams, all_teams=body.all_teams,
@@ -749,29 +751,33 @@ def panel_edit_key(key_id: str, body: KeyEdit) -> dict:
         raise _bad(exc) from None
     if rec is None:
         raise HTTPException(status_code=404, detail="No such key.")
+    changes.log(changes.who(request), "key", "An access key was changed", private=True)
     return {"record": rec}
 
 
 @admin_router.post("/api-keys/{key_id}/revoke")
-def panel_revoke_key(key_id: str) -> dict:
+def panel_revoke_key(key_id: str, request: Request) -> dict:
     if not keys.revoke(key_id):
         raise HTTPException(status_code=404, detail="No such key, or it is already revoked.")
+    changes.log(changes.who(request), "key", "An access key was switched off", private=True)
     return {"revoked": True}
 
 
 @admin_router.post("/api-keys/{key_id}/delete")
-def panel_delete_key(key_id: str) -> dict:
+def panel_delete_key(key_id: str, request: Request) -> dict:
     """Remove a key from the list for good; an active key stops working at once."""
     if not keys.delete(key_id):
         raise HTTPException(status_code=404, detail="No such key.")
+    changes.log(changes.who(request), "key", "An access key was deleted", private=True)
     return {"deleted": True}
 
 
 @admin_router.post("/api-keys/{key_id}/rotate")
-def panel_rotate_key(key_id: str) -> dict:
+def panel_rotate_key(key_id: str, request: Request) -> dict:
     made = keys.rotate(key_id)
     if made is None:
         raise HTTPException(status_code=404, detail="No such key, or it is already revoked.")
+    changes.log(changes.who(request), "key", "An access key was replaced by a new one", private=True)
     return made
 
 

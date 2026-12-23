@@ -543,6 +543,17 @@
   .pub-set textarea { display: block; width: 100%; resize: vertical; }
   .pub-set input:focus, .pub-set select:focus, .pub-set textarea:focus { outline: 2px solid var(--blue); outline-offset: 2px; }
   .pub-check label { display: flex; align-items: center; gap: 6px; }
+  .pub-field[hidden], .pub-set h4[hidden] { display: none; }
+  .pub-find label { display: block; margin-bottom: 3px; }
+  .pub-find input[type="text"] { width: 100%; margin-bottom: 6px; }
+  .pub-list label { display: flex; align-items: flex-start; gap: 6px; }
+  .pub-list fieldset { border: 0; margin: 0; padding: 0; }
+  .pub-list legend { padding: 0; margin-bottom: 3px; }
+  .choice { border-top: 1px solid var(--line); padding: 10px 0; }
+  .choice p { margin: 3px 0 0; }
+  .choice-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+  .choice-row .small-btn { padding: 4px 10px; font-size: 11.5px; text-align: left; }
+  .choice-row .small-btn[aria-pressed="true"] { border-color: var(--blue); color: var(--blue); font-weight: 600; }
   .pub-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
   .pub-actions .small-btn { padding: 4px 10px; font-size: 11.5px; }
   /* Costs */
@@ -872,9 +883,39 @@
           <div id="channelCheckBody"></div>
         </div>
       </details>
+      <details class="side-section" id="choicesSection">
+        <summary class="side-sub">Your choices <span class="side-count" id="choicesCount"></span></summary>
+        <div class="retention pub-set">
+          <p class="side-empty">Decisions that are yours to make. Until you choose, the marked one counts; nothing waits for it.</p>
+          <p class="side-empty" id="choicesNote" role="status">Open to load.</p>
+          <div id="choicesList"></div>
+        </div>
+      </details>
       <details class="side-section" id="pubSection">
         <summary class="side-sub">Publishing</summary>
-        <div class="retention pub-set" id="pubForm"></div>
+        <div class="retention pub-set">
+          <div class="pub-find">
+            <label for="pubSearch">Find a setting</label>
+            <input type="text" id="pubSearch" autocomplete="off" spellcheck="false" aria-describedby="pubFound">
+            <label for="pubShow">Show</label>
+            <select id="pubShow">
+              <option value="basic">Basic settings</option>
+              <option value="all">All settings</option>
+            </select>
+            <p class="side-empty" id="pubFound" role="status"></p>
+          </div>
+          <div id="pubForm"></div>
+        </div>
+      </details>
+      <details class="side-section" id="auditSection">
+        <summary class="side-sub">What changed</summary>
+        <div class="retention pub-set history">
+          <label for="auditInput">Search what was changed, or by whom</label>
+          <input type="text" id="auditInput" autocomplete="off" aria-describedby="auditNote">
+          <p class="side-empty" id="auditNote" role="status">Open to load.</p>
+          <div id="auditList"></div>
+          <button type="button" class="small-btn" id="auditMore" hidden>Show more</button>
+        </div>
       </details>
       <details class="side-section" id="releaseSection">
         <summary class="side-sub">Release plan <span class="side-count" id="releaseCount"></span></summary>
@@ -3166,293 +3207,132 @@ channelCheckSection.addEventListener("toggle", () => {
 if (channelCheckSection.open) { channelCheckLoaded = true; loadChannelCheck(); }
 
 // --- Publishing: every publishing choice (publish/settings.py) --------------
-const PUB_CATEGORIES = [["28", "Science & Technology"], ["27", "Education"], ["22", "People & Blogs"],
-  ["24", "Entertainment"], ["25", "News & Politics"], ["26", "Howto & Style"], ["20", "Gaming"], ["10", "Music"],
-  ["1", "Film & Animation"], ["2", "Autos & Vehicles"], ["15", "Pets & Animals"], ["17", "Sports"],
-  ["19", "Travel & Events"], ["23", "Comedy"]];
-// the Claude models of decide/pricing.py, dollars per million tokens (in / out)
-const AI_MODELS = (same) => [["", same], ["claude-sonnet-5-6", "Claude Sonnet 5.6 ($2 / $10)"], ["claude-sonnet-5-5", "Claude Sonnet 5.5 ($2 / $10)"],
-  ["claude-opus-5-6", "Claude Opus 5.6 ($4 / $20)"], ["claude-opus-5-5", "Claude Opus 5.5 ($4 / $20)"],
-  ["claude-haiku-5-5", "Claude Haiku 5.5 ($0.10 / $0.50)"], ["claude-haiku-4-5", "Claude Haiku 4.5 ($1 / $5)"]];
-// [heading, [[name, kind, label, help, options]]]; kind: check | number | text | area | select
-const PUB_GROUPS = [
-  ["When videos go public", [
-    ["scheduled", "check", "Spread videos out (schedule them)", "Off: every video goes public as soon as it is uploaded."],
-    ["review_hours", "number", "Hours to wait before going public", "Hours to wait before going public; 0 = as soon as a slot is free."],
-    ["min_gap_hours", "number", "Hours between two videos", "The least time between two videos going public."],
-    ["max_per_day", "number", "Videos per day", "The most videos that go public on one day (team time)."],
-    ["shorts_per_day", "number", "Shorts per day", "Of those, the most that are Shorts on one day (team time)."],
-    ["full_per_day", "number", "Full meetings per day", "Full meetings per day."],
-    ["topic_per_day", "number", "Topic videos per day", "Topic videos per day."],
-    ["window_start_hour", "number", "Release hours from", "Earliest hour (0-23) a video goes public, in the team's time zone."],
-    ["window_end_hour", "number", "Release hours to", "Latest hour (1-24), in the team's time zone."],
-    ["shorts_after_full_hours", "number", "Hours between a full video and its Shorts", "So the link in each Short points at a video that is already public."],
-    ["max_days_ahead", "number", "Days ahead before a video waits for a person", "With no free time that soon, it is not uploaded; you press Publish."],
-  ]],
-  ["What is posted", [
-    ["shorts_per_meeting", "number", "Shorts per meeting", "The most to make; every Short must meet the quality bar below. With the reel style a meeting gets one, or two when the second is about as strong."],
-    ["shorts_min_own_score", "select", "How strict the bar for a Short is", "The score the AI gives a moment by itself, 0 to 10. A meeting without a moment that good gets no Short, and the reason is shown.",
-      [["5", "5: relaxed, a Short from most meetings"], ["6", "6: a little relaxed"], ["7", "7: strict (recommended)"], ["8", "8: very strict, only the strong ones"], ["9", "9: only the best, many meetings get none"]]],
-    ["second_reel_min_own_score", "select", "Score a second reel needs", "A meeting gets a second reel only for a moment that scored at least this.",
-      [["7", "7: more second reels"], ["8", "8 (recommended)"], ["9", "9: hardly ever a second reel"]]],
-    ["second_reel_max_gap", "number", "How far the second reel may be behind the first (points)", "0-10. With 1, a first reel of 9 allows a second one of 8 or better."],
-    ["reel_no_plan", "select", "When the AI says a meeting has no reel in it", "The AI turns a moment down when a stranger could not follow it, or when it is only news about who did what. The next best moments are tried first.",
-      [["skip", "No reel this time, and say why (recommended)"], ["plain", "Make a plain reel of the best moment, without drawings"]]],
-    ["reel_max_tries", "number", "Moments tried for one reel", "1-6. When the AI turns a moment down the next best one is tried, up to this many. Each try is one short AI call."],
-    ["reel_low_camera", "select", "When a reel hardly shows its speaker", "The camera is off, too small, or no box carries the speaker's name for sure. Warn: it is posted and marked. Hold: it waits until you have looked at it.",
-      [["warn", "Post it, with a note (recommended)"], ["hold", "Hold it for me"]]],
-    ["reel_min_on_camera_pct", "number", "Hardly shows its speaker means less than (%)", "0-100. The share of the reel in which the speaker can be seen. Reels that show the shared screen are not counted. 0 = never."],
-    ["reel_min_face_px", "number", "Smallest camera box to show in a reel (pixels)", "60-640, measured in the recording. A smaller box would be a blur when it is enlarged: the reel draws the voice instead."],
-    ["hold_nothing_kept", "check", "Hold for a person when the AI kept nothing", "The video is then the whole uncut recording. Off: it is posted like any other."],
-    ["hold_over_removed_pct", "number", "Hold for a person when more than this was cut out (%)", "0-100, 0 = never hold. The share of what was said; pauses don't count."],
-    ["hold_over_minutes", "number", "Hold for a person when the video is longer than (minutes)", "0 = never hold."],
-    ["hold_under_minutes", "number", "Hold for a person when the video is shorter than (minutes)", "0 = never hold."],
-    ["notes_hold_hours", "number", "Hours to wait for notes before the autopilot edits a meeting", "So you can add notes for the AI first. 0 = no wait; Start now skips it."],
-  ]],
-  ["How long things are kept", [
-    ["held_keep_days", "number", "Keep the videos of a meeting that waits for you (days)", "0-90. Its videos, and Shorts kept back for you, stay on the server this long whatever \"Delete finished jobs after\" says. 0 = no longer than any other finished job. Only a full disk removes them sooner, after everything else."],
-    ["reel_keep_days", "number", "Keep every Short for other apps (days)", "1-120. Each Short, its captions and its version without the YouTube card stay on the server this long after the edit, also when the meeting's own files are deleted. After that the Social buddy can't fetch it any more."],
-    ["reel_shelf_gb", "number", "Most space for kept Shorts (GB)", "1-40. When they need more, the oldest ones another app already fetched go first."],
-    ["backup_warn_hours", "number", "Warn when the last backup is older than (hours)", "0-336, 0 = never warn. A backup runs every night; it counts when it has left this server."],
-    ["autopilot_history_days", "number", "Days a finished meeting stays on the autopilot's list", "14-365. After that a posted or skipped meeting moves to a history file on the server."],
-  ]],
-  ["Words", [
-    ["title_style", "select", "Title style", "How each video is named.",
-      [["topic_first", "Topic first, then the team (recommended)"], ["meeting_date", "Meeting name and date"]]],
-    ["hashtags", "check", "Add hashtags", "Hashtags at the end of each description."],
-    ["ai_descriptions", "check", "Let the AI write long descriptions", "One AI call per video (cached): what the video covers, bullet points and takeaways, from what was said. Off = the short template summary."],
-    ["hashtags_max", "number", "Most hashtags per video", "0-15, default 10; 0 = none. YouTube ignores all hashtags when a video has more than 15. Tools and the field named in the video come first, #FloLabs is always last. YouTube shows the first 3 above the title."],
-    ["links_text", "area", "Links added to every full video's description", "Your website or socials. No < or > signs."],
-  ]],
-  ["Upload fields", [
-    ["category_id", "select", "YouTube category", "Where YouTube files the videos.", PUB_CATEGORIES],
-    ["language", "text", "Language code", "For example en or en-GB."],
-  ]],
-  ["Shorts look", [
-    ["shorts_style", "select", "Shorts style", "Reel (the speaker on white, with drawings that build up as they talk; the new look if a reel can't be made), new (hook card, cropped slides, bigger captions, HD, levelled sound), classic (today's), or alternate (new and classic in turn, logged, so the two can be compared).",
-      [["reel", "Reel: speaker on white with drawings (recommended)"], ["alternate", "Alternate new and classic"], ["new", "New"], ["classic", "Classic"]]],
-    ["shorts_hook_seconds", "number", "Hook card seconds", "How long the on-screen hook shows, large, from the first frame; 0 = none (new style)."],
-    ["shorts_top_text", "select", "Text at the top after the hook", "A small title at the top for the rest of the Short, or nothing (new style).",
-      [["title", "Small title"], ["none", "Nothing"]]],
-    ["shorts_end_line", "text", "End line", "Shown over the last 2.5 s instead of an end card; adds no length. Up to 40 characters, no < or >; empty = none (new style)."],
-    ["shorts_caption_px", "number", "Caption size (pixels)", "Caption size on the 1080-wide Short, 56-110 (new style)."],
-    ["shorts_caption_max_chars", "number", "Longest caption chunk (characters)", "16-40; captions never wrap to more than 2 lines (new style)."],
-    ["shorts_layout", "select", "Picture layout", "Auto crops to the slide or speaker, chosen per clip from the picture; fit keeps the whole meeting frame, as today (new style).",
-      [["auto", "Auto crop"], ["fit", "Whole frame"]]],
-    ["shorts_screen_zoom", "select", "Screen shares", "The whole slide 1080 wide, or a closer 960-wide crop (bigger text, cuts slide edges) (new style).",
-      [["whole_slide", "Whole slide"], ["zoom", "Zoom in"]]],
-    ["shorts_speaker_layout", "select", "Speaker view", "Fill the whole vertical frame, or a 4:5 panel over a blurred copy (new style).",
-      [["full", "Fill the frame"], ["panel", "Panel"]]],
-    ["shorts_hd", "check", "High-quality Shorts", "About 1.5x the render time, still about a minute per Short (new style)."],
-    ["shorts_trim_pauses", "check", "Shorten pauses", "Shorten pauses inside a Short (new style)."],
-    ["shorts_max_pause_s", "number", "Longest pause (seconds)", "A pause longer than this (0.3-2) is shortened to 0.2 s, and to this length at the start and the end of the Short."],
-    ["shorts_long", "check", "Longer Shorts", "Let a high-quality moment (score 8+, stands alone 8+) that needs more than 60 s run as a long Short. Everything else stays within 60 s."],
-    ["shorts_long_max_seconds", "number", "Longest long Short (seconds)", "End card included (61-180)."],
-    ["shorts_end_card", "check", "End card", "Close each Short (new style) with a card pointing to the full meeting video. Counts against the Shorts maximum length."],
-    ["shorts_end_card_seconds", "number", "End card seconds", "How long the end card shows (0-6)."],
-  ]],
-  ["Sound", [
-    ["shorts_loudness", "check", "Level the sound of Shorts", "Level each Short's sound to the loudness target (new style)."],
-    ["full_loudness", "check", "Level the sound of full videos", "Level the meeting sound to the loudness target (intro and outro keep their own level)."],
-    ["loudness_target_lufs", "number", "Loudness target (LUFS)", "-23 to -10. YouTube plays videos at about -14 and turns louder ones down."],
-    ["audio_denoise", "check", "Reduce background noise", "Light noise reduction on new-style Shorts (Zoom already reduces noise; try it on a few first)."],
-  ]],
-  ["Full video look", [
-    ["full_hd", "check", "High-quality full videos", "About 2x the render time (a 2-hour meeting can take over an hour longer)."],
-    ["full_hook_overlay", "check", "Topic over the start of the highlights reel", "Show the topic large over the first 3 s of the highlights reel at the start of the full video."],
-  ]],
-  ["Thumbnails", [
-    ["thumbnail_mode", "select", "Custom thumbnails for full videos", "Off: YouTube picks. Test: half get ours, half YouTube's (fair split per team, recorded per video). Custom: all get ours.",
-      [["test", "Test: half and half (recommended)"], ["custom", "Custom for all"], ["off", "Off"]]],
-    ["thumbnail_shorts", "check", "Thumbnails on Shorts too", "Set a custom thumbnail on Shorts once YouTube has finished processing them (new in the API, unproven)."],
-    ["thumbnail_faces", "check", "Allow faces", "Allow a camera or gallery frame (people's faces) when the moment has no shared screen; off = a text card in the team's colour."],
-    ["thumbnail_label", "check", "Add a short label", "A 2-5 word label (from the checked title or hook) and the team chip on the thumbnail."],
-    ["thumbnail_design", "select", "Thumbnail design", "Smart: a real frame when the recording has a good one (slides, demos, hardware), otherwise a designed card with an illustration. Frame only: real frames only, no good frame = YouTube's own picture. Card only: always a designed card.",
-      [["smart", "Smart: frame or designed card (recommended)"], ["frame_only", "Real frames only"], ["card_only", "Designed cards only"]]],
-    ["thumbnail_ai", "check", "Let the AI design cards for videos without a good frame", "One short AI call per card (about a cent); the words must come from the video and are checked like a title. Off = a card from the topic title."],
-  ]],
-  ["Caption tracks", [
-    ["captions_full", "check", "Caption track for full videos", "Our own English caption track from the kept transcript. Needs the reconnect; 400 quota units each."],
-    ["captions_shorts", "check", "Caption track for Shorts", "Shorts already have burned-in captions; 400 units each."],
-  ]],
-  ["Translations", [
-    ["translations", "check", "Translate titles and descriptions", "Sent with the upload, one AI call per video. YouTube's rules require your consent to add translations."],
-    ["translation_languages", "text", "Languages", "1-10 codes separated by commas (es, pt, hi, id, ja, de = Spanish, Portuguese, Hindi, Indonesian, Japanese, German); not the video's own language. Review after 8 weeks."],
-  ]],
-  ["Playlists", [
-    ["playlists", "check", "Team playlists for full videos", "Each public full video goes into its team's playlist, created on first use, added when the video goes public. Needs the reconnect; 50 units per add."],
-    ["playlist_shorts", "check", "Team Shorts playlists", "Also keep a Shorts playlist per team."],
-    ["playlist_cuts", "check", "Team topic-cut playlists", "Also keep a topic-cuts playlist per team."],
-    ["playlist_full_template", "text", "Full-meetings playlist name", "Must contain {series} once (the team name); no < or >."],
-    ["playlist_shorts_template", "text", "Shorts playlist name", "Must contain {series} once (the team name); no < or >."],
-    ["playlist_cuts_template", "text", "Topic-cuts playlist name", "Must contain {series} once (the team name); no < or >."],
-  ]],
-  ["Private things said aloud", [
-    ["privacy_mode", "select", "Lines a company would not say in public", "Looked for in every meeting, by the AI and by rules. Cut: they are taken out of the videos, captions, titles and descriptions. Only tell me: they stay in and are listed on the job's page. Off: nobody looks.",
-      [["cut", "Cut them out (recommended)"], ["warn", "Leave them in, only tell me"], ["off", "Don't look for them"]]],
-    ["privacy_unsure", "select", "When a line may be private, but it is not sure", "Hold: the meeting waits until you have answered, and the line stays out of the highlights and Shorts. Cut: it is taken out like the others. Let through: it stays in and is listed.",
-      [["hold", "Hold the meeting for me (recommended)"], ["cut", "Cut it out"], ["keep", "Let it through"]]],
-    ["privacy_clients", "check", "Private: clients", "A client in trouble, or what a named client said, wants or pays."],
-    ["privacy_money", "check", "Private: money", "Every amount of money, and budgets, debts and invoices. Public prices are cut as well, because a rule can't tell them apart."],
-    ["privacy_pay", "check", "Private: pay", "What a person earns or asks for."],
-    ["privacy_health", "check", "Private: health and private life", "Somebody's health or family matters."],
-    ["privacy_people", "check", "Private: complaints about a person", "Also how well somebody works."],
-    ["privacy_secrets", "check", "Private: passwords and keys", "A password, key, code or login read out loud."],
-    ["privacy_contacts", "check", "Private: addresses and phone numbers", "Email and home addresses, phone numbers."],
-    ["privacy_asked", "check", "Private: what somebody asks not to share", "\"Don't share this\", \"off the record\". The lines around it are shown to you, as they may be what was meant."],
-    ["private_words", "area", "Your own private words", "Names of clients and projects, separated by commas or lines. A sentence with one of them is private, and none of them stands in a title or description. Kept on the server only."],
-    ["privacy_margin_s", "number", "Seconds cut away around a private line", "0-2. The times of words are estimates; a little more on both sides makes sure no half word is left."],
-  ]],
-  ["Second opinion on reels", [
-    ["critic_mode", "select", "A second AI that judges every reel before it is made", "It reads only what a stranger would hear and see. Advise: its verdict is shown beside the reel, nothing else happens. Decide: a reel it turns down is cut tighter or replaced by the next best moment, and a topic cut with a bad start is not made. Off: nobody asks it.",
-      [["advise", "Advise only (recommended to start with)"], ["decide", "Let it decide"], ["off", "Off"]]],
-    ["critic_pass_pct", "number", "Marks a reel needs (%)", "0-100. The share of all marks, weighted as below."],
-    ["critic_min_part", "number", "Lowest mark for the opening, standing alone and the payoff", "0-4. Under this in one of the three it does not pass, whatever the total."],
-    ["critic_weight_opening", "number", "Weight: the first two seconds", "0-100. How much each mark counts; only the proportions matter."],
-    ["critic_weight_alone", "number", "Weight: makes sense without the meeting", "0-100."],
-    ["critic_weight_payoff", "number", "Weight: gets to its point", "0-100."],
-    ["critic_weight_takeaway", "number", "Weight: something to take away", "0-100."],
-    ["critic_weight_concrete", "number", "Weight: an example, a number, an object", "0-100."],
-    ["critic_max_calls", "number", "Most second opinions per meeting", "Reels and topic cuts together. Each costs about a cent or less."],
-  ]],
-  ["Your ratings of the reels", [
-    ["use_ratings", "check", "Show the AI which reels you liked", "The last reels you called good and not good go along when it picks the moments of a new meeting. Only from meetings that may be shared."],
-    ["ratings_examples", "number", "How many of each", "0-10. Good ones and not good ones."],
-    ["ratings_for_critic", "number", "Rated reels before the second opinion may be trusted", "5-500. From then on the page offers to let it decide, when it judges much like you."],
-    ["ratings_agree_pct", "number", "Much like you means it agreed on (%)", "50-100. The share of the reels you rated."],
-  ]],
-  ["Where the cuts are made", [
-    ["cut_search_s", "number", "How far a cut may move to a quiet spot (seconds)", "0-1. The times in a transcript are estimates, so each cut looks for the quietest spot this near, and no word is cut in half. 0 = cut exactly at the transcript's times."],
-    ["cut_lead_in_s", "number", "Quiet kept before and after speech (seconds)", "0-0.4. A kept part starts this long before the voice and ends as long after it."],
-    ["reel_cut_search_s", "number", "The same between two words inside a reel (seconds)", "0-0.3. Word times are measured there, so a cut needs to move less. 0 = not at all."],
-    ["reel_cut_min_confidence", "number", "How sure a word's time must be to cut beside it", "0-1. Where the measurement is less sure, the cut goes to the end of the sentence."],
-  ]],
-  ["Checks", [
-    ["checks_on", "check", "Check every finished video", "It is looked at and listened to by the program before it can go out: black or still picture, missing sound, loudness, captions, cuts through a word, the kind of file."],
-    ["check_failed_short", "select", "When a Short is faulty", "Black picture, empty first frame, missing sound, or (where pauses are shortened) a pause between two words over the limit below. It is always made once more in the new look first; this is what happens when that is faulty too.",
-      [["drop", "Throw it away and say so (recommended)"], ["next", "Throw it away and try the next best moment (reels only)"], ["hold", "Keep it back for me"], ["warn", "Post it, with a note"]]],
-    ["check_failed_long", "select", "When a full or topic video is faulty", "Black picture or missing sound that the recording itself does not have, or a wrong kind of file. Anything smaller is only a note and never stops a video.",
-      [["hold", "Hold it for me (recommended)"], ["warn", "Post it, with a note"]]],
-    ["check_black_s", "number", "Longest black picture (seconds)", "0.1-30. In a Short or topic video."],
-    ["check_full_black_s", "number", "Longest black picture in a full video (seconds)", "1-600. Only about every tenth second of it is looked at."],
-    ["check_frozen_s", "number", "Longest picture that does not move (seconds)", "1-60. Only a note; a slide that is being talked about in a long video does not count."],
-    ["check_gap_s", "number", "Longest time without a voice (seconds)", "0.5-30. A longer pause between two words of a Short is a fault when \"Shorten pauses\" is on; at its start or end, and in a long video, it is only a note."],
-    ["check_loudness_lu", "number", "How far a Short may be off the chosen loudness (LU)", "0.5-10."],
-    ["check_loudness_long_lu", "number", "How far a full or topic video may be off (LU)", "0.5-20. They are levelled together, so a quiet topic may differ."],
-    ["check_peak_db", "number", "Loudest peak allowed (dB)", "-6 to 3."],
-    ["check_caption_min_s", "number", "Shortest time a caption shows (seconds)", "0.1-2. Shorter ones are first joined or held longer."],
-    ["check_caption_cps", "number", "Most characters a second in a caption", "10-60."],
-    ["check_caption_pct", "number", "Captions that may be quicker than that (%)", "0-100. Some people talk fast."],
-    ["check_split_words_pct", "number", "Cuts that may go through a word (%)", "0-100. More than this is noted."],
-  ]],
-  ["What the AI may cost", [
-    ["ai_monthly_cap_on", "check", "Limit per month", "Off: no limit per month."],
-    ["ai_monthly_cap_usd", "number", "AI limit per month ($)", "At the limit no new meeting is started until the next month; one that is being edited is finished. Raising it asks for a yes."],
-    ["ai_daily_cap_on", "check", "Limit per day", "Off: no limit per day."],
-    ["ai_daily_cap_usd", "number", "AI limit per day ($)", "At the limit new meetings wait until midnight, the team's time."],
-    ["ai_meeting_cap_on", "check", "Limit per meeting", "Off: no limit per meeting."],
-    ["ai_meeting_cap_usd", "number", "AI limit per meeting ($)", "A meeting is always finished. Close to this limit it goes without the extras: first the second opinion, then designed thumbnail cards and translations, then long descriptions."],
-    ["ai_near_cap_pct", "number", "Extras stop from (% of a limit)", "0-100. At this share the second opinion stops; the other extras follow one by one until the limit."],
-    ["ai_model", "select", "AI model that cuts the meetings", "It decides what is kept, scores the moments and writes the chapters. By far the most of the cost.", AI_MODELS("As set up on the server")],
-    ["reel_model", "select", "AI model that plans the reels", "What to keep of a reel and what to draw.", AI_MODELS("The same as above")],
-    ["critic_model", "select", "AI model for the second opinion", "Another model than the one that chose sees other things.", AI_MODELS("The same as the one that cuts")],
-    ["texts_model", "select", "AI model for descriptions, cards and translations", "Used when a video is uploaded.", AI_MODELS("The same as the one that cuts")],
-  ]],
-  ["Private meetings", [
-    ["pull_back_days", "number", "Take down videos posted in the last (days)", "0-3650, 0 = no limit. A video of a meeting that is now on the never-post list, or of a team set to Never, is made private when it went up within this many days. An older one is listed at the top of the Autopilot panel for you to make private."],
-  ]],
-  ["Teams", [
-    ["series_mode", "select", "Teams that post", "Allow list: a meeting from a team that isn't in the Teams list waits for you. Allow all: every team posts unless it is on the never-post list.",
-      [["allow_list", "Only teams on the list (recommended)"], ["allow_all", "Every team"]]],
-    ["series_archive_privacy", "select", "Archive teams", "The full meeting uploaded unlisted (no Shorts, no topic cut, no playlists), or nothing processed at all.",
-      [["unlisted", "Upload unlisted"], ["skip", "Skip"]]],
-  ]],
-  ["Topic cuts", [
-    ["topic_cuts", "check", "Make topic cuts", "A 5-20 minute single-topic video from the meeting's best chapter, posted on the release plan."],
-    ["topic_cuts_per_meeting", "number", "Topic cuts per meeting", "0-3; 0 = none. Each adds a few minutes of rendering."],
-    ["topic_min_minutes", "number", "Shortest cut (minutes)", "2-30, less than the longest."],
-    ["topic_max_minutes", "number", "Longest cut (minutes)", "5-40; also caps the render time."],
-    ["topic_min_score", "number", "Lowest best-moment score", "0-10. Only make a cut when its best moment scored at least this (the AI's score)."],
-    ["topic_cold_open", "check", "Open on the best moment", "The cut opens on its best 15-40 seconds, then a title card, then the topic from its start."],
-    ["topic_front_door", "check", "Topic cut goes first", "The topic cut goes public first and tells subscribers; the full meeting follows a few hours later without a notification."],
-    ["shorts_link_target", "select", "Where Shorts link to", "A Short whose clip is inside a topic cut links to the cut; otherwise to the full meeting at that time.",
-      [["topic", "The topic cut when there is one"], ["full", "Always the full meeting"]]],
-  ]],
-  ["Views", [
-    ["views_pull", "check", "Read view counts daily", "Once a day, read the view, like and comment counts of the channel's videos (1 quota unit per 50 videos)."],
-    ["views_include_other", "check", "Include older videos", "Also count videos the app didn't upload, so older hits show as a baseline."],
-    ["views_watch_time", "check", "Watch time", "Engaged views, watch time and average view duration per video. Works after you reconnect YouTube with the analytics permission."],
-    ["views_rankings", "check", "Rankings and suggestions", "Show which teams, topics, formats and Short styles do best. Turn on only after YouTube accepts the derived-metrics amendment."],
-  ]],
-  ["YouTube quota", [
-    ["quota_daily_units", "number", "Daily quota (units)", "1000-1000000: the Google Cloud project's daily YouTube quota (shared units, not the upload calls)."],
-    ["quota_reserve_units", "number", "Quota kept in reserve (units)", "0-9000 and below the daily quota. Kept free each day for read-backs, the channel check and recovering cut-off uploads; thumbnails, captions and playlists stop when only this much is left."],
-    ["extras_retry_days", "number", "Days a waiting extra keeps retrying", "1-30. How long a waiting thumbnail, caption track or playlist add retries (or waits for the reconnect) before it is shown as given up."],
-  ]],
-  ["Buddy hub", [
-    ["buddy_link_minutes", "number", "Reel download link lasts (minutes)", "1-60. How long the link the Social buddy gets for a reel keeps working."],
-    ["buddy_excerpt_chars", "number", "Words sent with a reel (characters)", "100-1500. The most of what is said in the reel that goes along with it."],
-    ["buddy_list_limit", "number", "Reels in a list", "1-100. How many reels a list answers with when the buddy names no number."],
-    ["buddy_register_minutes", "number", "Retry joining the hub every (minutes)", "1-120. While the hub is unreachable the Editor keeps working and tries again this often."],
-    ["buddy_rejoin_minutes", "number", "Join the hub again every (minutes)", "5-1440. While it is joined the Editor says hello again this often, in case the hub lost its list."],
-    ["buddy_events_seconds", "number", "Send hub events every (seconds)", "1-300. How often the news that a reel went up is sent to the hub."],
-    ["buddy_accept_notes", "check", "Let other buddies leave notes for the AI", "When on, the Growth buddy can add a note that steers the edits (shown under Instructions for the AI, with its name). Off: such notes are refused."],
-    ["buddy_notes_max", "number", "Most notes from other buddies kept", "1-100. When there are more, the oldest go first."],
-    ["buddy_stats_days", "number", "Days of daily numbers shared", "1-365. How many days of daily views the Growth buddy can read."],
-    ["buddy_stats_limit", "number", "Videos in a stats list", "1-500. How many videos a stats list answers with when the buddy names no number."],
-    ["buddy_meeting_topics", "number", "Topics listed per meeting", "1-30. The most topics shared for one meeting."],
-    ["buddy_share_speaker_names", "check", "Share the names of the people who spoke", "Off: other buddies only learn how many people spoke, and no name is kept once the meeting's files are gone. On: the names go along, so the Growth buddy can show results by speaker."],
-    ["buddy_usage_minutes", "number", "Tell the hub what the AI cost every (minutes)", "1-1440. Only the model, the numbers and the job's id go along."],
-    ["buddy_share_archive_reels", "check", "Share the Shorts of Archive teams", "A team set to Archive goes on YouTube unlisted. Off: its Shorts are not given to the Social buddy, which posts in public. On: they are."],
-  ]],
-];
+// The page is drawn from GET /settings/registry (core/registry.py): names, help, limits and
+// choices are written there, never here.
 const pubSection = document.getElementById("pubSection");
 const pubForm = document.getElementById("pubForm");
-let pubDefaults = null;
+const pubSearch = document.getElementById("pubSearch");
+const pubShow = document.getElementById("pubShow");
+const pubFound = document.getElementById("pubFound");
+let pubSettings = [];
+let pubSeen = {}; // the values as they were loaded: only what differs from them is saved
 let pubStatus = null;
+try { pubShow.value = localStorage.getItem("hc_settings_show") === "all" ? "all" : "basic"; } catch (e) { /* basic */ }
 
 function pubInput(name) { return document.getElementById("pub_" + name); }
+function sameValue(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
 
-function pubFill(values) {
-  PUB_GROUPS.forEach(([, fields]) => fields.forEach(([name, kind]) => {
-    const el = pubInput(name);
-    if (!el || !(name in values)) return;
-    if (kind === "check") { el.checked = !!values[name]; return; }
-    // a number that was set elsewhere (by chat) may not be among the choices
-    if (kind === "select" && ![...el.options].some((o) => o.value === String(values[name]))) {
-      const own = sideEl("option", "", String(values[name])); own.value = String(values[name]); el.appendChild(own);
-    }
-    el.value = values[name];
-  }));
+function pubKind(s) {
+  if (s.type === "bool") return "check";
+  if (s.type === "str_list") return "list";
+  if (s.type === "choice" || s.suggested) return "select";
+  if (s.type === "text") return "area";
+  return s.type === "int" || s.type === "float" ? "number" : "text";
 }
 
-function pubBuild() {
-  pubForm.textContent = "";
-  PUB_GROUPS.forEach(([heading, fields]) => {
-    pubForm.appendChild(sideEl("h4", "", heading));
-    fields.forEach(([name, kind, label, help, options]) => {
-      const box = sideEl("div", "pub-field" + (kind === "check" ? " pub-check" : ""));
-      const id = "pub_" + name;
-      let el;
-      if (kind === "select") {
-        el = sideEl("select");
-        options.forEach(([v, t]) => { const o = sideEl("option", "", t); o.value = v; el.appendChild(o); });
-      } else if (kind === "area") {
-        el = sideEl("textarea"); el.rows = 3; el.maxLength = name === "private_words" ? 5000 : 1000; el.spellcheck = false;
-      } else {
-        el = sideEl("input"); el.type = kind === "check" ? "checkbox" : kind;
-        if (kind === "number") { el.step = "any"; el.inputMode = "decimal"; }
-      }
-      el.id = id;
-      const lab = sideEl("label");
-      lab.htmlFor = id;
-      if (kind === "check") { lab.appendChild(el); lab.append(label); box.appendChild(lab); }
-      else { lab.textContent = label; box.append(lab, el); }
-      const note = sideEl("p", "pub-help", help);
-      el.setAttribute("aria-describedby", id + "_help"); note.id = id + "_help";
-      box.appendChild(note);
-      pubForm.appendChild(box);
+function pubRead(s) {
+  const el = pubInput(s.key), kind = pubKind(s);
+  if (kind === "check") return el.checked;
+  if (kind === "list") return [...el.querySelectorAll("input:checked")].map((box) => box.value);
+  const text = el.value;
+  if (s.type === "int" || s.type === "float") return text.trim() === "" ? null : Number(text);
+  if (s.type === "int_list") return text.split(",").map((part) => part.trim()).filter(Boolean).map(Number);
+  return kind === "area" ? text.replace(/\r\n/g, "\n") : text;
+}
+
+function pubWrite(s, value) {
+  const el = pubInput(s.key), kind = pubKind(s);
+  if (kind === "check") { el.checked = !!value; return; }
+  if (kind === "list") { el.querySelectorAll("input").forEach((box) => { box.checked = value.includes(box.value); }); return; }
+  // a number that was set elsewhere (by chat) may not be among the choices
+  if (kind === "select" && ![...el.options].some((o) => o.value === String(value))) {
+    const own = sideEl("option", "", String(value)); own.value = String(value); el.appendChild(own);
+  }
+  el.value = Array.isArray(value) ? value.join(", ") : value;
+}
+
+function pubFill(values) {
+  pubSettings.forEach((s) => { if (s.key in values) pubWrite(s, values[s.key]); });
+}
+
+// what the form shows after pubFill, so that rounding or line ends never look like a change
+function pubRemember(values) {
+  pubFill(values);
+  pubSettings.forEach((s) => { if (s.key in values) pubSeen[s.key] = { value: values[s.key], shown: pubRead(s) }; });
+}
+
+function pubField(s) {
+  const kind = pubKind(s), id = "pub_" + s.key;
+  const box = sideEl("div", "pub-field" + (kind === "check" ? " pub-check" : kind === "list" ? " pub-list" : ""));
+  box.dataset.key = s.key;
+  let el;
+  if (kind === "list") {
+    el = sideEl("fieldset");
+    el.appendChild(sideEl("legend", "", s.label));
+    s.choices.forEach((c) => {
+      const lab = sideEl("label"), tick = sideEl("input");
+      tick.type = "checkbox"; tick.value = c.value;
+      lab.append(tick, c.label); el.appendChild(lab);
     });
+  } else if (kind === "select") {
+    el = sideEl("select");
+    (s.choices || s.suggested).forEach((c) => { const o = sideEl("option", "", c.label); o.value = c.value; el.appendChild(o); });
+  } else if (kind === "area") {
+    el = sideEl("textarea"); el.rows = 3; el.spellcheck = false;
+  } else {
+    el = sideEl("input"); el.type = kind === "check" ? "checkbox" : kind;
+    if (kind === "number") { el.step = "any"; el.inputMode = "decimal"; el.min = s.min; el.max = s.max; }
+  }
+  if (s.max_length && kind !== "select") el.maxLength = s.max_length;
+  el.id = id;
+  if (kind === "list") box.appendChild(el);
+  else {
+    const lab = sideEl("label");
+    lab.htmlFor = id;
+    if (kind === "check") { lab.append(el, s.label); box.appendChild(lab); }
+    else { lab.textContent = s.label; box.append(lab, el); }
+  }
+  const note = sideEl("p", "pub-help", s.help);
+  note.id = id + "_help"; el.setAttribute("aria-describedby", note.id);
+  box.appendChild(note);
+  if (s.changed) box.appendChild(sideEl("p", "pub-help", `Last changed ${new Date(s.changed.at).toLocaleString()} ${s.changed.by}.`));
+  return box;
+}
+
+// "Basic" leaves out the technical ones that nobody changed; a search looks through all of them
+function pubFilter() {
+  const words = pubSearch.value.toLowerCase().split(/\s+/).filter(Boolean);
+  let shown = 0, left = 0;
+  pubSettings.forEach((s) => {
+    const text = [s.label, s.help, s.group, s.key.replace(/_/g, " "), ...s.aliases].join(" ").toLowerCase();
+    const show = words.length ? words.every((w) => text.includes(w))
+      : pubShow.value === "all" || !s.advanced || !sameValue(s.value, s.default);
+    const box = pubForm.querySelector(`[data-key="${s.key}"]`);
+    if (box) box.hidden = !show;
+    if (show) shown += 1; else left += 1;
+  });
+  pubForm.querySelectorAll("h4").forEach((head) => {
+    let any = false;
+    for (let el = head.nextElementSibling; el && el.tagName !== "H4"; el = el.nextElementSibling) {
+      if (el.dataset.key && !el.hidden) any = true;
+    }
+    head.hidden = !any;
+  });
+  pubFound.textContent = words.length ? (shown ? `${shown} found.` : "No setting with these words.")
+    : left ? `${left} technical settings are not shown.` : "";
+}
+pubSearch.addEventListener("input", pubFilter);
+pubShow.addEventListener("change", () => {
+  try { localStorage.setItem("hc_settings_show", pubShow.value); } catch (e) { /* not important */ }
+  pubFilter();
+});
+
+function pubBuild(body) {
+  pubSettings = body.settings;
+  pubForm.textContent = "";
+  body.groups.forEach((group) => {
+    pubForm.appendChild(sideEl("h4", "", group));
+    pubSettings.filter((s) => s.group === group).forEach((s) => pubForm.appendChild(pubField(s)));
   });
   const actions = sideEl("div", "pub-actions");
   const save = sideEl("button", "small-btn", "Save"); save.type = "button"; save.id = "pubSave";
@@ -3462,14 +3342,37 @@ function pubBuild() {
   pubForm.appendChild(actions);
   save.addEventListener("click", savePublishing);
   reset.addEventListener("click", () => {
-    if (!pubDefaults) return;
-    // The links, language and category are the owner's own content, not a
-    // recommendation, so resetting the schedule must not wipe them.
-    const keep = ["links_text", "private_words", "language", "category_id", "series_mode", "translation_languages", "shorts_end_line",
-      "playlist_full_template", "playlist_shorts_template", "playlist_cuts_template"];
-    pubFill(Object.fromEntries(Object.entries(pubDefaults).filter(([k]) => !keep.includes(k))));
-    pubStatus.textContent = "Recommended settings filled in (your links, language and category are kept). Press Save to keep them.";
+    // your own words and the decisions about who may post what are no recommendation
+    pubFill(Object.fromEntries(pubSettings.filter((s) => !s.own_words).map((s) => [s.key, s.default])));
+    pubStatus.textContent = "Recommended settings filled in (your own words, teams and visibility are kept). Press Save to keep them.";
   });
+  pubSeen = {};
+  pubRemember(Object.fromEntries(pubSettings.map((s) => [s.key, s.value])));
+  pubFilter();
+}
+
+// Sends only these changes, each with the value it had on this page. Asks when the server
+// wants a yes. {ok, body} or {ok: false, text, body}.
+async function changeSettings(changes, expected) {
+  let res, body;
+  const send = async (yes) => {
+    res = await fetch("/publishing/settings" + (yes ? "?confirmed=true" : ""), {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ changes, expected }),
+    });
+    body = await res.json().catch(() => ({}));
+  };
+  try {
+    await send(false);
+    if (res.status === 409 && body.needs_yes) {
+      if (!window.confirm(`Please check:\n\n${body.needs_yes.join("\n")}\n\nSave this?`)) return { ok: false, text: "Nothing was saved.", body: {} };
+      await send(true);
+    }
+  } catch (e) {
+    return { ok: false, text: "Can't reach the server: " + e.message, body: {} };
+  }
+  return res.ok ? { ok: true, body } : { ok: false, text: detailText(body) || "Couldn't save.", body };
 }
 
 // EP3: under the Caption tracks, Playlists and Views groups, "Reconnect to turn on ..."
@@ -3513,62 +3416,53 @@ async function pubDecorate() {
 }
 
 async function loadPublishing() {
-  if (!pubStatus) pubBuild();
-  pubDecorate();
   let res, body;
   try {
-    res = await fetch("/publishing/settings");
+    res = await fetch("/settings/registry");
     body = await res.json().catch(() => ({}));
   } catch (e) {
-    pubStatus.textContent = "Can't reach the server: " + e.message;
+    pubFound.textContent = "Can't reach the server: " + e.message;
     return;
   }
-  if (!res.ok) { pubStatus.textContent = detailText(body) || "Couldn't load the settings."; return; }
-  pubDefaults = body.defaults;
-  pubFill(body.settings);
+  if (!res.ok) { pubFound.textContent = detailText(body) || "Couldn't load the settings."; return; }
+  pubBuild(body);
   pubStatus.textContent = body.warning || "";
+  pubDecorate();
 }
 
 async function savePublishing() {
-  const changes = {};
-  PUB_GROUPS.forEach(([, fields]) => fields.forEach(([name, kind]) => {
-    const el = pubInput(name);
-    if (kind === "check") changes[name] = el.checked;
-    else if (kind === "number" || (pubDefaults && typeof pubDefaults[name] === "number")) changes[name] = el.value.trim() === "" ? null : Number(el.value);
-    else changes[name] = el.value;
-  }));
-  let res, body;
-  const send = async (yes) => {
-    res = await fetch("/publishing/settings" + (yes ? "?confirmed=true" : ""), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(changes),
-    });
-    body = await res.json().catch(() => ({}));
-  };
-  try {
-    await send(false);
-    // an AI limit was raised or switched off: only with a yes
-    if (res.status === 409 && body.needs_yes) {
-      if (!window.confirm(`The AI may then cost more:\n\n${body.needs_yes.join("\n")}\n\nSave this?`)) {
-        pubStatus.textContent = "Nothing was saved.";
-        return;
-      }
-      await send(true);
-    }
-  } catch (e) {
-    pubStatus.textContent = "Can't reach the server: " + e.message;
+  const changes = {}, expected = {};
+  pubSettings.forEach((s) => {
+    const value = pubRead(s);
+    if (sameValue(value, pubSeen[s.key].shown)) return;
+    changes[s.key] = value; expected[s.key] = pubSeen[s.key].value;
+  });
+  if (!Object.keys(changes).length) { pubStatus.textContent = "Nothing was changed."; return; }
+  const done = await changeSettings(changes, expected);
+  if (!done.ok) {
+    pubStatus.textContent = done.text;
+    // somebody else was first: show what it is now, and leave the other edits as they are
+    if (done.body.keys) pubRemember(Object.fromEntries(done.body.keys.map((k) => [k, done.body.settings[k]])));
     return;
   }
-  if (!res.ok) { pubStatus.textContent = detailText(body) || "Couldn't save."; return; }
-  pubFill(body.settings);
-  pubStatus.textContent = "Saved" + (body.warning ? ". " + body.warning : "");
+  const settings = done.body.settings;
+  pubSettings.forEach((s) => { s.value = settings[s.key]; });
+  pubRemember(settings);
+  pubFilter();
+  pubStatus.textContent = "Saved" + (done.body.warning ? ". " + done.body.warning : "");
+  settingsChanged(settings);
+}
+
+// other parts of the page that show a setting
+function settingsChanged(settings) {
   // the open publish panel describes the plan as it is now
   if (publishOptions && publishOptions.release) {
-    publishOptions.release.scheduled = !!body.settings.scheduled;
-    publishOptions.release.review_hours = body.settings.review_hours;
+    publishOptions.release.scheduled = !!settings.scheduled;
+    publishOptions.release.review_hours = settings.review_hours;
     updatePublishButton();
   }
+  if (choicesSection.open) loadChoices();
+  if (auditSection.open) loadAudit();
 }
 
 try { pubSection.open = localStorage.getItem("hc_side_pubSection") === "open"; } catch (e) { /* closed */ }
@@ -3577,6 +3471,159 @@ pubSection.addEventListener("toggle", () => {
   if (pubSection.open) loadPublishing();
 });
 if (pubSection.open) loadPublishing();
+
+// --- Your choices: the decisions that are the owner's (owner_choice) --------
+const choicesSection = document.getElementById("choicesSection");
+const choicesList = document.getElementById("choicesList");
+const choicesNote = document.getElementById("choicesNote");
+
+async function loadChoices(said) {
+  let res, body;
+  try {
+    res = await fetch("/settings/registry");
+    body = await res.json().catch(() => ({}));
+  } catch (e) {
+    choicesNote.textContent = "Can't reach the server: " + e.message;
+    return;
+  }
+  if (!res.ok) { choicesNote.textContent = detailText(body) || "Couldn't load your choices."; return; }
+  showChoices(body, said);
+}
+
+function showChoices(body, said) {
+  document.getElementById("choicesCount").textContent = body.to_decide ? `· ${body.to_decide} to decide` : "";
+  choicesNote.textContent = said || (body.to_decide ? "" : "You have made all of them. You can change each one at any time.");
+  choicesList.textContent = "";
+  const mine = body.settings.filter((s) => s.owner_choice);
+  [...mine.filter((s) => !s.chosen), ...mine.filter((s) => s.chosen)].forEach((s) => choicesList.appendChild(choiceRow(s)));
+}
+
+function choiceRow(s) {
+  const box = sideEl("div", "choice"), row = sideEl("div", "choice-row");
+  const name = sideEl("strong", "", s.label); name.id = "choice_" + s.key;
+  box.append(name, sideEl("p", "pub-help", s.help), row);
+  row.setAttribute("role", "group"); row.setAttribute("aria-labelledby", name.id);
+  const choose = async (value) => {
+    const done = await changeSettings({ [s.key]: value }, { [s.key]: s.value });
+    await loadChoices(done.ok ? `Saved: ${s.label}.` : done.text);
+    if (done.ok) { if (pubSection.open) loadPublishing(); if (auditSection.open) loadAudit(); }
+    const again = document.getElementById(name.id);
+    const button = again && again.parentElement.querySelector("button");
+    if (button) button.focus();
+  };
+  const button = (label, onClick, pressed) => {
+    const btn = sideEl("button", "small-btn", label);
+    btn.type = "button";
+    if (pressed !== undefined) btn.setAttribute("aria-pressed", String(pressed));
+    btn.addEventListener("click", onClick);
+    row.appendChild(btn);
+    return btn;
+  };
+  const offered = s.type === "bool" ? [{ value: true, label: "On" }, { value: false, label: "Off" }]
+    : s.type === "choice" ? s.choices : s.suggested;
+  if (s.type === "str_list") {
+    const names = s.choices.filter((c) => s.value.includes(c.value)).map((c) => c.label);
+    row.appendChild(sideEl("p", "pub-help", `Now: ${names.join(", ") || "none"}. Change the list under Publishing, "${s.group}".`));
+  } else if (offered && offered.length <= 5) {
+    offered.forEach((c) => button(c.label, () => choose(c.value), sameValue(c.value, s.value)));
+  } else if (offered) {
+    const pick = sideEl("select"); pick.setAttribute("aria-labelledby", name.id);
+    offered.forEach((c) => { const o = sideEl("option", "", c.label); o.value = c.value; pick.appendChild(o); });
+    pick.value = s.value;
+    row.appendChild(pick);
+    button("Save", () => choose(pick.value));
+  } else {
+    const input = sideEl("input"); input.type = "number"; input.step = "any"; input.value = s.value;
+    input.min = s.min; input.max = s.max; input.setAttribute("aria-labelledby", name.id);
+    row.append(input, sideEl("span", "", s.unit || ""));
+    button("Save", () => choose(input.value.trim() === "" ? null : Number(input.value)));
+  }
+  if (s.chosen) row.appendChild(sideEl("span", "side-empty", "Your choice"));
+  else {
+    button("Keep this", async () => {
+      try {
+        const res = await fetch("/settings/keep", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ keys: [s.key] }) });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(detailText(body) || "Couldn't save.");
+        showChoices(body, `Kept: ${s.label}.`);
+        const next = choicesList.querySelector("button");
+        if (next) next.focus();
+      } catch (e) { choicesNote.textContent = e.message; }
+    });
+  }
+  return box;
+}
+
+try { choicesSection.open = localStorage.getItem("hc_side_choicesSection") === "open"; } catch (e) { /* closed */ }
+choicesSection.addEventListener("toggle", () => {
+  try { localStorage.setItem("hc_side_choicesSection", choicesSection.open ? "open" : "closed"); } catch (e) { /* not important */ }
+  if (choicesSection.open) loadChoices();
+});
+loadChoices(); // also closed: the summary says how many are waiting
+
+// --- What changed: who changed what (GET /audit), with Undo -----------------
+const auditSection = document.getElementById("auditSection");
+const auditInput = document.getElementById("auditInput");
+const auditNote = document.getElementById("auditNote");
+const auditList = document.getElementById("auditList");
+const auditMore = document.getElementById("auditMore");
+let auditNext = null;
+let auditGen = 0;
+let auditTimer = null;
+
+async function loadAudit(more, said) {
+  const gen = ++auditGen;
+  const query = new URLSearchParams({ q: auditInput.value.trim() });
+  if (more && auditNext) query.set("before", auditNext);
+  let res, body;
+  try {
+    res = await fetch("/audit?" + query);
+    body = await res.json().catch(() => ({}));
+  } catch (e) {
+    auditNote.textContent = "Can't reach the server: " + e.message;
+    return;
+  }
+  if (gen !== auditGen) return;
+  if (!res.ok) { auditNote.textContent = detailText(body) || "Couldn't load the list."; return; }
+  if (!more) auditList.textContent = "";
+  body.changes.forEach((c) => auditList.appendChild(auditRow(c)));
+  auditNext = body.next;
+  auditMore.hidden = !auditNext;
+  auditNote.textContent = said || (auditList.children.length ? "" : auditInput.value.trim() ? "Nothing with these words." : "Nothing was changed yet.");
+}
+
+function auditRow(c) {
+  const row = sideEl("div", "side-row");
+  row.appendChild(sideEl("div", "what", c.text + (c.undo_of ? " (taken back)" : "")));
+  if (c.before !== null || c.after !== null) {
+    row.appendChild(sideEl("div", "when", `Before: ${c.before || "empty"}`));
+    row.appendChild(sideEl("div", "when", `After: ${c.after || "empty"}`));
+  }
+  row.appendChild(sideEl("div", "when", [c.when, c.by, c.reason && `because: ${c.reason}`, c.undone && "taken back since"].filter(Boolean).join(" · ")));
+  if (c.can_undo) {
+    const btn = sideButton(row, "Undo", async () => {
+      if (!window.confirm(`Take this back?\n\n${c.text}`)) return;
+      try {
+        const res = await fetch(`/audit/${encodeURIComponent(c.id)}/undo`, { method: "POST" });
+        const body = await res.json().catch(() => ({}));
+        await loadAudit(false, detailText(body) || (res.ok ? "Taken back." : "Couldn't take it back."));
+        if (res.ok) { if (pubSection.open) loadPublishing(); loadChoices(); }
+      } catch (e) { auditNote.textContent = "Can't reach the server: " + e.message; }
+    });
+    btn.setAttribute("aria-label", `Undo: ${c.text}`);
+  }
+  return row;
+}
+
+auditMore.addEventListener("click", () => loadAudit(true));
+auditInput.addEventListener("input", () => { clearTimeout(auditTimer); auditTimer = setTimeout(() => loadAudit(), 250); });
+try { auditSection.open = localStorage.getItem("hc_side_auditSection") === "open"; } catch (e) { /* closed */ }
+auditSection.addEventListener("toggle", () => {
+  try { localStorage.setItem("hc_side_auditSection", auditSection.open ? "open" : "closed"); } catch (e) { /* not important */ }
+  if (auditSection.open) loadAudit();
+});
+if (auditSection.open) loadAudit();
 
 // --- Your view of the reels (archive/ratings.py) ----------------------------
 (() => {
@@ -3604,6 +3651,7 @@ if (pubSection.open) loadPublishing();
             method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ critic_mode: "decide" }) });
           if (!res.ok) throw new Error(detailText(await res.json().catch(() => ({}))) || "Couldn't save.");
           await load();
+          if (pubSection.open) loadPublishing();
           note.textContent = "Saved. From the next meeting on it decides. You can change it under Publishing, \"Second opinion on reels\".";
         } catch (e) { note.textContent = e.message; }
       });

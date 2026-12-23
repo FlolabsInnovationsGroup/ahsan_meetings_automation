@@ -13,12 +13,14 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 
+from api import changes
 from archive import keep as archive_keep
 from autopilot import notes as ai_notes_store
+from ledger.audit import Who
 from publish import settings as publishing
 from reels import shelf
 
-from . import reels, repeats, signing, stats
+from . import outside_settings, reels, repeats, signing, stats
 from .errors import BuddyError, error_body
 from .paging import CURSOR_MOST
 from .registration import load_manifest
@@ -211,20 +213,38 @@ def _add_note(args: dict, claims: dict) -> dict:
         raise BuddyError("INVALID_INPUT", "days must be a whole number from 1 to 100.")
     team, source, note_key = _text(args, "team", 200), _text(args, "source", 64), _text(args, "note_key", 64)
     try:
-        note = ai_notes_store.add_buddy(scope, team, text, days, source or _caller(claims) or None,
-                                        keep=publishing.current().buddy_notes_max, caller=_caller(claims),
-                                        note_key=note_key)
+        note = changes.add_buddy_note(Who(_caller(claims), "program"), scope=scope, team=team, text=text, days=days,
+                                      source=source or _caller(claims) or None,
+                                      keep=publishing.current().buddy_notes_max, caller=_caller(claims), note_key=note_key)
     except ValueError as exc:
         raise BuddyError("INVALID_INPUT", str(exc)) from exc
     return {"note_id": note["note_id"], "expires_at": note["expires_at"], "replaced": note["replaced"]}
 
 
 def _remove_note(args: dict, claims: dict) -> dict:
-    return {"removed": ai_notes_store.remove_buddy(_text(args, "note_id", 64, required=True), _caller(claims))}
+    note_id, caller = _text(args, "note_id", 64, required=True), _caller(claims)
+    return {"removed": ai_notes_store.made_by(note_id, caller) and changes.delete_buddy_note(note_id, Who(caller, "program"))}
 
 
 def _list_notes(_args: dict, _claims: dict) -> dict:
     return {"notes": ai_notes_store.buddy_list()}
+
+
+def _list_settings(args: dict, _claims: dict) -> dict:
+    only = args.get("changeable_only", False)
+    if not isinstance(only, bool):
+        raise BuddyError("INVALID_INPUT", "changeable_only must be true or false.")
+    page = _paged(args, 100)
+    return _listed("settings", outside_settings.listed(page["limit"], page["cursor"], changeable_only=only))
+
+
+def _apply_setting(args: dict, claims: dict) -> dict:
+    if "value" not in args:
+        raise BuddyError("INVALID_INPUT", "value is required.")
+    return outside_settings.apply(
+        _text(args, "key", 200, required=True), args["value"], caller=_caller(claims),
+        reason=_text(args, "reason", 500, required=True), source=_text(args, "source", 64, required=True),
+        map_key=_text(args, "map_key", 200), expected={"value": args["expected_old"]} if "expected_old" in args else None)
 
 
 TOOLS = {
@@ -232,8 +252,9 @@ TOOLS = {
     "list_video_stats": _list_video_stats, "get_channel_stats": _get_channel_stats, "list_meetings": _list_meetings,
     "get_video_days": _get_video_days, "get_video_detail": _get_video_detail, "list_search_terms": _list_search_terms,
     "add_ai_note": _add_note, "remove_ai_note": _remove_note, "list_ai_notes": _list_notes,
+    "list_settings": _list_settings, "apply_setting": _apply_setting,
 }
-CHANGES = ("add_ai_note", "remove_ai_note")  # done once, however often the same call arrives
+CHANGES = ("add_ai_note", "remove_ai_note", "apply_setting")  # done once, however often the same call arrives
 
 
 @router.post("/tools/{name}")

@@ -150,11 +150,9 @@ def add_buddy(scope: str, team: str | None, text: object, days: object, source: 
     return {**_public(note), "replaced": bool(replaced)}
 
 
-def remove_buddy(note_id: str, caller: str) -> bool:
-    """A buddy takes back a note of its own; False when there is no such note of that buddy."""
-    mine = any(n.get("note_id") == note_id and (n.get("caller") or n.get("source")) == caller
-               for n in prefs.buddy_notes())
-    return mine and delete_buddy(note_id)
+def made_by(note_id: str, caller: str) -> bool:
+    """There is such a note, and this buddy left it: a buddy takes back only its own."""
+    return any(n.get("note_id") == note_id and (n.get("caller") or n.get("source")) == caller for n in prefs.buddy_notes())
 
 
 def delete_buddy(note_id: str) -> bool:
