@@ -26,6 +26,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import UTC, datetime, timedelta
@@ -41,6 +42,10 @@ from decide.reuse import Once, Shared
 
 logger = get_logger(__name__)
 
+# One question about a video at a time: the page and other programs ask for the same texts in the same
+# second, and whoever comes second reads the answer of the first instead of paying for another one.
+_ASKING = tuple(threading.Lock() for _ in range(16))
+_WRITING = threading.Lock()  # the texts of one job are in one file
 PROMPT_VERSION = "2"
 TIMEOUT_S = 150
 MOST_TRIES, TRY_AGAIN_AFTER = 3, timedelta(hours=1)  # of the same question, when its answer was no use
@@ -213,13 +218,14 @@ def _cache_read(job) -> dict:
 
 def _cache_write(job, key: str, entry: dict) -> None:
     try:
-        data = _cache_read(job)
-        data[key] = entry
-        path = _cache_path(job)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(path)
+        with _WRITING:
+            data = _cache_read(job)
+            data[key] = entry
+            path = _cache_path(job)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(path)
     except OSError as exc:
         logger.warning("long description: could not save the cache (%s)", exc)
 
@@ -248,13 +254,14 @@ def _may_ask(job, key: str, digest: str) -> bool:
 def _note_try(job, key: str, digest: str) -> None:
     path = _tried_path(job)
     try:
-        data = _read_json(path)
-        data = data if isinstance(data, dict) else {}
-        old = data.get(key) if isinstance(data.get(key), dict) else {}
-        tries = int(old.get("tries") or 0) if old.get("hash") == digest else 0
-        data[key] = {"hash": digest, "tries": tries + 1, "at": datetime.now(UTC).isoformat(timespec="seconds")}
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data), encoding="utf-8")
+        with _WRITING:
+            data = _read_json(path)
+            data = data if isinstance(data, dict) else {}
+            old = data.get(key) if isinstance(data.get(key), dict) else {}
+            tries = int(old.get("tries") or 0) if old.get("hash") == digest else 0
+            data[key] = {"hash": digest, "tries": tries + 1, "at": datetime.now(UTC).isoformat(timespec="seconds")}
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(data), encoding="utf-8")
     except OSError as exc:
         logger.warning("long description: could not note the try (%s)", exc)
 
@@ -362,6 +369,15 @@ def body_for(job, *, kind: str, index: int | None = None, title: str, team: str,
     chapters = [c for c in chapters if c and not describe._leaks(c)]
     notes = ai_notes.clean_combined(getattr(getattr(job, "options", None), "ai_notes", ""))
     key, digest = cache_key(kind, index), _hash(kind, title, team, text, chapters, notes, moments)
+    with _ASKING[int(digest, 16) % len(_ASKING)]:
+        return _body(job, key, digest, kind=kind, index=index, title=title, team=team, text=text, chapters=chapters,
+                     meeting=meeting, caller=caller, ready=ready, moments=moments, notes=notes)
+
+
+def _body(job, key: str, digest: str, *, kind: str, title: str, notes: str, **asked) -> str:
+    """The body from the cache, or a new one."""
+    from publish import describe
+
     names = describe._speaker_names(job)
     cached = _cache_read(job).get(key)
     if isinstance(cached, dict) and cached.get("hash") == digest and isinstance(cached.get("body"), str):
@@ -373,8 +389,7 @@ def body_for(job, *, kind: str, index: int | None = None, title: str, team: str,
     if not budget.allows("description", _job_id(job)):
         logger.info("long description: no room in the AI budget; %s of job %s gets the template summary", key, _job_id(job))
         return ""
-    raw = ask(job, kind=kind, title=title, team=team, text=text, chapters=chapters, meeting=meeting, caller=caller,
-              notes=notes, index=index, ready=ready, moments=moments)
+    raw = ask(job, kind=kind, title=title, notes=notes, **asked)
     body = clean_body(raw, kind=kind, title=title, names=names, notes=notes) if raw else ""
     if not body:
         logger.warning("long description: no usable AI body for %s of job %s; using the template summary",

@@ -7,6 +7,8 @@ is not paid for twice."""
 
 import json
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import anthropic
@@ -361,6 +363,22 @@ def test_the_description_made_at_the_render_is_the_one_of_the_upload(api, monkey
     deliver._cleanup(job, path, path / "none.mp4")
     assert not (path / "transcript_clean.json").exists() and longdesc.meeting_text(job, 10**6) == before
     assert "What we cover:" in describe.full_description(job) and len(api.bodies) == 1
+
+
+def test_who_asks_in_the_same_moment_reads_the_same_answer(api):
+    """The page loads the texts of a job twice when it opens, and other programs look at it too."""
+    folder()
+    job = a_job()
+
+    def slowly(text):
+        time.sleep(0.3)
+        return BODY * 2
+
+    api.answer = slowly
+    with ThreadPoolExecutor(4) as pool:
+        got = list(pool.map(lambda n: describe.topic_description(topic(), job) if n % 2 else describe.full_body(job), range(4)))
+    assert len(api.bodies) == 2 and got[0] == got[2] != "" and got[1] == got[3] and "What we cover:" in got[1]
+    assert set(json.loads((get_settings().jobs_dir / "t1" / "descriptions.json").read_text(encoding="utf-8"))) == {"full", "topic_01"}
 
 
 def test_the_plans_of_the_reels_outlive_the_clean_up_too(monkeypatch):
