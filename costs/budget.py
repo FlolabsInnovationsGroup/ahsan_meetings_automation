@@ -29,6 +29,10 @@ EXTRA_LABELS = {"critic": "the second opinion on reels", "card": "designed thumb
 SCOPES = ("meeting", "daily", "monthly")
 _WORDS = {"meeting": "for one meeting", "daily": "for today", "monthly": "for this month"}
 SETTING_LABELS = {"meeting": "AI limit per meeting", "daily": "AI limit per day", "monthly": "AI limit per month"}
+# every limit in dollars there is, by the start of its two settings (<start>_on, <start>_usd); the chat has its own share
+CAPS = {**{f"ai_{scope}_cap": label for scope, label in SETTING_LABELS.items()},
+        "chat_daily_cap": "Chat: limit per day", "chat_monthly_cap": "Chat: limit per month"}
+CAP_KEYS = frozenset(f"{cap}_{part}" for cap in CAPS for part in ("on", "usd"))
 
 
 @dataclass
@@ -157,10 +161,9 @@ def loosened(before, after) -> list[str]:
     """In plain words, which limits these new settings raise or switch off (a person
     has to say yes to that; lowering needs no yes)."""
     found = []
-    for scope in SCOPES:
-        old = getattr(before, f"ai_{scope}_cap_usd") if getattr(before, f"ai_{scope}_cap_on") else None
-        new = getattr(after, f"ai_{scope}_cap_usd") if getattr(after, f"ai_{scope}_cap_on") else None
-        name = SETTING_LABELS[scope]
+    for cap, name in CAPS.items():
+        old = getattr(before, f"{cap}_usd") if getattr(before, f"{cap}_on") else None
+        new = getattr(after, f"{cap}_usd") if getattr(after, f"{cap}_on") else None
         if old is not None and new is None:
             found.append(f"{name}: no limit any more (it was ${old:.2f})")
         elif old is not None and new > old:

@@ -1,0 +1,348 @@
+"""The nine tools of the chat: what the model may ask for, over one console or several. Reading tools live here; a change
+goes through `chat.Chat`, which decides about the yes."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+from .console import PAGE_ROWS, Console, Who
+from .errors import BuddyError
+
+MAX_ROWS = 50
+MAX_CHARS = 6000  # about 2,000 tokens of JSON
+LONG_TEXT = 1500
+PRIVATE_TITLE = "a new team's meeting (open Needs you to see it)"
+
+
+@dataclass(frozen=True)
+class Member:
+    """A buddy the chat can work with. `summary`: one line for the model, what it does. `words`: other names a person
+    uses for it."""
+
+    id: str
+    name: str
+    summary: str = ""
+    page_url: str = ""
+    words: tuple[str, ...] = ()
+
+
+class Backend(Protocol):
+    def members(self) -> Sequence[Member]: ...
+
+    def call(self, member: str, tool: str, input: dict, who: Who) -> dict:
+        """The result of a console tool of that buddy. BuddyError with the buddy's own reason when it says no,
+        UNAVAILABLE or TIMEOUT when it does not answer."""
+
+    def costs(self, days: int) -> dict: ...
+
+
+class LocalBackend:
+    """The consoles of this very program: one for a buddy."""
+
+    def __init__(self, consoles: Mapping[Member, Console] | Sequence[tuple[Member, Console]],
+                 costs: Callable[[int], dict]) -> None:
+        self._all = dict(consoles)
+        self._consoles = {m.id: c for m, c in self._all.items()}
+        self._costs = costs
+
+    def members(self) -> list[Member]:
+        return list(self._all)
+
+    def call(self, member: str, tool: str, input: dict, who: Who) -> dict:
+        return self._consoles[member].call(tool, input, who)
+
+    def costs(self, days: int) -> dict:
+        return self._costs(days)
+
+
+@dataclass(frozen=True)
+class ExtraTool:
+    """One more reading tool of a buddy. `run(input, person)` changes nothing."""
+
+    name: str
+    description: str
+    run: Callable[[dict, str], dict]
+    input_schema: dict
+
+
+# ---- what the model is offered
+def definitions(members: Sequence[Member], extra: Sequence[ExtraTool] = ()) -> list[dict]:
+    """In a fixed order, so that the prompt cache holds."""
+    which = {"buddy": {"type": "string", "enum": [m.id for m in members]}} if len(members) > 1 else {}
+    text = {"type": "string", "maxLength": 500}
+
+    def tool(name: str, description: str, must: Sequence[str] = (), **fields: dict) -> dict:
+        needs = [*(["buddy"] if which and "buddy" in must else []), *(m for m in must if m != "buddy")]
+        return {"name": name, "description": description,
+                "input_schema": {"type": "object", "properties": {**which, **fields}, "required": needs}}
+
+    out = [
+        tool("overview", "How things stand: running or paused, what it does now, warnings, logins, cost this month, how "
+             "many things wait for the person."),
+        tool("find_settings", "Find settings by ordinary words. Gives the key, what it does, the value of now and what "
+             "it can be. to_decide: only the choices the owner has not made yet. changed_only: only those that are not "
+             "at their starting value.", query=text, platform=text, to_decide={"type": "boolean"},
+             changed_only={"type": "boolean"}),
+        tool("change_setting", "Change one setting. For a list of names with on and off, give map_key: the one name to "
+             "change. value null: empty, where the setting allows that.", ["buddy", "key", "value"], key=text, value={},
+             map_key=text, reason=text),
+        tool("find_actions", "Find something that can be done, by ordinary words. Gives the id and the input it needs.",
+             query=text),
+        tool("run_action", "Do something: an id from find_actions with its input.", ["buddy", "action"], action=text,
+             input={"type": "object"}),
+        tool("inbox", "What waits for the person, with the actions that answer each item.", kind=text, platform=text),
+        tool("activity", "What happened, newest first. since: a time with its offset, like 2027-01-04T00:00:00+00:00.",
+             since={"type": "string", "format": "date-time"}, platform=text),
+        tool("numbers", "Reports with numbers. Without `report`: the list of reports.", ["buddy"], report=text,
+             days={"type": "integer", "minimum": 1, "maximum": 365}, platform=text),
+        {"name": "costs", "description": "What the AI cost, against the limits.",
+         "input_schema": {"type": "object", "properties": {"days": {"type": "integer", "minimum": 1, "maximum": 365}},
+                          "required": []}},
+    ]
+    names = {t["name"] for t in out}
+    for e in extra:
+        if e.name in names:
+            raise ValueError(f"the tool {e.name} exists already")
+        names.add(e.name)
+        out.append({"name": e.name, "description": e.description, "input_schema": e.input_schema})
+    return out
+
+
+# ---- the size of a result
+def _size(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str))
+
+
+def _strings(value: Any, longest: int) -> Any:
+    if isinstance(value, str):
+        return value if len(value) <= longest else value[:longest - 3] + "..."
+    if isinstance(value, Mapping):
+        return {str(k): _strings(v, longest) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_strings(v, longest) for v in value]
+    return value
+
+
+def _lists(value: Any, name: str = "") -> list[tuple[list, str]]:
+    out = [(value, name)] if isinstance(value, list) else []
+    for key, part in (value.items() if isinstance(value, dict) else ((name, v) for v in value)
+                      if isinstance(value, list) else ()):
+        out += _lists(part, key)
+    return out
+
+
+def fit(value: dict, *, total: Mapping[str, int | None] | None = None, max_rows: int = MAX_ROWS,
+        max_chars: int = MAX_CHARS) -> str:
+    """A result as text for the model: at most 50 rows a list and about 2,000 tokens. Whole rows are left out, never half
+    of one, and the text ends with how many: "12 more settings: narrow the search". `total`: how many there are in all;
+    None when there are more and nobody counted them."""
+    value = _strings(json.loads(json.dumps(value, default=str)), LONG_TEXT)
+    left: dict[str, int] = {}
+
+    def drop(rows: list, name: str, keep: int) -> None:
+        left[name] = left.get(name, 0) + len(rows) - keep
+        del rows[keep:]
+
+    for name, count in (total or {}).items():
+        if count is not None and count > len(value.get(name, [])):
+            left[name] = count - len(value[name])
+    for rows, name in _lists(value):
+        if len(rows) > max_rows:
+            drop(rows, name, max_rows)
+    longest = LONG_TEXT
+    while (size := _size(value)) > max_chars:
+        rows, name = max(((r, n) for r, n in _lists(value) if len(r) > 1), key=lambda x: _size(x[0]), default=(None, ""))
+        if rows is not None and _size(rows) > size / 3:
+            keep = max(1, min(len(rows) - 1, int(len(rows) * max_chars / size)))
+            drop(rows, name, keep)
+        elif longest > 40:
+            longest = max(40, longest // 2)
+            value = _strings(value, longest)
+        elif rows is not None:
+            drop(rows, name, max(1, len(rows) // 2))
+        else:
+            return json.dumps(value, ensure_ascii=False, default=str)[:max_chars] + "\n(cut: ask for less at once)"
+    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+    uncounted = [name for name, count in (total or {}).items() if count is None]
+    more = [f"{'' if name in uncounted else f'{n} '}more {re.sub('[_-]', ' ', name) or 'rows'}"
+            for name, n in (dict.fromkeys(uncounted, 1) | left).items() if n > 0]
+    return text + (f"\n{', '.join(more)}: narrow the search" if more else "")
+
+
+# ---- the reading tools
+def _short(row: Mapping, *names: str) -> dict:
+    """Only these fields, and only when they say something."""
+    return {n: row[n] for n in names if row.get(n) is not None and row[n] not in ("", [], {})}
+
+
+def _setting(row: Mapping) -> dict:
+    out = {"key": row["key"], "label": row["label"], "help": row["help"], "value": row["value"], "risk": row["risk"],
+           **_short(row, "platform", "min", "max", "unit")}
+    if row["choices"]:
+        out["choices"] = [{"value": c["value"], "label": c["label"]} for c in row["choices"]]
+    if row["value"] != row["default"]:
+        out["starting_value"] = row["default"]
+    if row["type"] == "bool_map":
+        out["change_with"] = "map_key"
+    if row.get("owner_choice"):
+        out["decided"] = bool(row.get("chosen"))
+    return out
+
+
+def _item(row: Mapping) -> dict:
+    """An item of the inbox. A private title, and everything else that may give it away, does not reach a model."""
+    if row["private_title"]:
+        return {"kind": row["kind"], "title": PRIVATE_TITLE}
+    choices = [{"label": c["label"], "action": c["action"], "input": c["input"]} for c in row["choices"]]
+    preview = row.get("preview") or {}
+    return {**_short(row, "id", "kind", "title", "why", "if_nothing_text", "deadline", "platform"),
+            **_short(preview, "text", "before", "after"), "choices": choices}
+
+
+def every_setting(backend: Backend, member: str, input: dict, who: Who) -> list[dict]:
+    """All pages."""
+    rows, cursor = [], None
+    while True:
+        out = backend.call(member, "console_settings", {**input, "limit": PAGE_ROWS, **({"cursor": cursor} if cursor else {})},
+                           who)
+        rows += out["settings"]
+        cursor = out["next_cursor"]
+        if not cursor or not out["settings"]:
+            return rows
+
+
+def _plain(value: Any) -> str:
+    """How a value is compared: 7, 7.0, "7" and " 7 " are one, and so are "Team-1" and "team-1"."""
+    return " ".join(str(int(value) if isinstance(value, float) and value.is_integer() else value).split()).casefold()
+
+
+def _scalars(value: Any) -> set[str]:
+    """Every text and number in a value, however deep, the names of its fields included."""
+    if isinstance(value, Mapping):
+        return {_plain(k) for k in value}.union(*map(_scalars, value.values()))
+    if isinstance(value, list | tuple | set | frozenset):
+        return set().union(*map(_scalars, value))
+    return set() if value is None or isinstance(value, bool) else {_plain(value)} - {""}
+
+
+@dataclass(frozen=True)
+class Private:
+    """The items of one buddy whose title is private. `names`: their ids, titles and what their buttons send."""
+
+    names: frozenset[str]
+    titles: frozenset[str]
+
+    def asked(self, input: Any) -> bool:
+        """Whether this input is about one of them."""
+        return bool(_scalars(input) & self.names)
+
+    def told(self, text: str) -> bool:
+        """Whether one of the titles is in this text."""
+        text = _plain(text)
+        return any(t in text for t in self.titles)
+
+
+def private_names(backend: Backend, member: str, who: Who) -> Private:
+    """What a buddy says about these may not be stored or sent on."""
+    names, titles, cursor = set(), set(), None
+    while True:
+        out = backend.call(member, "console_inbox", {"limit": PAGE_ROWS, **({"cursor": cursor} if cursor else {})}, who)
+        for item in out["items"]:
+            if item["private_title"]:
+                titles |= _scalars(item["title"])
+                names |= _scalars([item["id"], item["title"]]).union(
+                    *(_scalars(list(c["input"].values())) for c in item["choices"]))
+        cursor = out["next_cursor"]
+        if not cursor or not out["items"]:
+            return Private(frozenset(names), frozenset(titles))
+
+
+class Reader:
+    """Answers a reading tool as text. With several buddies each row says whose it is, and one that does not answer is
+    named instead of failing the rest."""
+
+    def __init__(self, backend: Backend, who: Who) -> None:
+        self.backend, self.who = backend, who
+        self.all = {m.id: m for m in backend.members()}
+
+    def _ask(self, a: Mapping, tool: str, input: dict, use: Callable[[dict], dict]) -> dict[str, dict]:
+        """{buddy: use(result)}. With one buddy asked, its error is the answer."""
+        wanted = [a["buddy"]] if a.get("buddy") else list(self.all)
+        out: dict[str, dict] = {}
+        for id in wanted:
+            try:
+                out[id] = use(self.backend.call(id, tool, dict(input), self.who))
+            except BuddyError as exc:
+                if len(wanted) == 1:
+                    raise
+                out[id] = {"error": exc.message}
+        return out
+
+    def _rows(self, found: dict[str, dict], name: str) -> str:
+        rows, total, silent = [], 0, {}
+        for id, part in found.items():
+            if "error" in part:
+                silent[self.all[id].name] = part["error"]
+                continue
+            rows += [({"buddy": id} if len(self.all) > 1 else {}) | r for r in part["rows"]]
+            count = part.get("total", len(part["rows"]))
+            total = None if count is None or total is None else total + count
+        out: dict = {name: rows}
+        if silent:
+            out = {"no_answer_from": silent, name: rows}
+        return fit(out, total={name: total})
+
+    def overview(self, a: Mapping) -> str:
+        def use(out: dict) -> dict:
+            return {**_short(out, "state", "state_text", "busy_with", "last_done", "paused", "cost", "page_url"),
+                    "waiting_for_you": out["inbox_count"], "kept_private": out.get("private_count", 0),
+                    "warnings": [_short(w, "severity", "text", "fix_text", "link") for w in out["warnings"]],
+                    "logins": [_short(c, "platform", "account_name", "expires_at") | {
+                        "connected": c["connected"], "needs_person": c["needs_person"]} for c in out["connections"]]}
+
+        found = self._ask(a, "console_overview", {}, use)
+        return fit({self.all[id].name: part for id, part in found.items()})
+
+    def find_settings(self, a: Mapping) -> str:
+        input = {"q": a.get("query") or "", "platform": a.get("platform") or "", "limit": MAX_ROWS}
+        if a.get("changed_only"):
+            input["changed_only"] = True
+        if not a.get("to_decide"):
+            return self._rows(self._ask(a, "console_settings", input, lambda out: {
+                "rows": [_setting(s) for s in out["settings"]], "total": out["total"]}), "settings")
+        found: dict[str, dict] = {}
+        for id in [a["buddy"]] if a.get("buddy") else list(self.all):
+            try:
+                every = every_setting(self.backend, id, input, self.who)
+                found[id] = {"rows": [_setting(s) for s in every if s.get("owner_choice") and not s.get("chosen")]}
+            except BuddyError as exc:
+                found[id] = {"error": exc.message}
+        return self._rows(found, "settings")
+
+    def find_actions(self, a: Mapping) -> str:
+        return self._rows(self._ask(a, "console_actions", {"q": a.get("query") or ""}, lambda out: {"rows": [
+            {"id": x["id"], "label": x["label"], "help": x["help"], "risk": x["risk"], "input": x["input_schema"]}
+            for x in out["actions"]]}), "actions")
+
+    def inbox(self, a: Mapping) -> str:
+        input = {"kind": a.get("kind") or "", "platform": a.get("platform") or "", "limit": MAX_ROWS}
+        return self._rows(self._ask(a, "console_inbox", input, lambda out: {
+            "rows": [_item(i) for i in out["items"]], "total": out["total"]}), "items")
+
+    def activity(self, a: Mapping) -> str:
+        input = {"platform": a.get("platform") or "", "limit": MAX_ROWS} | ({"since": a["since"]} if a.get("since") else {})
+        return self._rows(self._ask(a, "console_activity", input, lambda out: {
+            "rows": [_short(e, "at", "text", "kind", "by", "by_name", "platform", "link", "detail")
+                     for e in out["entries"]],
+            "total": None if out["next_cursor"] else len(out["entries"])}), "entries")
+
+    def numbers(self, a: Mapping) -> str:
+        input = {k: a[k] for k in ("report", "days", "platform") if a.get(k)}
+        return fit(self.backend.call(a.get("buddy") or next(iter(self.all)), "console_numbers", input, self.who))
+
+    def costs(self, a: Mapping) -> str:
+        return fit(self.backend.costs(int(a.get("days") or 30)))

@@ -455,6 +455,22 @@ class Publishing:
     # Whether another program may run a test: half of the next videos one way, half another.
     outside_tests: bool = False
 
+    # --- the chat on the page and in the Command Center (buddy/chatbot.py) -------
+    chat_enabled: bool = True
+    chat_model: str = "claude-sonnet-5-5"
+    # A share of what the AI may cost in all, so that asking questions never stops the videos.
+    chat_daily_cap_on: bool = True
+    chat_daily_cap_usd: float = 0.50
+    chat_monthly_cap_on: bool = True
+    chat_monthly_cap_usd: float = 5.0
+    chat_max_rounds: int = 6
+    chat_max_output_tokens: int = 700
+    chat_history_turns: int = 12
+    chat_max_changes_message: int = 5
+    chat_max_changes_hour: int = 30
+    chat_confirm_minutes: int = 10
+    chat_keep_days: int = 90
+
 
 # The defaults of the code. defaults() has those of this server (.env).
 DEFAULTS = Publishing()
@@ -805,7 +821,7 @@ def needs_yes(changes: dict) -> list[str]:
     found = budget.loosened(before, after)
     for name in changes:
         old, new, s = getattr(before, name), getattr(after, name), SETTINGS[name]
-        if not _same(old, new) and "_cap_" not in name and not s.hidden and risk_of(s, old, new) > 1:
+        if not _same(old, new) and name not in budget.CAP_KEYS and not s.hidden and risk_of(s, old, new) > 1:
             found.append(say_change(s, old, new))
     return found
 

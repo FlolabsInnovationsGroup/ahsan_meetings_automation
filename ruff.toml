@@ -1,0 +1,3 @@
+# Only this: everything else is ruff's own default.
+# buddy/kit is a copy of the hub's shared kit and is checked there (tests/test_kit_copy.py keeps it unchanged).
+extend-exclude = ["buddy/kit"]

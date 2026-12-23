@@ -47,7 +47,10 @@ from autopilot import webhook as zoom_webhook
 from autopilot.engine import Engine, Hooks, already_on_youtube
 from autopilot.engine import parse as parse_stamp
 from autopilot.store import store as autopilot_store
+from buddy import chatbot as buddy_chat
+from buddy import console as buddy_console
 from buddy import runtime as buddy_runtime
+from buddy.errors import BuddyError
 from core import disk
 from core.ai_notes import clean as ai_notes_text
 from core.config import get_settings
@@ -67,12 +70,14 @@ from costs import budget
 from decide import privacy as private_lines
 from ingest import zoom
 from ingest.store import store_transcript, store_video, title_from_filename
-from ledger import prefs
+from ledger import audit, prefs
 from ledger import uploads as ledger_uploads
+from ledger.audit import Who
 from ledger.uploads import get_ledger
 from pipeline import run_pipeline, run_youtube_pipeline, run_zoom_pipeline
 from publish import run as publish_run
 from publish import youtube
+from reels import fix as reel_fix
 from reels import shelf as reel_shelf
 from transcribe import glossary
 
@@ -953,17 +958,13 @@ def set_never_post(body: NeverPostRequest, request: Request) -> dict:
     The owner's own groups (operations, project management, legal, HR, 1-to-1)
     stay on it: only a person on the page can take one of their entries off, by
     typing it out. Any other program is refused, whatever it sends."""
-    before = never_post.entries()
     try:
-        never_post.set_entries(body.entries, typed=body.typed if changes.from_our_page(request) else ())
+        changes.set_never_post(body.entries, changes.who(request), typed=body.typed if changes.from_our_page(request) else ())
     except never_post.CoreEntry as exc:
         return JSONResponse(status_code=409, content={
             "error_code": "core_entries", "detail": str(exc), "entries": exc.entries})
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if said := changes.never_post_says(before, never_post.entries()):
-        changes.log(changes.who(request), "never_post", said, private=True)
-    autopilot_loop.wake()
     return get_autopilot()
 
 
@@ -1129,24 +1130,40 @@ def get_views_suggestions() -> dict:
         return {}
 
 
-@app.post("/views/pull")
-def post_views_pull() -> dict:
-    """Pull the numbers now. Refused when a pull ran under 10 minutes ago."""
+def views_pull_refused() -> tuple[int, str] | None:
+    """Why the numbers can't be pulled now: (status, reason), or None."""
     from analytics import db as views_db
-    from analytics import pull as views_pull
 
     if not youtube.youtube_status().get("connected"):
-        raise HTTPException(status_code=400, detail="Connect YouTube first.")
+        return 400, "Connect YouTube first."
     last = views_db.last_pull()
     stamp = parse_stamp(last["at"]) if last else None
     if stamp is not None and datetime.now(UTC) - stamp < VIEWS_PULL_MIN_GAP:
-        raise HTTPException(status_code=429, detail="The numbers were pulled a few minutes ago. Try again later.")
+        return 429, "The numbers were pulled a few minutes ago. Try again later."
+    return (409, "A pull is already running.") if _views_pull_lock.locked() else None
+
+
+def pull_views() -> dict | None:
+    """Pull the numbers now; None when another pull runs."""
+    from analytics import pull as views_pull
+
     if not _views_pull_lock.acquire(blocking=False):
-        raise HTTPException(status_code=409, detail="A pull is already running.")
+        return None
     try:
         return views_pull.pull_stats()
     finally:
         _views_pull_lock.release()
+
+
+@app.post("/views/pull")
+def post_views_pull() -> dict:
+    """Pull the numbers now. Refused when a pull ran under 10 minutes ago."""
+    if refused := views_pull_refused():
+        raise HTTPException(status_code=refused[0], detail=refused[1])
+    found = pull_views()
+    if found is None:
+        raise HTTPException(status_code=409, detail="A pull is already running.")
+    return found
 
 
 # --- the settings (core/registry.py says what each one is, publish/settings.py keeps them) ---
@@ -1175,6 +1192,7 @@ def get_settings_registry() -> dict:
 
 
 _PUBLISHING_BODY = Body(...)
+_CONSOLE_BODY = Body(default_factory=dict)
 
 
 def _ask_first(more: list[str], says: str) -> JSONResponse:
@@ -1202,7 +1220,7 @@ def set_publishing_settings(request: Request, sent: dict = _PUBLISHING_BODY, con
         publishing_settings.save(sent, changes.who(request))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    _after_settings(sent)
+    after_settings(sent)
     return _saved_settings()
 
 
@@ -1232,7 +1250,7 @@ def change_publishing_settings(body: SettingsPatch, request: Request, confirmed:
             "error_code": "changed_meanwhile", "detail": str(exc), "keys": exc.keys, **_saved_settings()})
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    _after_settings(body.changes)
+    after_settings(body.changes)
     return _saved_settings()
 
 
@@ -1252,7 +1270,7 @@ def keep_settings(body: KeepRequest, request: Request) -> dict:
     return get_settings_registry()
 
 
-def _after_settings(changed: dict) -> None:
+def after_settings(changed: dict) -> None:
     """What has to happen at once when these were changed."""
     if "job_retention_hours" in changed:
         sweep_old_jobs()
@@ -1342,9 +1360,7 @@ def _meeting_name_for(source: str) -> str:
 def turn_autopilot_on(request: Request) -> dict:
     """The side panel's switch: from now on new meetings of the ticked
     accounts are processed and posted publicly."""
-    autopilot_engine.set_enabled(True)
-    changes.log(changes.who(request), "autopilot", "The autopilot was switched on")
-    autopilot_loop.wake()
+    changes.set_enabled(True, changes.who(request))
     return get_autopilot()
 
 
@@ -1352,36 +1368,30 @@ def turn_autopilot_on(request: Request) -> dict:
 def turn_autopilot_off(request: Request) -> dict:
     """Stops starting anything; what is under way finishes. Switched on
     again, it starts from that day."""
-    autopilot_engine.set_enabled(False)
-    changes.log(changes.who(request), "autopilot", "The autopilot was switched off")
+    changes.set_enabled(False, changes.who(request))
     return get_autopilot()
 
 
 @app.post("/autopilot/pause")
 def pause_autopilot(request: Request) -> dict:
-    autopilot_engine.set_paused(True)
-    changes.log(changes.who(request), "autopilot", "The autopilot was paused")
+    changes.set_paused(True, changes.who(request))
     return get_autopilot()
 
 
 @app.post("/autopilot/resume")
 def resume_autopilot(request: Request) -> dict:
-    autopilot_engine.set_paused(False)
-    changes.log(changes.who(request), "autopilot", "The autopilot was resumed")
-    autopilot_loop.wake()
+    changes.set_paused(False, changes.who(request))
     return get_autopilot()
 
 
 @app.post("/autopilot/meetings/retry")
 def retry_autopilot_meeting(body: MeetingActionRequest, request: Request) -> dict:
     try:
-        autopilot_engine.retry(body.uuid)
+        changes.retry_meeting(body.uuid, changes.who(request))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="The autopilot doesn't follow that meeting.") from exc
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    changes.log(changes.who(request), "meeting", "Try again, or post it after all", key=body.uuid, private=True)
-    autopilot_loop.wake()
     return get_autopilot()
 
 
@@ -1478,6 +1488,34 @@ def get_reel_ratings(job_id: str | None = None) -> dict:
     return reel_ratings.overview(job_id)
 
 
+@app.get("/reels/{reel_id}/text")
+def get_reel_text(reel_id: str) -> dict:
+    """One reel as it is, with the numbered sentences around it: what "Change this reel" starts from."""
+    try:
+        return reel_fix.read(reel_id)
+    except reel_fix.CantFix as exc:
+        raise HTTPException(status_code=404 if str(exc) == reel_fix.NO_SUCH else 409, detail=str(exc)) from exc
+
+
+@app.get("/reels/fix/{fix_id}")
+def get_reel_fix(fix_id: str) -> dict:
+    """How far a reel is that is being made again (the id comes from the console's `fix_reel`)."""
+    found = reel_fix_state(fix_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="That is not known any more. How it ended stands under What changed.")
+    return found
+
+
+@app.get("/preview/reel/{reel_id}")
+def preview_reel(reel_id: str) -> FileResponse:
+    """The reel to look at, in parts as a player asks for them; the Command Center shows it beside a question.
+    Behind the page's login like every other file, and never one of a private meeting."""
+    path = buddy_console.preview_file(reel_id)
+    if path is None:
+        raise HTTPException(status_code=404, detail="There is no such reel here.")
+    return FileResponse(path, media_type="video/mp4", content_disposition_type="inline", headers={"Cache-Control": "private, no-cache"})
+
+
 @app.post("/reels/{reel_id}/rating")
 def rate_reel(reel_id: str, body: RatingRequest, request: Request, one_job: bool = False) -> dict:
     try:
@@ -1489,6 +1527,74 @@ def rate_reel(reel_id: str, body: RatingRequest, request: Request, one_job: bool
     said = {"good": "Called a reel good", "bad": "Called a reel not good"}.get(body.rating, "Took the rating of a reel back")
     changes.log(changes.who(request), "rating", said, key=reel_id, private=True)
     return reel_ratings.overview(reel_id.split(":")[0] if one_job else None)
+
+
+# ------------------------------------------------------------------ the console and the chat, on our own page
+
+
+def _person(request: Request) -> str:
+    return f"user:{changes.who(request).name or 'owner'}"
+
+
+def _console_answer(request: Request, work: Callable[[], dict]):
+    """Only for the page itself: another program comes through the platform's door (buddy/routes.py), where a
+    signed token says which person is behind it."""
+    if not changes.from_our_page(request):
+        return JSONResponse(status_code=403, content={"error_code": "ACCESS_DENIED", "detail": "This is only for the Editor's own page."})
+    try:
+        return work()
+    except BuddyError as exc:
+        return JSONResponse(status_code=exc.status, content={"error_code": exc.code, "detail": exc.message})
+
+
+@app.get("/overview")
+def get_overview() -> dict:
+    """The strip at the top of the page: how things stand, what waits for a person, and what goes out next."""
+    return {**buddy_console.overview(), "inbox_count": len(buddy_console.inbox()), "next_out": buddy_console.next_out()}
+
+
+@app.post("/console/{tool}")
+def use_console(tool: str, request: Request, given: dict = _CONSOLE_BODY):
+    """The console of the Command Center for our own page: the same tools, the same rules, the same two steps
+    (`preview`, then the yes with its token). `tool`: overview, settings, set_setting, actions, run, inbox, activity, numbers."""
+    from buddy.kit.console import Who as Person
+
+    who = Person(_person(request), "page", request.headers.get("x-request-id") or uuid.uuid4().hex)
+    return _console_answer(request, lambda: buddy_console.console().call(f"console_{tool}", given, who))
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(max_length=5000)
+
+
+class ChatClick(BaseModel):
+    card: str = Field(max_length=64)
+    choice: Literal["yes", "no", "undo"]
+
+
+PAGE_CHAT = "page"  # one conversation a person on the page
+
+
+@app.get("/chat")
+def get_chat(request: Request) -> dict:
+    """The last messages of this person, and the questions that still wait for a yes."""
+    from publish import settings as publishing
+
+    return {"enabled": publishing.current().chat_enabled, **buddy_chat.history(_person(request), PAGE_CHAT)}
+
+
+@app.post("/chat")
+def post_chat(body: ChatRequest, request: Request):
+    return _console_answer(request, lambda: buddy_chat.chat().say(
+        body.message, person=_person(request), chat=PAGE_CHAT, request_id=request.headers.get("x-request-id") or uuid.uuid4().hex).as_dict())
+
+
+@app.post("/chat/click")
+def click_chat(body: ChatClick, request: Request):
+    """A button of a question or of something that was done: yes, no or undo."""
+    return _console_answer(request, lambda: buddy_chat.chat().click(
+        body.card, body.choice, person=_person(request), chat=PAGE_CHAT,
+        request_id=request.headers.get("x-request-id") or uuid.uuid4().hex).as_dict())
 
 
 # ------------------------------------------------------------------ names and terms
@@ -1552,13 +1658,11 @@ def edit_autopilot_meeting_again(body: MeetingActionRequest, request: Request) -
     """Edit the meeting once more with the notes as they are now (one new job);
     refused once any of its videos is on YouTube."""
     try:
-        autopilot_engine.edit_again(body.uuid)
+        changes.edit_meeting_again(body.uuid, changes.who(request))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="The autopilot doesn't follow that meeting.") from exc
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    changes.log(changes.who(request), "meeting", "Edit it again", key=body.uuid, private=True)
-    autopilot_loop.wake()
     return get_autopilot()
 
 
@@ -1578,11 +1682,9 @@ def edit_job_again(job_id: str, request: Request) -> dict:
     by = changes.who(request)
     if meeting_uuid in autopilot_store.read().meetings:
         try:
-            autopilot_engine.edit_again(meeting_uuid)
+            changes.edit_meeting_again(meeting_uuid, by)
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-        changes.log(by, "meeting", "Edit it again", key=meeting_uuid, private=True)
-        autopilot_loop.wake()
         return {"ok": True, "autopilot": True}
     if already_on_youtube(f"zoom:{meeting_uuid}"):
         raise HTTPException(status_code=409, detail="Its videos are already on YouTube, so it can't be edited again here.")
@@ -2303,7 +2405,6 @@ _changes_trimmed = 0.0  # when the list of changes was last trimmed (monotonic)
 def _forget_old_changes() -> None:
     """Once a day: lines of "What changed" older than the owner keeps them."""
     global _changes_trimmed
-    from ledger import audit
     from publish import settings as publishing
 
     if _changes_trimmed and time.monotonic() - _changes_trimmed < 24 * 3600:
@@ -2311,8 +2412,9 @@ def _forget_old_changes() -> None:
     _changes_trimmed = time.monotonic()
     try:
         audit.trim(publishing.current().audit_keep_days)
+        buddy_chat.forget_old()
     except Exception:
-        logger.exception("the list of changes could not be trimmed")
+        logger.exception("the list of changes or the chat could not be trimmed")
 
 
 def _sweep_loop() -> None:
@@ -2419,8 +2521,19 @@ def stop_all_jobs(request: Request) -> dict:
     autopilot (so it starts nothing new) and cancel every unfinished job.
     YouTube uploads are left to finish: one cut off mid-way must be checked
     by hand afterwards."""
+    return stop_everything(changes.who(request))
+
+
+def stop_everything(by: Who) -> dict:
     autopilot_engine.set_paused(True)
     stopped = 0
+    for job_id in {*job_queue.pending_ids(), job_queue.running_job_id} - {None}:
+        job = _safe_get_job(job_id)
+        if job is not None and job.status in TERMINAL_STATUSES:  # one of its reels is being made again
+            if job_queue.cancel(job_id, reason="Stopped by Stop everything.") == "dequeued":
+                for reel_id in [r for r in _fixing if r.startswith(f"{job_id}:")]:
+                    _fixing.pop(reel_id, None)
+            stopped += 1
     for job_id in job_store.list_ids():
         job = _safe_get_job(job_id)
         if job is not None and job.status not in TERMINAL_STATUSES:
@@ -2429,8 +2542,53 @@ def stop_all_jobs(request: Request) -> dict:
     uploading = sum(1 for job_id in job_store.list_ids() if (j := _safe_get_job(job_id)) and j.youtube_busy)
     logger.warning("stop everything: autopilot paused, %d job(s) cancelled, %d upload(s) left running",
                    stopped, uploading)
-    _log(request, "job", f"Stop everything: the autopilot is paused and {stopped} job(s) were cancelled")
+    changes.log(by, "job", f"Stop everything: the autopilot is paused and {stopped} job(s) were cancelled", private=True)
     return {"stopped": stopped, "uploads_running": uploading}
+
+
+_fixing: dict[str, str] = {}  # the reels that are made again, waiting or running: reel id -> id of that work
+_fixed: dict[str, dict] = {}  # how the last ones ended, for whoever asks for one by its id
+
+
+def start_reel_fix(change: reel_fix.Fix, by: Who) -> str:
+    """Queue one reel to be made again (reels/fix.py). Returns an id for reel_fix_state(). ValueError when that can't start now."""
+    job_id = change.reel_id.split(":")[0]
+    with _zoom_submit_lock:
+        if job_queue.contains(job_id):
+            raise ValueError("Something of this meeting is being made right now. Try again when it is done.")
+        fix_id = uuid.uuid4().hex
+
+        def work() -> None:
+            try:
+                done = reel_fix.run(change, check=lambda: job_queue.check(job_id))
+                said = next((e.get("text") for e in reversed(audit.entries()) if e.get("key") == change.reel_id
+                             and e["kind"] in ("reel_fixed", "reel_failed")), "")
+                _fixed[fix_id] = {"reel_id": change.reel_id, "state": "succeeded" if done else "failed", "text": f"{said}."}
+            finally:
+                _fixing.pop(change.reel_id, None)
+                for old in list(_fixed)[:-50]:
+                    _fixed.pop(old, None)
+
+        _fixing[change.reel_id] = fix_id  # before it can start, and so before it can end
+        try:
+            job_queue.submit(job_id, work)
+        except QueueFull as exc:
+            _fixing.pop(change.reel_id, None)
+            raise ValueError("The server has too much to do right now. Try again later.") from exc
+    changes.log(by, "reel_fix", "Make one reel again", key=change.reel_id, private=True)
+    return fix_id
+
+
+def reel_fix_state(fix_id: str) -> dict | None:
+    """{reel_id, state, text}: queued, running, succeeded or failed, with how it ended in words; None when it is not
+    known (any more)."""
+    if fix_id in _fixed:
+        return _fixed[fix_id]
+    reel_id = next((r for r, found in list(_fixing.items()) if found == fix_id), None)
+    if reel_id is None:
+        return None
+    running = job_queue.running_job_id == reel_id.split(":")[0]
+    return {"reel_id": reel_id, "state": "running" if running else "queued", "text": ""}
 
 
 @app.post("/jobs/{job_id}/cancel")

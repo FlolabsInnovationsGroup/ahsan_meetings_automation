@@ -53,10 +53,10 @@ class Hub:
         self.events: list[dict] = []
 
     def token(self, *, aud="buddy:video-editing", exp_in=60, tool="list_reels", scopes=None, key=None,
-              sub="buddy:social") -> str:
+              sub="buddy:social", **more) -> str:
         now = int(time.time())
         claims = {"iss": "flobrain-hub", "aud": aud, "iat": now, "exp": now + exp_in, "jti": str(uuid.uuid4()),
-                  "sub": sub, "tool": tool, "scopes": [f"tool:{tool}"] if scopes is None else scopes}
+                  "sub": sub, "tool": tool, "scopes": [f"tool:{tool}"] if scopes is None else scopes, **more}
         return jwt.encode(claims, key or self.pem, algorithm="ES256", headers={"kid": "hub-1"})
 
     def auth(self, **kw) -> dict:

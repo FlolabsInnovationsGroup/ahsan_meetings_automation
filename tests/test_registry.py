@@ -259,7 +259,8 @@ def test_a_kept_choice_stays_when_a_later_release_has_another_default(web, monke
 def test_the_decisions_of_the_plan_are_marked_as_the_owners():
     for name in ("shorts_min_own_score", "reel_no_plan", "critic_mode", "privacy_unsure", "buddy_share_speaker_names", "review_hours",
                  "views_rankings", "ai_model", "reel_model", "critic_model", "texts_model", "check_failed_short", "check_failed_long",
-                 "checks_on", "use_ratings", "pull_back_days", "autopilot_privacy", "outside_tests", "outside_allowed_keys",
+                 "checks_on", "use_ratings", "pull_back_days", "autopilot_privacy", "outside_tests", "outside_allowed_keys", "chat_model",
+                 *(f"chat_{s}_cap_{x}" for s in ("daily", "monthly") for x in ("on", "usd")),
                  *(f"ai_{s}_cap_{x}" for s in ("meeting", "daily", "monthly") for x in ("on", "usd"))):
         assert SETTINGS[name].owner_choice, name
 
@@ -352,9 +353,11 @@ def test_another_program_sees_the_settings_but_not_the_private_words(client, hub
     assert not rows["privacy_mode"]["caller_may_change"] and not rows["max_per_day"]["caller_may_change"]
     may = _call(client, hub, "list_settings", {"changeable_only": True}).json()["result"]["settings"]
     assert {s["key"] for s in may} == set(publishing.DEFAULTS.outside_allowed_keys)
-    first = _call(client, hub, "list_settings", {"limit": 100}).json()["result"]
-    second = _call(client, hub, "list_settings", {"limit": 100, "cursor": first["next_cursor"]}).json()["result"]
-    assert [s["key"] for s in first["settings"] + second["settings"]] == list(rows) and second["next_cursor"] is None
+    paged, cursor = [], ""
+    while cursor is not None:
+        part = _call(client, hub, "list_settings", {"limit": 100, "cursor": cursor}).json()["result"]
+        paged, cursor = [*paged, *(s["key"] for s in part["settings"])], part["next_cursor"]
+    assert paged == list(rows)
 
 
 def test_another_program_changes_only_what_the_owner_allowed(client, hub):  # noqa: F811

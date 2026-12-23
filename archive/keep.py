@@ -183,6 +183,8 @@ def _keep(job: JobRecord, old: bool) -> None:
                 created_at=db.when(job.created_at) or now,
                 finished_at=(before or {}).get("finished_at") or db.when(job.updated_at) or now,
                 updated_at=now, seen=seen)
+        if here and (before or {}).get("files_gone_at"):
+            db.put(con, "meeting", (job.job_id,), files_gone_at=None)
         if (before or {}).get("replaced_at"):  # it was thrown away and is back after all
             db.put(con, "meeting", (job.job_id,), replaced_at=None)
         for index in sorted(rendered):
@@ -406,6 +408,8 @@ def before_delete(job: JobRecord | None) -> None:
     try:
         if job is not None and not job.files_deleted and keep(job):
             shelf.fill_from(job)
+            with db.connect() as con:
+                db.put(con, "meeting", (job.job_id,), files_gone_at=db.now_iso())
     except Exception:
         logger.exception("job %s: could not be written to the archive before its files go", job.job_id)
 

@@ -501,6 +501,24 @@ without a price there cannot be counted, and the page says so. Publishing panel:
 | AI model that cuts the meetings (`ai_model`) | as in `.env` | The choices are Claude models with a known price; they count when `LLM_PROVIDER` is `anthropic` |
 | AI model for reels, for the second opinion, for texts (`reel_model`, `critic_model`, `texts_model`) | the same | One model per job, if you like |
 
+The chat (the "Ask or change something" button on the page, and the Command Center's chat). It has a share
+of the limits above, so asking questions never stops the videos. "Pause", yes, no and
+the buttons work without the AI, also at the limit. Publishing panel, "Chat":
+
+| Setting | Default | What it does |
+|---|---|---|
+| Chat (`chat_enabled`) | on | Off: only the pages work |
+| Chat: model (`chat_model`) | Claude Sonnet 5.5 | One of the Claude models with a known price |
+| Chat: limit per day (`chat_daily_cap_usd`, switch `chat_daily_cap_on`) | $0.50, on | At the limit the chat stops until tomorrow |
+| Chat: limit per month (`chat_monthly_cap_usd`, switch `chat_monthly_cap_on`) | $5, on | At the limit the chat stops until the next month |
+| Chat: steps per question (`chat_max_rounds`) | 6 (1-12) | How often it may look something up |
+| Chat: length of an answer (`chat_max_output_tokens`) | 700 tokens (200-4000) | About 500 words |
+| Chat: messages it remembers (`chat_history_turns`) | 12 (0-50) | What the AI reads again with each question |
+| Chat: changes per message (`chat_max_changes_message`) | 5 (1-50) | Raising it asks for a yes |
+| Chat: changes per hour (`chat_max_changes_hour`) | 30 (1-500) | Raising it asks for a yes |
+| Chat: how long a question waits (`chat_confirm_minutes`) | 10 minutes (1-10) | Then a yes no longer counts |
+| Chat: how long messages are kept (`chat_keep_days`) | 90 days (1-3650) | In `data/state/chat.json` |
+
 What other apps in the buddy hub get (Publishing panel, "Buddy hub"):
 
 | Setting | Default | What it does |
