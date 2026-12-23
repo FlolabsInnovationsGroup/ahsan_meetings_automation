@@ -416,7 +416,8 @@ def _render_shorts(inp: RenderInputs, out: RenderOutputs, look, flac: Path, work
         try:
             result = render(pick_style(look.style, inp.job_id, clip.index), reel_plan=inp.reel_plan,
                             **({"plain_reason": plain_reason} if plain_reason else {}),
-                            **({"critic": inp.critic} if inp.critic is not None and not plain_reason else {}))
+                            **({"critic": inp.critic} if inp.critic is not None and not plain_reason else {}),
+                            **({"private": inp.private} if inp.private else {}))
             found = check(result)
             if found.failed:
                 why = found.faults()

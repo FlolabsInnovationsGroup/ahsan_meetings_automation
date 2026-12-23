@@ -40,7 +40,7 @@ PAD_BEFORE_S = 0.06  # a kept range starts this long before its first word...
 PAD_AFTER_S = 0.14  # ...and ends this long after its last (never past half the gap to the next word)
 MIN_RANGE_S = 0.7
 MIN_BOARD_S = 1.2
-MAX_BOARDS = 6
+MAX_RAW_BOARDS = 16  # more than this of an answer is not even read
 MIN_WORDS = 8  # fewer words than this is not a reel
 MAX_WORDS = 600  # a window this long was never meant for a reel
 
@@ -478,7 +478,7 @@ def build(data: dict, toks: list[_Tok], clip: ShortClip, *, min_s: float, max_s:
 
     boards: list[Board] = []
     raw_boards = data.get("boards")
-    for raw in (raw_boards if isinstance(raw_boards, list) else [])[: 2 * MAX_BOARDS]:
+    for raw in (raw_boards if isinstance(raw_boards, list) else [])[:MAX_RAW_BOARDS]:
         if not isinstance(raw, dict):
             continue
         kind = str(raw.get("kind") or "").strip().lower()
@@ -522,7 +522,9 @@ def _settled(boards: list[Board], spans, first_word: float) -> list[Board]:
         if short is None:
             break
         del boards[short]
-    boards = boards[:MAX_BOARDS]
+    from publish.settings import current as publishing
+
+    boards = boards[: publishing().reel_max_boards]
 
     seen_full = False
     for k, b in enumerate(boards):

@@ -296,15 +296,27 @@ def centre(alpha: np.ndarray) -> float:
     return float(np.median(cols) / alpha.shape[1]) if cols.size else 0.5
 
 
+HEAD_AT = 0.4  # how far down the camera box a head is when the cut-out can't tell
+
+
+def head(alpha: np.ndarray) -> tuple[float, float]:
+    """Where the middle of the head is in the box, across and down, each 0..1."""
+    rows = np.flatnonzero((alpha > 0.5).any(axis=1))
+    if rows.size == 0:
+        return 0.5, HEAD_AT
+    return centre(alpha), float((rows[0] + 0.2 * (alpha.shape[0] - rows[0])) / alpha.shape[0])
+
+
 _LIFT = np.array([round(255 * (i / 255) ** (1 / 1.09)) for i in range(256)], np.uint8)
 
 
 def on_white(box: np.ndarray, alpha: np.ndarray | None, width: int, height: int, scale: float, left: float,
-             room: float = 0.0) -> np.ndarray:
+             room: float = 0.0, down: float = 0.0) -> np.ndarray:
     """What the reel shows: `width` x `height` pixels of the camera box enlarged by `scale`, starting `left`
     pixels into it, with everything but the person white. A touch sharper and lighter than the camera was;
-    the edge is a hair tighter, so no background shows round it. `room` 0..1 lets the real room show."""
-    move = np.float32([[scale, 0, -left], [0, scale, height - box.shape[0] * scale]])
+    the edge is a hair tighter, so no background shows round it. `room` 0..1 lets the real room show. The
+    box stands on the lower edge, or `down` pixels below it."""
+    move = np.float32([[scale, 0, -left], [0, scale, height - box.shape[0] * scale + down]])
     soft = cv2.GaussianBlur(box, (0, 0), 1.2)
     box = cv2.LUT(cv2.addWeighted(box, 1.4, soft, -0.4, 0), _LIFT)
     big = cv2.warpAffine(box, move, (width, height), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT,
@@ -313,7 +325,7 @@ def on_white(box: np.ndarray, alpha: np.ndarray | None, width: int, height: int,
         return big
     k = alpha.shape[1] / box.shape[1]  # the cut-out is smaller than the box
     a = cv2.warpAffine(np.clip((cv2.erode(alpha, np.ones((2, 2), np.uint8)) - 0.12) / 0.8, 0, 1),
-                       np.float32([[scale / k, 0, -left], [0, scale / k, height - alpha.shape[0] * scale / k]]),
+                       np.float32([[scale / k, 0, -left], [0, scale / k, height - alpha.shape[0] * scale / k + down]]),
                        (width, height), flags=cv2.INTER_LINEAR)
     a = cv2.GaussianBlur(a, (0, 0), 1.1)
     if room > 0:

@@ -15,7 +15,7 @@ fragile force_style strings, plus the moment's title at the top.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from core.models import Word
 
@@ -27,6 +27,7 @@ class Cue:
     start: float
     end: float
     text: str
+    words: tuple[Cue, ...] = ()  # each word with its own measured time; () = the times are estimates
 
 
 def timed_words(
@@ -133,7 +134,7 @@ def readable(cues: list[Cue], total_s: float, *, min_s: float = 0.7, max_cps: fl
         out = []
         for i, c in enumerate(row):
             room = row[i + 1].start if i + 1 < len(row) else total_s
-            out.append(Cue(c.start, round(max(c.end, min(room, c.start + needs(c.text))), 3), c.text))
+            out.append(replace(c, end=round(max(c.end, min(room, c.start + needs(c.text))), 3)))
         return out
 
     row = held(cues)
@@ -150,7 +151,8 @@ def readable(cues: list[Cue], total_s: float, *, min_s: float = 0.7, max_cps: fl
             i += 1
             continue
         k = min(beside)[1]
-        row[k: k + 2] = [Cue(row[k].start, row[k + 1].end, f"{row[k].text} {row[k + 1].text}")]
+        a, b = row[k], row[k + 1]
+        row[k: k + 2] = [Cue(a.start, b.end, f"{a.text} {b.text}", a.words + b.words if a.words and b.words else ())]
         row, i = held(row), max(0, k)
     return row
 

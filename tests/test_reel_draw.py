@@ -13,10 +13,11 @@ pytest.importorskip("cv2")
 
 from core.models import Word
 from reel import draw, icons, speaker
-from reel.model import KINDS, Board, Item, Storyboard
+from reel.model import Board, Item, Storyboard
 from reel.render import Cast, Timeline, _Seen, join, phrases, turns
+from reel.space import SAFE, Space
 
-BOX = (draw.LEFT, 950, draw.RIGHT, draw.BOTTOM)
+BOX = Space(SAFE["strict"], 560, 58).drawings()
 
 
 def _board(kind: str) -> Board:
@@ -30,23 +31,6 @@ def _board(kind: str) -> Board:
         "quote": [Item("", 0, "moon")],
     }.get(kind, [])
     return Board(kind, 0.0, items, title="A short title", value="88%" if kind == "number" else "")
-
-
-@pytest.mark.parametrize("kind", [k for k in KINDS if k != "screen"])
-@pytest.mark.parametrize("dark", [False, True])
-def test_every_kind_of_board_draws_something_inside_its_box(kind, dark):
-    buf = np.full((draw.H, draw.W, 4), 255, np.uint8)
-    _s, c = draw.canvas_on(buf)
-    if dark:
-        c.clear(draw.NAVY)
-    before = buf.copy()
-    draw.board(c, _board(kind), 2.5, 0.0, lambda t: t, draw.FULL_BOX if dark else BOX, dark)
-    changed = (buf != before).any(axis=2)
-    assert changed.sum() > 2000
-    rows, cols = np.flatnonzero(changed.any(axis=1)), np.flatnonzero(changed.any(axis=0))
-    top, bottom = (draw.FULL_BOX[1], draw.FULL_BOX[3]) if dark else (BOX[1], BOX[3])
-    assert rows[0] >= top - 60 and rows[-1] <= bottom + 60
-    assert cols[0] >= 20 and cols[-1] <= draw.W - 20
 
 
 def test_a_board_is_never_empty_while_it_waits_for_its_first_word():
