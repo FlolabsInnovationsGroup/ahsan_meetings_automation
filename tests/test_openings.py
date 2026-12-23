@@ -39,6 +39,7 @@ from publish.caption_track import full_srt
 from reel.storyboard import plan_reel
 from slice.profile import probe_media
 from tests import test_reel_storyboard as reel
+from tests.test_pipeline import _make_job, _owner_clips, _scored_meeting
 from tests.test_topic_select import cfg, moment, plain, segs
 
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
@@ -227,6 +228,30 @@ def test_without_a_good_moment_the_video_starts_with_the_meeting_and_says_so():
         assert job.warnings == ["no moment was good and long enough to start the video with; it starts with the meeting"]
     found, job = _choose([_good(0, 20, 30, 9, lines)], lines, opts=JobOptions(highlights_target_s=0))
     assert found.kind == "none" and not job.warnings  # asked for on this one job
+
+
+@pytest.mark.parametrize(("choices", "order"), [
+    ({}, "intro+highlights+card+cleaned+outro"),
+    ({"full_intro": "after_opening"}, "highlights+intro+card+cleaned+outro"),
+    ({"full_intro": "off"}, "highlights+card+cleaned+outro"),
+    ({"full_opening": "best_moment", "full_intro": "after_opening"}, "opening+intro+card+cleaned+outro"),
+    ({"full_opening": "none"}, "intro+cleaned+outro"),
+])
+def test_a_whole_job_is_put_together_as_the_settings_say(monkeypatch, choices, order):
+    calls = []
+    _scored_meeting(monkeypatch, calls)
+    _owner_clips()
+    publishing.save({**choices, "highlights_file_enabled": False})
+    job = _make_job("job-order", native_transcript_path="t.vtt", title="Weekly sync")
+    pipeline.run_pipeline(job, lambda j: None)
+    assert job.status == JobStatus.DONE, job.error
+    assert not [w for w in job.warnings if "starts with" in w or "highlight" in w or "intro" in w], job.warnings
+    folder = get_settings().jobs_dir / job.job_id
+    assert (folder / job.artifacts["final.mp4"].path).read_bytes() == b"mp4:" + order.encode()
+    # what is not shown is not made either
+    assert (("track", "highlights") in calls) == ("highlights" in order)
+    assert (("track", "opening") in calls) == ("opening" in order)
+    assert (job.intro_s > 0) == ("intro" in order)
 
 
 # ------------------------------------------------------------------ Shorts and topic videos
