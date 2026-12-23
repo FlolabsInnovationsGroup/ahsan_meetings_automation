@@ -569,11 +569,24 @@ def _rerank(job_dir: Path, judgments, caller, opts, settings) -> tuple[list[Mome
                 return [Moment.model_validate(m) for m in data["moments"]], data.get("note", "")
         except (OSError, ValueError, KeyError):
             pass
+    # not in the fingerprint: a new rating teaches the next meetings, it does not pick this one's moments again
+    rated = _rated_examples()
     result = rerank_moments(candidates, judgments, caller=caller, highlights_criteria=highlights_criteria,
-                            shorts_criteria=shorts_criteria, notes=opts.ai_notes)
+                            shorts_criteria=shorts_criteria, notes=opts.ai_notes, **({"examples": rated} if rated else {}))
     _write_json(saved, {"fingerprint": fingerprint, "ok": result.ok, "note": result.note,
                         "moments": [m.model_dump() for m in result.moments]})
     return result.moments, result.note
+
+
+def _rated_examples() -> str:
+    """The reels the owner rated, for the AI's pick; "" when they can't be read."""
+    from archive import ratings
+
+    try:
+        return ratings.examples()
+    except Exception:
+        logger.exception("the owner's ratings could not be read; the moments are picked without them")
+        return ""
 
 
 def _detect_silences(job: JobRecord, job_dir: Path, source_path: Path, media: MediaInfo, duration: float, opts,

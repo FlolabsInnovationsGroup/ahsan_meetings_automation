@@ -468,6 +468,10 @@
   .team-field-label { color: var(--ink-muted); font-size: 11.5px; }
   .side-row .acts { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-top: 5px; }
   .side-row ul { list-style: none; margin: 4px 0 0; padding: 0; }
+  .rating { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: baseline; margin-top: 5px; font-size: 12px; }
+  .rating .state.done { color: var(--green); }
+  .rating .state.failed, .rating .err { color: var(--red); }
+  .rating-why { display: flex; flex-wrap: wrap; gap: 6px 12px; flex-basis: 100%; }
   .side-row li { margin: 2px 0; overflow-wrap: anywhere; }
   .side-row a { color: var(--ink); }
   .side-row a:hover { color: var(--red); }
@@ -823,6 +827,15 @@
           <div id="seriesHeld"></div>
           <p class="side-empty" id="seriesNote">Open to load.</p>
           <div id="seriesList"></div>
+        </div>
+      </details>
+      <details class="side-section" id="ratingsSection">
+        <summary class="side-sub">Your view of the reels <span class="side-count" id="ratingsCount"></span></summary>
+        <div class="retention pub-set">
+          <p class="side-empty">Say which reels are good. The AI sees the last few when it picks the moments of the next meetings.</p>
+          <div id="ratingsCritic"></div>
+          <p class="side-empty" id="ratingsNote" role="status"></p>
+          <div id="ratingsList"></div>
         </div>
       </details>
       <details class="side-section" id="glossarySection">
@@ -1999,6 +2012,7 @@ function renderResults(job) {
   });
   shortsWrap.classList.toggle("visible", shorts.length > 0);
   if (shorts.length) loadShortTitles(id, has("shorts/shorts.json"));
+  if (shorts.length) loadShortRatings(id);
 
   topicsGrid.textContent = "";
   const cuts = Object.keys(arts).filter((n) => /^topic\/topic_\d+\.mp4$/.test(n) && has(n)).sort();
@@ -2047,6 +2061,9 @@ async function loadShortTitles(jobId, available) {
     const list = await res.json();
     shortsGrid.querySelectorAll("figure").forEach((fig) => {
       const item = list.find((s) => s.file === fig.dataset.name);
+      if (item && item.quality_notes && item.quality_notes.length) {
+        fig.querySelector("figcaption").appendChild(sideEl("div", "hint", `${item.quality_state === "hold" ? "Waits for you" : "To look at"}: ${item.quality_notes.join("; ")}.`));
+      }
       if (item && criticText(item.critic)) fig.querySelector("figcaption").appendChild(sideEl("div", "hint", criticText(item.critic)));
       if (!item || !item.title) return;
       const title = document.createElement("div");
@@ -2055,6 +2072,69 @@ async function loadShortTitles(jobId, available) {
     });
   } catch (e) {
     /* titles are a nicety */
+  }
+}
+
+// --- The owner's rating of a reel (archive/ratings.py) ----------------------
+// The same few buttons under each Short of a job and in the side panel. `send` gets the answer.
+function ratingButtons(reel, reasons, send) {
+  const box = sideEl("div", "rating");
+  if (reel.rating) {
+    const why = reasons.find((r) => r.key === reel.reason);
+    box.appendChild(sideEl("span", "state " + (reel.rating === "good" ? "done" : "failed"),
+      reel.rating === "good" ? "You said: good" : `You said: not good${why ? `, ${why.label}` : ""}`));
+    sideButton(box, "Change", () => box.replaceWith(ratingButtons({ ...reel, rating: null, was: true }, reasons, send)));
+    return box;
+  }
+  sideButton(box, "Good", () => send(reel, { rating: "good" }));
+  const bad = sideButton(box, "Not good", () => {
+    bad.setAttribute("aria-expanded", "true");
+    if (box.querySelector(".rating-why")) return;
+    const why = sideEl("div", "rating-why");
+    why.setAttribute("role", "group");
+    why.setAttribute("aria-label", "Why is it not good?");
+    why.appendChild(sideEl("span", "", "Why?"));
+    reasons.forEach((r) => sideButton(why, r.label, () => send(reel, { rating: "bad", reason: r.key })));
+    box.appendChild(why);
+    why.querySelector("button").focus();
+  });
+  bad.setAttribute("aria-expanded", "false");
+  if (reel.was) sideButton(box, "Take it back", () => send(reel, { rating: null }));
+  return box;
+}
+
+async function sendRating(reel, answer, oneJob) {
+  const res = await fetch(`/reels/${encodeURIComponent(reel.reel_id)}/rating${oneJob ? "?one_job=true" : ""}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(answer),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(detailText(body) || "That didn't work.");
+  return body;
+}
+
+async function loadShortRatings(jobId) {
+  function show(body) {
+    (body.reels || []).forEach((reel) => {
+      const fig = shortsGrid.querySelector(`figure[data-name="shorts/short_${String(reel.index).padStart(2, "0")}.mp4"]`);
+      if (!fig || reel.job_id !== jobId) return;
+      const old = fig.querySelector(".rating");
+      if (old) old.remove();
+      const box = ratingButtons(reel, body.reasons, async (which, answer) => {
+        try {
+          show(await sendRating(which, answer, true));
+          if (window.refreshRatings) window.refreshRatings();
+        } catch (e) {
+          fig.querySelector(".rating").appendChild(sideEl("div", "err", e.message));
+        }
+      });
+      fig.querySelector("figcaption").appendChild(box);
+    });
+  }
+  try {
+    const res = await fetch(`/reels/ratings?job_id=${encodeURIComponent(jobId)}`);
+    if (res.ok) show(await res.json());
+  } catch (e) {
+    /* the side panel has them too */
   }
 }
 
@@ -3200,6 +3280,35 @@ const PUB_GROUPS = [
     ["critic_weight_concrete", "number", "Weight: an example, a number, an object", "0-100."],
     ["critic_max_calls", "number", "Most second opinions per meeting", "Reels and topic cuts together. Each costs about a cent or less."],
   ]],
+  ["Your ratings of the reels", [
+    ["use_ratings", "check", "Show the AI which reels you liked", "The last reels you called good and not good go along when it picks the moments of a new meeting. Only from meetings that may be shared."],
+    ["ratings_examples", "number", "How many of each", "0-10. Good ones and not good ones."],
+    ["ratings_for_critic", "number", "Rated reels before the second opinion may be trusted", "5-500. From then on the page says so when it judges much like you, and offers to let it decide."],
+  ]],
+  ["Where the cuts are made", [
+    ["cut_search_s", "number", "How far a cut may move to a quiet spot (seconds)", "0-1. The times in a transcript are estimates, so each cut looks for the quietest spot this near, and no word is cut in half. 0 = cut exactly at the transcript's times."],
+    ["cut_lead_in_s", "number", "Quiet kept before and after speech (seconds)", "0-0.4. A kept part starts this long before the voice and ends as long after it."],
+    ["reel_cut_search_s", "number", "The same between two words inside a reel (seconds)", "0-0.3. Word times are measured there, so a cut needs to move less. 0 = not at all."],
+    ["reel_cut_min_confidence", "number", "How sure a word's time must be to cut beside it", "0-1. Where the measurement is less sure, the cut goes to the end of the sentence."],
+  ]],
+  ["Checks", [
+    ["checks_on", "check", "Check every finished video", "It is looked at and listened to by the program before it can go out: black or still picture, missing sound, loudness, captions, cuts through a word, the kind of file."],
+    ["check_failed_short", "select", "When a Short is faulty", "Black picture, empty first frame or missing sound. It is always made once more in the new look first; this is what happens when that is faulty too.",
+      [["drop", "Throw it away and say so (recommended)"], ["hold", "Keep it back for me"], ["warn", "Post it, with a note"]]],
+    ["check_failed_long", "select", "When a full or topic video is faulty", "The same faults. Anything smaller is only a note and never stops a video.",
+      [["hold", "Hold it for me (recommended)"], ["warn", "Post it, with a note"]]],
+    ["check_black_s", "number", "Longest black picture (seconds)", "0.1-30. In a Short or topic video."],
+    ["check_full_black_s", "number", "Longest black picture in a full video (seconds)", "1-600. Only about every tenth second of it is looked at."],
+    ["check_frozen_s", "number", "Longest picture that does not move (seconds)", "1-60. Only a note; a slide that is being talked about in a long video does not count."],
+    ["check_gap_s", "number", "Longest time without a voice (seconds)", "0.5-30."],
+    ["check_loudness_lu", "number", "How far a Short may be off the chosen loudness (LU)", "0.5-10."],
+    ["check_loudness_long_lu", "number", "How far a full or topic video may be off (LU)", "0.5-20. They are levelled together, so a quiet topic may differ."],
+    ["check_peak_db", "number", "Loudest peak allowed (dB)", "-6 to 3."],
+    ["check_caption_min_s", "number", "Shortest time a caption shows (seconds)", "0.1-2. Shorter ones are first joined or held longer."],
+    ["check_caption_cps", "number", "Most characters a second in a caption", "10-60."],
+    ["check_caption_pct", "number", "Captions that may be quicker than that (%)", "0-100. Some people talk fast."],
+    ["check_split_words_pct", "number", "Cuts that may go through a word (%)", "0-100. More than this is noted."],
+  ]],
   ["What the AI may cost", [
     ["ai_monthly_cap_on", "check", "Limit per month", "Off: no limit per month."],
     ["ai_monthly_cap_usd", "number", "AI limit per month ($)", "At the limit no new meeting is started until the next month; one that is being edited is finished. Raising it asks for a yes."],
@@ -3432,6 +3541,76 @@ pubSection.addEventListener("toggle", () => {
   if (pubSection.open) loadPublishing();
 });
 if (pubSection.open) loadPublishing();
+
+// --- Your view of the reels (archive/ratings.py) ----------------------------
+(() => {
+  const section = document.getElementById("ratingsSection");
+  const count = document.getElementById("ratingsCount");
+  const criticBox = document.getElementById("ratingsCritic");
+  const note = document.getElementById("ratingsNote");
+  const list = document.getElementById("ratingsList");
+
+  function show(body) {
+    const open = body.reels.filter((r) => !r.rating).length;
+    count.textContent = body.rated ? `· ${body.good} good of ${body.rated}` : (open ? `· ${open} to rate` : "");
+    criticBox.textContent = "";
+    const c = body.critic;
+    if (c.compared) {
+      criticBox.appendChild(sideEl("p", "side-empty", `The second opinion agreed with you on ${c.agreed} of ${c.compared} reels (${c.agreed_pct}%).` +
+        (c.enough || c.mode !== "advise" ? "" : ` After ${c.needed} you can judge whether to let it decide.`)));
+    }
+    if (c.propose_decide) {
+      const row = sideEl("div", "side-row");
+      row.appendChild(sideEl("div", "what", "It judges much like you. Let it decide which reels are made?"));
+      sideButton(row, "Let it decide", async () => {
+        try {
+          const res = await fetch("/publishing/settings", {
+            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ critic_mode: "decide" }) });
+          if (!res.ok) throw new Error(detailText(await res.json().catch(() => ({}))) || "Couldn't save.");
+          await load();
+          note.textContent = "Saved. From the next meeting on it decides. You can change it under Publishing, \"Second opinion on reels\".";
+        } catch (e) { note.textContent = e.message; }
+      });
+      criticBox.appendChild(row);
+    }
+    list.textContent = "";
+    if (!body.reels.length) list.appendChild(sideEl("p", "side-empty", "No reels yet."));
+    body.reels.forEach((reel) => {
+      const row = sideEl("div", "side-row");
+      row.appendChild(sideEl("div", "what", reel.title));
+      row.appendChild(sideEl("div", "when", [reel.meeting, reel.date].filter(Boolean).join(" · ")));
+      if (reel.url && /^https:\/\//.test(reel.url)) {
+        const a = sideEl("a", "", "Watch on YouTube");
+        a.href = reel.url; a.target = "_blank"; a.rel = "noopener";
+        row.appendChild(a);
+      }
+      row.appendChild(ratingButtons(reel, body.reasons, async (which, answer) => {
+        try { show(await sendRating(which, answer, false)); note.textContent = ""; } catch (e) { note.textContent = e.message; }
+      }));
+      list.appendChild(row);
+    });
+  }
+
+  async function load() {
+    try {
+      const res = await fetch("/reels/ratings");
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) { note.textContent = detailText(body) || "Couldn't load the reels."; return; }
+      show(body);
+      note.textContent = "";
+    } catch (e) {
+      note.textContent = "Can't reach the server: " + e.message;
+    }
+  }
+
+  window.refreshRatings = load;
+  try { section.open = localStorage.getItem("hc_side_ratingsSection") === "open"; } catch (e) { /* closed */ }
+  section.addEventListener("toggle", () => {
+    try { localStorage.setItem("hc_side_ratingsSection", section.open ? "open" : "closed"); } catch (e) { /* not important */ }
+    if (section.open) load();
+  });
+  load(); // also closed: the line tells how many are rated
+})();
 
 // --- Names and terms: heard as -> write as (transcribe/glossary.py) ----------
 (() => {

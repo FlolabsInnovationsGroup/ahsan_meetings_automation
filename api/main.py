@@ -37,6 +37,7 @@ import buddy.routes as buddy_routes
 import costs
 import publish
 from archive import keep as archive_keep
+from archive import ratings as reel_ratings
 from archive import upkeep as archive_upkeep
 from autopilot import emails as zoom_emails
 from autopilot import loop as autopilot_loop
@@ -1329,6 +1330,33 @@ def delete_buddy_note(note_id: str) -> dict:
     if not ai_notes_store.delete_buddy(note_id):
         raise HTTPException(status_code=404, detail="There is no such note.")
     return {"buddy_notes": ai_notes_store.buddy_list()}
+
+
+# ------------------------------------------------------------------ the owner's rating of the reels
+
+
+class RatingRequest(BaseModel):
+    """"good", "bad" with a reason, or null to take it back."""
+
+    rating: Literal["good", "bad"] | None = None
+    reason: str | None = Field(default=None, max_length=40)
+
+
+@app.get("/reels/ratings")
+def get_reel_ratings(job_id: str | None = None) -> dict:
+    """The newest reels (or those of one job) with what the owner said of them, and how often the second opinion agreed."""
+    return reel_ratings.overview(job_id)
+
+
+@app.post("/reels/{reel_id}/rating")
+def rate_reel(reel_id: str, body: RatingRequest, one_job: bool = False) -> dict:
+    try:
+        reel_ratings.rate(reel_id, body.rating, body.reason)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="There is no such reel.") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return reel_ratings.overview(reel_id.split(":")[0] if one_job else None)
 
 
 # ------------------------------------------------------------------ names and terms

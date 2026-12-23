@@ -911,10 +911,12 @@ def rerank_moments(
     shorts_criteria: str | None = None,
     context_segments: int | None = None,
     notes: str = "",
+    examples: str = "",
 ) -> RerankResult:
     """One global call over the best candidates: calibrated scores, titles,
     hooks, short-worthiness and a complete window; one follow-up call only
-    for candidates the answer skipped. Never fatal for bad answers or API
+    for candidates the answer skipped. `examples`: reels the owner rated
+    (archive/ratings.py), put before the candidates. Never fatal for bad answers or API
     errors: unanswered candidates keep their per-segment scores."""
     if not candidates:
         return RerankResult([], True)
@@ -932,6 +934,8 @@ def rerank_moments(
         note = "" if attempt == 0 else (
             "Answer for these candidates too — exactly one line per id, in the same format.")
         contents = _rerank_contents(pending, judgments, ctx)
+        if examples:
+            contents = f"{examples}\n\n{contents}"
         try:
             response = caller.generate(system_prompt, ai_notes.with_notes(
                 f"{note}\n\n{contents}" if note else contents, notes))
