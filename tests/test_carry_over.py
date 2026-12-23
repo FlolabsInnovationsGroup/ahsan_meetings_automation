@@ -53,6 +53,18 @@ def server(tmp_path, monkeypatch):
     return repo
 
 
+@pytest.fixture(autouse=True)
+def nothing_in_the_background(monkeypatch):
+    """These tests start the app for real; its loops would only outlive them."""
+    for module in (api_main.autopilot_loop, api_main.archive_upkeep):
+        monkeypatch.setattr(module, "start", lambda *a: None)
+        monkeypatch.setattr(module, "stop", lambda *a: None)
+    monkeypatch.setattr(api_main.buddy_runtime, "start_background", lambda: None)
+    monkeypatch.setattr(api_main.buddy_runtime, "stop_background", lambda: None)
+    monkeypatch.setattr(api_main, "_sweep_loop", lambda: None)
+    monkeypatch.setattr(api_main, "_backfill_costs", lambda: None)
+
+
 def saved(name: str, data: dict) -> None:
     files.write_json(files.state_dir() / name, data)
 

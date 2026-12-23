@@ -1,8 +1,14 @@
 import os
+import tempfile
 
 import pytest
 
 from core.config import get_settings
+
+# Between two tests the environment is the process's own again. A thread that a test
+# left behind may read the settings just then: it must find an empty folder, not the
+# storage/ folder of this checkout.
+os.environ["STORAGE_DIR"] = tempfile.mkdtemp(prefix="highlight-cutter-tests-")
 
 
 @pytest.fixture(autouse=True)
