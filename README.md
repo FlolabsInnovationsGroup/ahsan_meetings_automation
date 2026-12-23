@@ -16,8 +16,9 @@ Zoom recording / YouTube URL / uploaded file -> [ingest]
       -> [transcribe: reuse Zoom VTT / YouTube captions / uploaded .vtt, else WhisperX]
       -> [decide: LLM keep/remove + highlight score per sentence, re-rank, chapters]
       -> [privacy: lines a company would not say in public are cut, or hold the meeting]
-      -> [edl: snap to sentences and the source frame grid -> EDL + removed ranges]
+      -> [edl: snap to sentences, the quietest spot nearby and the source frame grid -> EDL + removed ranges]
       -> [deliver: final.mp4, removed.mp4, shorts, report, transcripts, bundle.zip]
+      -> [quality: every finished video is looked at and listened to -> quality.json]
 ```
 
 Module layout matches the spec's suggested repo structure: `ingest/`,
@@ -296,6 +297,8 @@ last, so the full video's description can list them:
 |---|---|
 | `GET /youtube/status`, `/youtube/connect`, `/youtube/callback`, `POST /youtube/disconnect` | connect the company channel (once) |
 | `GET /jobs/{id}/publish` | suggested titles and descriptions, the time each short plays in the full video, what can still be uploaded and its state |
+| `GET /reels/ratings` | The newest reels with the owner's rating (`?job_id=` = one job's), and how often the second opinion agreed |
+| `POST /reels/{reel_id}/rating` | `{"rating": "good"}`, `{"rating": "bad", "reason": "boring_start"}` (or `needs_context`, `wrong_cut`, `wrong_name`, `not_for_outsiders`), or `{"rating": null}` to take it back |
 | `POST /jobs/{id}/publish` | `{"title", "description", "privacy", "delete_after", "shorts": [{"index", "title", "description"}]}`; leave `title` out to post only shorts; anything left out is the suggestion |
 | `DELETE /jobs/{id}/files` | remove the files, keep the record |
 

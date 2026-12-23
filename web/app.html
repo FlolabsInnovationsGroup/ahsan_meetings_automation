@@ -3283,7 +3283,8 @@ const PUB_GROUPS = [
   ["Your ratings of the reels", [
     ["use_ratings", "check", "Show the AI which reels you liked", "The last reels you called good and not good go along when it picks the moments of a new meeting. Only from meetings that may be shared."],
     ["ratings_examples", "number", "How many of each", "0-10. Good ones and not good ones."],
-    ["ratings_for_critic", "number", "Rated reels before the second opinion may be trusted", "5-500. From then on the page says so when it judges much like you, and offers to let it decide."],
+    ["ratings_for_critic", "number", "Rated reels before the second opinion may be trusted", "5-500. From then on the page offers to let it decide, when it judges much like you."],
+    ["ratings_agree_pct", "number", "Much like you means it agreed on (%)", "50-100. The share of the reels you rated."],
   ]],
   ["Where the cuts are made", [
     ["cut_search_s", "number", "How far a cut may move to a quiet spot (seconds)", "0-1. The times in a transcript are estimates, so each cut looks for the quietest spot this near, and no word is cut in half. 0 = cut exactly at the transcript's times."],

@@ -222,8 +222,10 @@ class Publishing:
     use_ratings: bool = True
     # How many of each.
     ratings_examples: int = 3
-    # After this many rated reels the page says how often the critic agreed.
+    # After this many rated reels, and when the critic agreed on this many of a hundred, the
+    # page offers to let it decide.
     ratings_for_critic: int = 30
+    ratings_agree_pct: float = 75.0
 
     # --- what the AI may cost, and which model does what (costs/budget.py) --
     # Dollars. Each limit has its own switch; off = no limit. Close to a limit the
@@ -455,6 +457,7 @@ _RANGES: dict[str, tuple[float, float]] = {
     "check_split_words_pct": (0, 100),
     "ratings_examples": (0, 10),
     "ratings_for_critic": (5, 500),
+    "ratings_agree_pct": (50, 100),
     # the owner's money: no ceiling of ours, only a check against a slip of the finger
     "ai_meeting_cap_usd": (0, 1_000_000),
     "ai_daily_cap_usd": (0, 1_000_000),

@@ -23,7 +23,6 @@ REASONS = {  # why a reel is not good -> in words
     "not_for_outsiders": "not for outsiders",
 }
 LISTED = 30  # how many reels the page lists
-AGREES_PCT = 75  # from here on the page says that the second opinion can be trusted to decide
 _SQL = ("SELECT reel.*, meeting.topic, meeting.title AS meeting_title, meeting.meeting_id, meeting.team_key, meeting.team, "
         "meeting.date, meeting.text_left_out, video.url, video.critic, video.first_line "
         "FROM reel JOIN meeting ON meeting.job_id=reel.job_id "
@@ -72,7 +71,7 @@ def overview(job_id: str | None = None) -> dict:
         "critic": {"compared": len(judged), "agreed": agreed, "agreed_pct": pct, "needed": cfg.ratings_for_critic,
                    "enough": len(judged) >= cfg.ratings_for_critic, "mode": cfg.critic_mode,
                    "propose_decide": (cfg.critic_mode == "advise" and len(judged) >= cfg.ratings_for_critic
-                                      and pct is not None and pct >= AGREES_PCT)},
+                                      and pct is not None and pct >= cfg.ratings_agree_pct)},
         "reasons": [{"key": key, "label": label} for key, label in REASONS.items()],
         "reels": [{"reel_id": r["reel_id"], "job_id": r["job_id"], "index": r["idx"], "title": r["title"] or f"Clip {r['idx']}",
                    "meeting": r["meeting_title"] or r["topic"], "date": r["date"], "url": r["url"],

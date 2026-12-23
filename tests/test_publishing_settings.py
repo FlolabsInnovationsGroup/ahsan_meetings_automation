@@ -369,3 +369,24 @@ def test_how_strict_the_reel_bar_is_starts_with_the_recommended_values_and_can_b
     for name, value in (("shorts_min_own_score", 11), ("second_reel_max_gap", -1), ("reel_max_tries", 0),
                         ("reel_min_face_px", 20), ("hold_over_removed_pct", 101), ("reel_low_camera", "delete")):
         assert client.post("/publishing/settings", json={name: value}).status_code == 400, name
+
+
+def test_the_checks_the_cuts_and_the_ratings_start_with_the_recommended_values_and_can_be_changed(client):
+    d = publishing.DEFAULTS
+    assert (d.checks_on, d.check_failed_short, d.check_failed_long) == (True, "drop", "hold")
+    assert (d.check_black_s, d.check_frozen_s, d.check_gap_s, d.check_loudness_lu, d.check_peak_db) == (0.5, 3, 1.2, 1, -1)
+    assert (d.check_caption_min_s, d.check_caption_cps) == (0.7, 20)
+    assert (d.cut_search_s, d.cut_lead_in_s, d.reel_cut_search_s) == (0.4, 0.12, 0.12)
+    assert (d.use_ratings, d.ratings_examples, d.ratings_for_critic, d.ratings_agree_pct) == (True, 3, 30, 75)
+    changes = {"checks_on": False, "check_failed_short": "hold", "check_failed_long": "warn", "check_black_s": 1,
+               "check_full_black_s": 20, "check_frozen_s": 5, "check_gap_s": 2, "check_loudness_lu": 2, "check_loudness_long_lu": 4,
+               "check_peak_db": 0, "check_caption_min_s": 0.5, "check_caption_cps": 25, "check_caption_pct": 0,
+               "check_split_words_pct": 0, "cut_search_s": 0, "cut_lead_in_s": 0.2, "reel_cut_search_s": 0,
+               "reel_cut_min_confidence": 0.5, "use_ratings": False, "ratings_examples": 5, "ratings_for_critic": 10,
+               "ratings_agree_pct": 90}
+    assert client.post("/publishing/settings", json=changes).status_code == 200
+    got = client.get("/publishing/settings").json()["settings"]
+    assert {name: got[name] for name in changes} == changes
+    for name, value in (("check_failed_short", "delete"), ("check_failed_long", "drop"), ("check_gap_s", 0), ("check_peak_db", 9),
+                        ("cut_search_s", 2), ("reel_cut_min_confidence", 1.5), ("ratings_examples", 11), ("ratings_agree_pct", 10)):
+        assert client.post("/publishing/settings", json={name: value}).status_code == 400, name

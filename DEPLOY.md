@@ -365,6 +365,52 @@ that fails means "not asked", never a stop. Publishing panel:
 | Weights (`critic_weight_opening`, `_alone`, `_payoff`, `_takeaway`, `_concrete`) | 25, 25, 20, 15, 15 | Only the proportions matter |
 | Most second opinions per meeting (`critic_max_calls`) | 4 | Reels and topic cuts together |
 
+**Your ratings.** Under each Short on the job's page, and in "Your view of the reels" in
+the side panel, say "Good" or "Not good" with a reason. It is kept with the reel for
+good. The last few good and not good ones are shown to the AI when it picks the moments
+of the next meetings, never one of a meeting that may not be shared. The panel says how
+often the second opinion agreed with you, and after enough ratings offers to let it
+decide. Publishing panel, "Your ratings of the reels":
+
+| Setting | Default | What it does |
+|---|---|---|
+| Show the AI which reels you liked (`use_ratings`) | on | Off: the ratings are only kept |
+| How many of each (`ratings_examples`) | 3 (0-10) | Good ones and not good ones |
+| Rated reels before the second opinion may be trusted (`ratings_for_critic`) | 30 (5-500) | From then on the panel can offer to let it decide... |
+| Much like you means it agreed on (`ratings_agree_pct`) | 75% (50-100) | ...when it agreed with you on this many of them |
+
+**Where the cuts are made.** The times in a transcript are estimates, so every cut of
+the full video, the topic cut and the Shorts moves to the quietest spot near it, and a
+kept part starts a moment before the voice. A private line is only ever cut wider.
+Publishing panel:
+
+| Setting | Default | What it does |
+|---|---|---|
+| How far a cut may move (`cut_search_s`) | 0.4 s (0-1) | 0 = cut exactly at the transcript's times |
+| Quiet kept before and after speech (`cut_lead_in_s`) | 0.12 s (0-0.4) | |
+| The same between two words inside a reel (`reel_cut_search_s`) | 0.12 s (0-0.3) | Word times are measured there, so a cut moves less |
+| How sure a word's time must be to cut beside it (`reel_cut_min_confidence`) | 0.3 (0-1) | Less sure: the cut goes to the end of the sentence |
+
+**Checks of the finished videos.** Each Short and topic cut is looked at and listened to
+once it is made; of the full video the key frames and the sound. A black picture, an empty first
+frame, missing sound or a wrong kind of file is a fault; everything else is only a
+note. A faulty Short is made once more in the new look. What is black, still or silent in
+the recording itself is no fault of a long video. The results are in the job's
+`quality.json` and `manifest.json`, the notes on its page. Publishing panel, "Checks":
+
+| Setting | Default | What it does |
+|---|---|---|
+| Check every finished video (`checks_on`) | on | |
+| When a Short is faulty twice (`check_failed_short`) | `drop` | `drop`: thrown away, with the reason. `hold`: it waits for a person. `warn`: posted, with a note |
+| When a full or topic video is faulty (`check_failed_long`) | `hold` | `hold`: it waits for a person. `warn`: posted, with a note |
+| Longest black picture (`check_black_s`; in a full video `check_full_black_s`) | 0.5 s (0.1-30); 10 s (1-600) | |
+| Longest picture that does not move (`check_frozen_s`) | 3 s (1-60) | Only a note |
+| Longest time without a voice (`check_gap_s`) | 1.2 s (0.5-30) | |
+| Off the chosen loudness (`check_loudness_lu`; full and topic videos `check_loudness_long_lu`) | 1 LU (0.5-10); 3 LU (0.5-20) | Only a note |
+| Loudest peak (`check_peak_db`) | -1 dB (-6 to 3) | Only a note |
+| Captions: shortest time, most characters a second, how many may be quicker (`check_caption_min_s`, `check_caption_cps`, `check_caption_pct`) | 0.7 s, 20, 10% | Only a note; captions are first joined or held longer |
+| Cuts that may go through a word (`check_split_words_pct`) | 10% (0-100) | Only a note |
+
 **What the AI may cost.** Three limits in dollars, each with its own switch; there is
 no other limit in the program. Raising one or switching it off asks for a yes. Close
 to a limit the extras stop one after the other: the second opinion, then designed
