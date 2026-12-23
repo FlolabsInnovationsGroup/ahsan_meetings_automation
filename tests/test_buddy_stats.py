@@ -352,8 +352,9 @@ def test_the_manifest_offers_every_tool_of_the_contract(client, hub):
     from buddy.routes import TOOLS
     from tests.contract_check import tools_of
     manifest = load_manifest()
-    offered = {t["name"]: t["kind"] for t in manifest["tools"]}
+    offered = {t["name"]: t.get("kind") for t in manifest["tools"]}
     assert set(offered) == set(TOOLS)
+    assert "chat" in offered and offered.pop("chat") is None  # the platform's own tool, in no interface
     agreed = {name: t["kind"] for i in manifest["provides"] for name, t in tools_of(i).items()}
     assert offered == {name: agreed[name] for name in offered}
     later = {"start_experiment", "stop_experiment", "list_experiments"}
