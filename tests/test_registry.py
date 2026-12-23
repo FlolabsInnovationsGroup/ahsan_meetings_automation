@@ -81,7 +81,7 @@ def test_no_setting_name_exists_only_in_the_page(web):
     """The page is drawn from the registry: it holds no list of its own, and every setting it names is a real one."""
     assert "PUB_GROUPS" not in PAGE and 'fetch("/settings/registry")' in PAGE
     named = set(re.findall(r"\bsettings\.([a-z][a-z0-9_]+)", PAGE)) | set(re.findall(r"JSON\.stringify\(\{ ([a-z_]+): ", PAGE))
-    named -= {"filter", "map", "py"}  # the list itself, and publish/settings.py; next, what other routes take
+    named -= {"filter", "map", "find", "py"}  # the list itself, and publish/settings.py; next, what other routes take
     known = set(SETTINGS) | {"key", "keys", "changes", "entries", "prices", "hours", "email", "uuid", "rows", "job_id", "word", "text", "meeting_uuid"}
     assert "scheduled" in named and named <= known, named - known
     listed = {s.label for s in SETTINGS.values()}
@@ -380,7 +380,62 @@ def test_another_program_changes_only_what_the_owner_allowed(client, hub):  # no
     assert apply("series_mode", "allow_all").json()["error_code"] == "ACCESS_DENIED"
 
 
+def test_a_damaged_list_of_allowed_settings_allows_no_more_than_the_owner_did():
+    path = files.state_dir() / "prefs.json"
+    for saved, left in ((["max_per_day", "no_longer_there"], ("max_per_day",)), (["series_mode"], ()), ("???", ()), (7, ())):
+        files.write_json(path, {"publishing": {"outside_allowed_keys": saved, "_rules_version": 7}})
+        assert publishing.current().outside_allowed_keys == left, saved
+    files.write_json(path, {})
+    assert publishing.current().outside_allowed_keys == publishing.DEFAULTS.outside_allowed_keys
+
+
 # ------------------------------------------------------------------ the new settings do something
+
+
+def test_the_autopilot_waits_and_posts_as_the_settings_say(monkeypatch):
+    from datetime import datetime, timedelta
+
+    from tests.test_autopilot import T0, World, _meeting
+
+    w = World(monkeypatch)
+    publishing.save({"autopilot_retry_minutes": [5], "autopilot_max_retries": 1, "autopilot_privacy": "unlisted"}, ANN)
+    w.zoom.meetings["m1"] = _meeting("m1", T0 - timedelta(hours=2))
+    w.step()
+    w.fail("job1")
+    w.step(minutes=1)
+    m = w.meeting("m1")
+    assert m.state == "ready" and datetime.fromisoformat(m.next_try_at) == w.now + timedelta(minutes=5)
+    w.step(minutes=6)
+    w.finish(w.meeting("m1").job_id, "m1")
+    w.step(minutes=1)
+    assert w.meeting("m1").state == "posted"
+    assert {v["privacy"] for v in w.channel.videos.values()} == {"unlisted"}
+
+
+def test_the_time_zone_of_the_team_is_one_setting_for_all():
+    from costs import db as costs_db
+    from publish import schedule
+
+    publishing.save({"local_timezone": "Europe/Berlin"}, ANN)
+    assert schedule.team_zone_name() == "Europe/Berlin" == costs_db.local_zone().key
+
+
+def test_a_job_that_stopped_at_the_picks_is_rendered_with_the_settings_of_now(web, monkeypatch):
+    seen = []
+    monkeypatch.setattr(api_main, "_run_again", lambda job: seen.append((folder / publishing.JOB_FILE).exists()) or True)
+    for job_id, status in (("p1", JobStatus.DECIDED), ("p2", JobStatus.FAILED)):
+        job = _make_job(job_id)
+        folder = get_settings().jobs_dir / job_id
+        folder.mkdir(parents=True, exist_ok=True)
+        with publishing.for_job(folder):
+            pass
+        job.status, job.retryable, job.selection_path = status, True, str(folder / "selection.json")
+        for name in ("selection.json", "decisions.json"):
+            (folder / name).write_text("{}", encoding="utf-8")
+        job.decisions_path = str(folder / "decisions.json")
+        api_main.job_store.create(job)
+        assert web.post(f"/jobs/{job_id}/render").status_code == 200
+    assert seen == [False, True]  # a render that broke off goes on as it began
 
 
 def test_the_words_of_the_company_are_settings():

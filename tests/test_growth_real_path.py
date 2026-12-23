@@ -283,7 +283,7 @@ def week(monkeypatch):
 def _live_the_week(server) -> None:
     """Hour by hour from Monday 08:00 to Saturday 08:00, team time. A meeting's
     recording shows up in Zoom 20 minutes after it ends."""
-    assert pub_settings.current() == pub_settings.DEFAULTS
+    assert pub_settings.current() == pub_settings.defaults()
     shown: set[str] = set()
     end = _Clock.at + timedelta(days=5)
     while _Clock.at <= end:

@@ -687,7 +687,10 @@ def _from(saved: dict) -> Publishing:
             try:
                 values[name] = _check(name, saved[name])
             except ValueError:
-                pass  # a damaged value keeps its default
+                if name == "outside_allowed_keys":  # never more than the owner allowed
+                    given = saved[name] if isinstance(saved[name], list) else []
+                    values[name] = tuple(v for v, _ in SETTINGS[name].choices if v in given)
+                # any other damaged value keeps its default
     _without_main_language(values)
     try:
         _cross_check(values)
