@@ -87,7 +87,9 @@ def full_srt(job) -> str:
     if duration <= 0:
         return ""
 
-    # one section at a time (highlights reel, then the meeting), so a caption
+    opening_at = number(final.get("opening_at_s"), clean.get("opening_at_s"), intro_s)  # the intro may come after it
+
+    # one section at a time (the opening, then the meeting), so a caption
     # never runs across the title card between them
     sections: dict[str, list[Word]] = {}
     for row in lines:
@@ -101,7 +103,7 @@ def full_srt(job) -> str:
     outro_start = duration - outro_s if outro_s > 0 else duration
     cleaned_start = number(final.get("cleaned_starts_at_s"), clean.get("cleaned_starts_at_s"))
     reel_len = number(final.get("highlights_s"))
-    reel_end = intro_s + reel_len if reel_len > 0 else 0.0
+    reel_end = opening_at + reel_len if reel_len > 0 else 0.0
     if reel_end <= 0 and sections.get("highlights"):
         reel_end = max(w.end for w in sections["highlights"])  # lines are already clamped to the reel
     if cleaned_start > 0:
@@ -110,7 +112,7 @@ def full_srt(job) -> str:
     cues = []
     for name, words in sections.items():
         if name == "highlights" and reel_end > 0:
-            start_at, end_at = intro_s, min(reel_end, outro_start)
+            start_at, end_at = opening_at, min(reel_end, outro_start)
         elif name == "meeting" and cleaned_start > 0:
             start_at, end_at = max(cleaned_start, intro_s), outro_start
         else:

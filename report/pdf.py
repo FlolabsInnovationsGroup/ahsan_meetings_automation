@@ -64,6 +64,8 @@ class ReportData:
     merged_back_s: float = 0.0
     # (final.mp4 time, source start, source end, title)
     highlights: list[tuple[float, float, float, str]] = field(default_factory=list)
+    opening: str = "highlights"  # what the video was to start with: highlights, best_moment or none
+    intro_after: bool = False  # the intro plays after that
     # (file, source start, source end, title, hook)
     shorts: list[tuple[str, float, float, str, str]] = field(default_factory=list)
     no_short_reason: str = ""  # why there is none, in one sentence
@@ -148,7 +150,8 @@ def build_report(path: Path, data: ReportData, *, font: Path | None = None, bold
     if data.intro_s:
         final_parts.append(f"intro {data.intro_s:.1f}s")
     if data.highlights_duration_s:
-        final_parts.append(f"highlights {fmt_clock(data.highlights_duration_s)}")
+        what = "best moment" if data.opening == "best_moment" else "highlights"
+        final_parts.insert(0 if data.intro_after else len(final_parts), f"{what} {fmt_clock(data.highlights_duration_s)}")
     if data.card_s:
         final_parts.append(f"title card {data.card_s:.0f}s")
     final_parts.append(f"cleaned meeting {fmt_clock(data.cleaned_duration_s)}")
@@ -208,7 +211,7 @@ def build_report(path: Path, data: ReportData, *, font: Path | None = None, bold
         story.append(table(rows, [width - 50 * mm, 25 * mm, 25 * mm]))
 
     # ---- highlights
-    story.append(Paragraph("Highlights reel", s_h2))
+    story.append(Paragraph("Best moment at the start" if data.opening == "best_moment" else "Highlights reel", s_h2))
     if data.highlights:
         # the file name is too long for the narrow column: it is named once, above the table
         story.append(Paragraph(_esc(f"Times in the second column are positions in {data.final_name}."), s_small))
@@ -219,8 +222,10 @@ def build_report(path: Path, data: ReportData, *, font: Path | None = None, bold
                          P(title)])
         story.append(table(rows, [8 * mm, 22 * mm, 30 * mm, 16 * mm, width - 76 * mm]))
     else:
-        story.append(Paragraph("No highlights reel: the meeting did not have enough highlight-worthy material.",
-                               s_body))
+        story.append(Paragraph({
+            "none": "The video starts with the meeting, as you chose.",
+            "best_moment": "The video starts with the meeting: no moment in it was good and long enough to open with.",
+        }.get(data.opening, "No highlights reel: the meeting did not have enough highlight-worthy material."), s_body))
 
     # ---- shorts
     story.append(Paragraph("Shorts", s_h2))
