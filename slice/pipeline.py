@@ -938,6 +938,8 @@ def _reel_storyboard(clip: ShortClip, words: list[Word], word_times: dict, reel_
     notes_hash = getattr(reel_plan, "notes_hash", "")
     if notes_hash:  # only with notes, so plans saved before them stay valid
         key["notes"] = notes_hash
+    if clip.opens_on:
+        key["opens_on"] = clip.opens_on
     earlier: list[dict] = []
     try:
         saved = json.loads(cache.read_text(encoding="utf-8"))

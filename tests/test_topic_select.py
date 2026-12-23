@@ -28,7 +28,7 @@ def manifest(d=0):
 
 def cfg(**kw):
     base = {"topic_cuts": True, "topic_cuts_per_meeting": 1, "topic_min_minutes": 5.0, "topic_max_minutes": 20.0,
-                "topic_min_score": 7.0, "topic_cold_open": True}
+                "topic_min_score": 7.0, "topic_cold_open": True, "reel_opening": "auto"}
     base.update(kw)
     return SimpleNamespace(**base)
 

@@ -16,7 +16,7 @@ from fractions import Fraction
 from autopilot.never_post import match_words
 from core.models import Chapter, Moment, RenderManifest
 from core.timeline import parse_rate, round_half_up
-from edl.highlights import LEARNING_CATEGORIES
+from edl.highlights import LEARNING_CATEGORIES, opening_lines
 
 ALLOWED_CATEGORIES = tuple(LEARNING_CATEGORIES) + ("decision",)
 MIN_OVERLAP_SHARE = 0.6  # of the moment's own length
@@ -320,7 +320,10 @@ def pick_cuts(
         m = best.moment
         opening = None
         if cfg.topic_cold_open:
-            opening = cold_open(m, float(Fraction(sf) / fps), float(Fraction(ef) / fps), segments)
+            # from the line the owner wants an opening to start on, when the re-rank offered such a one
+            lines = opening_lines(m, segments, cfg.reel_opening)
+            opens = m.model_copy(update={"short_start": lines[0][0]}) if lines else m
+            opening = cold_open(opens, float(Fraction(sf) / fps), float(Fraction(ef) / fps), segments)
         chosen.append(TopicCut(
             index=len(chosen), cleaned_start_s=cand.start, cleaned_end_s=cand.end,
             src_start_frame=sf, src_end_frame=ef, chapter_titles=list(cand.titles), best=m,

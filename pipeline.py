@@ -575,10 +575,13 @@ def _rerank(job_dir: Path, judgments, caller, opts, settings) -> tuple[list[Mome
         return [], ""
     highlights_criteria = opts.highlights_criteria or settings.highlights_criteria
     shorts_criteria = opts.shorts_criteria or settings.shorts_criteria
+    from publish.settings import current as publishing
+
+    question = publishing().reel_opening == "question"
     fingerprint = hashlib.sha256(
         json.dumps({
             "model": caller.model,
-            "prompt": rerank_prompt(highlights_criteria, shorts_criteria),
+            "prompt": rerank_prompt(highlights_criteria, shorts_criteria, question),
             "candidates": [m.model_dump() for m in candidates],
             "context": settings.rerank_context_segments,
             **({"notes": ai_notes.digest(opts.ai_notes)} if opts.ai_notes else {}),
@@ -597,7 +600,8 @@ def _rerank(job_dir: Path, judgments, caller, opts, settings) -> tuple[list[Mome
     # not in the fingerprint: a new rating teaches the next meetings, it does not pick this one's moments again
     rated = _rated_examples()
     result = rerank_moments(candidates, judgments, caller=caller, highlights_criteria=highlights_criteria,
-                            shorts_criteria=shorts_criteria, notes=opts.ai_notes, **({"examples": rated} if rated else {}))
+                            shorts_criteria=shorts_criteria, notes=opts.ai_notes, **({"examples": rated} if rated else {}),
+                            **({"question": True} if question else {}))
     _write_json(saved, {"fingerprint": fingerprint, "ok": result.ok, "note": result.note,
                         "moments": [m.model_dump() for m in result.moments]})
     return result.moments, result.note

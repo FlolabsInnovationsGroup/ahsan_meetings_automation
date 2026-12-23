@@ -216,7 +216,7 @@ no people's names, no "|"; "-" when the moment is not short-worthy
 example 404:9,406:6. The score 0-10 is only for the first two seconds: 9-10 a claim, a question or \
 a number a stranger wants to hear more about; 5 plain setup; 0-2 a greeting, "so", "this" or a word \
 that points at something said before. At most one sentence of setup before the point (the reel clip \
-a-b keeps its full setup; a Short is tighter); both between a and b; "-" when not short-worthy
+a-b keeps its full setup; a Short is tighter); both between a and b; "-" when not short-worthy{question}
 - b must be a line that finishes a complete sentence and the thought: never end on a line without a final . ? or !; if the thought runs on, pick a later b so a and b span the complete thought
 Example: 12|Shows how one change cut API latency from 800 to 120 ms.|8|arch|402|409|y|Moving the session store to Redis|Redis cut our latency|8|404:9,402:5"""
 
@@ -253,10 +253,15 @@ def judge_prompt(highlights_criteria: str, private_kinds: dict[str, str] | None 
     )
 
 
-def rerank_prompt(highlights_criteria: str, shorts_criteria: str) -> str:
+# only when the owner wants Shorts to open on it (setting reel_opening)
+QUESTION_NOTE = ". When the moment answers a question that is asked in it, one of the two is the line of that question"
+
+
+def rerank_prompt(highlights_criteria: str, shorts_criteria: str, question: bool = False) -> str:
     return RERANK_TEMPLATE.format(
         highlights_criteria=highlights_criteria.strip(),
         shorts_criteria=shorts_criteria.strip(),
+        question=QUESTION_NOTE if question else "",
         highlight_codes=_codes(HIGHLIGHT_CODES),
     )
 

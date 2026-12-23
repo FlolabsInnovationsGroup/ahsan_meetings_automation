@@ -445,7 +445,7 @@ def _short_clip(m: Moment, judgments: list[SegmentJudgment], min_s: float, max_s
     if window is None:
         return None
     first, last = _strip_junk(*window, judgments, min_s, keep=m.peak_index)
-    first = _short_start_index(m, first, last, judgments, min_s)
+    first, opens_on = _short_start_index(m, first, last, judgments, min_s)
     # a Short never ends mid-sentence (and the end card, if any, was
     # already taken off max_s by the caller)
     fin = _finish_sentence(first, last, judgments, min_s, cap)
@@ -463,19 +463,38 @@ def _short_clip(m: Moment, judgments: list[SegmentJudgment], min_s: float, max_s
     end = max(end, min(pad_to, start + (cap if length_type == "long" else max_s)))
     return ShortClip(index=0, moment_id=m.id, start=start, end=end, score=m.score, own_score=own_score(m),
                      category=m.category, title=m.title, hook=m.hook,
-                     screen_hook=m.screen_hook, stands_alone=m.stands_alone, length_type=length_type)
+                     screen_hook=m.screen_hook, stands_alone=m.stands_alone, length_type=length_type,
+                     opens_on=opens_on)
 
 
-def _short_start_index(m: Moment, first: int, last: int, judgments: list[SegmentJudgment], min_s: float) -> int:
-    """The line a Short starts on: the re-rank's short_start (the claim or the
-    question itself) when it lies inside the clip and the Short still lasts
-    `min_s` (else the next best line it offered); otherwise `first`. Only ever
-    moves the start later, so the end and the max length are untouched."""
-    for start in [m.short_start, *(at for at, _ in m.openings)]:
-        k = next((k for k in range(first, last + 1) if start is not None and abs(judgments[k].start - start) < 0.01), None)
+def opening_lines(m: Moment, lines, opening: str) -> list[tuple[float, bool]]:
+    """The lines the re-rank offered to open this moment on, as (source time, whether it is a
+    question), in the order the owner wants (`opening`, the setting reel_opening): "auto" the best
+    first, "question" or "claim" those first and the others after them. `lines`: the transcript's."""
+    texts = {}
+    for line in lines or []:
+        start, text = (line["start"], line.get("text", "")) if isinstance(line, dict) else (line.start, line.text)
+        texts[round(float(start), 2)] = text
+    times = [t for t in dict.fromkeys([m.short_start, *(at for at, _ in m.openings)]) if t is not None and m.start <= t < m.end]
+    found = [(t, _QUESTION.search(texts.get(round(t, 2), "").strip()) is not None) for t in times]
+    return found if opening == "auto" else sorted(found, key=lambda line: line[1] != (opening == "question"))
+
+
+_QUESTION = re.compile(r"\?[\"')\]]*$")
+
+
+def _short_start_index(m: Moment, first: int, last: int, judgments: list[SegmentJudgment], min_s: float) -> tuple[int, str]:
+    """(the line a Short starts on, "question" when the owner wants that and it is one). The line is the
+    best the re-rank offered that lies inside the clip and leaves it `min_s` long; otherwise
+    `first`. Only ever moves the start later, so the end and the max length are untouched."""
+    from publish.settings import current as publishing
+
+    opening = publishing().reel_opening
+    for start, asks in opening_lines(m, judgments[m.first_index: m.last_index + 1], opening):
+        k = next((k for k in range(first, last + 1) if abs(judgments[k].start - start) < 0.01), None)
         if k is not None and judgments[last].end - judgments[k].start >= min_s:
-            return k
-    return first
+            return k, "question" if asks and opening == "question" else ""
+    return first, ""
 
 
 def _strip_junk(first: int, last: int, judgments: list[SegmentJudgment], min_s: float, keep: int | None = None):
