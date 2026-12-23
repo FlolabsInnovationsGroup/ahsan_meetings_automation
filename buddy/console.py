@@ -187,7 +187,7 @@ def _busy_with() -> str | None:
 
 
 def _last_done() -> dict | None:
-    done = [m for m in autopilot_store.finished() if m.state == "posted" and m.posted_at]
+    done = [m for m in autopilot_store.finished() if m.state == "posted" and m.posted_at and not names.never(names.of_meeting(m)[1])]
     if not done:
         return None
     last = max(done, key=lambda m: m.posted_at)
@@ -454,7 +454,8 @@ def activity(asked: Asked) -> list[dict]:
     since = asked.since.astimezone(UTC).isoformat() if asked.since else ""
     rows = [e for e in (*_changes(), *_uploads(), *_work()) if e and datetime.fromisoformat(e["at"]).astimezone(UTC).isoformat() >= since
             and asked.platform in (None, e["platform"]) and asked.kind in (None, e["kind"])]
-    rows.sort(key=lambda e: (datetime.fromisoformat(e["at"]), e["id"]), reverse=True)
+    rows.sort(key=lambda e: datetime.fromisoformat(e["at"]))  # of two in the same second the later line stays the later one
+    rows.reverse()
     return rows[asked.skip:asked.skip + asked.take]
 
 

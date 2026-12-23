@@ -250,16 +250,20 @@ def _named(row: series.Row) -> str:
 
 
 def _when(meetings: int, private: str = "public") -> str:
-    """When that many meetings go up: "3 waiting meetings go public over the next 2 days"."""
+    """When that many meetings go up: "They go public over the next 2 days"."""
     cfg = publishing.current()
     how = private if private != "public" else cfg.autopilot_privacy
+    one = meetings == 1
     if how != "public":
-        return f"Its videos go up as {how}: only people with the link see them." if how == "unlisted" else "Its videos go up as private."
+        whose = "Its videos go" if one else "Their videos go"
+        return f"{whose} up as {how}: only people with the link see them." if how == "unlisted" else f"{whose} up as private."
     if not cfg.scheduled:
-        return "It goes public as soon as it is uploaded."
+        return "It goes public as soon as it is uploaded." if one else "They go public as soon as they are uploaded."
     days = math.ceil(meetings / max(1, cfg.full_per_day))
     after = f", {cfg.review_hours:g} hours after the upload at the earliest" if cfg.review_hours else ""
-    return f"It goes public in the next free slot{after}." if days <= 1 else f"They go public over the next {days} days{after}."
+    if one:
+        return f"It goes public in the next free slot{after}."
+    return f"They go public {f'over the next {days} days' if days > 1 else 'within the next day'}{after}."
 
 
 def _public_says(a: dict, _who: Who) -> Effect:
@@ -270,11 +274,10 @@ def _public_says(a: dict, _who: Who) -> Effect:
     start = f"All meetings of {_named(row)} go on YouTube by themselves from now on."
     if not n:
         return Effect(start, state=[row.tier, 0])
-    if n == 1:
-        return Effect(f"{start} 1 meeting waits for this. {_when(1)}", state=[row.tier, 1])
     said = _when(n)
-    return Effect(f"{start} " + (f"{n} waiting meetings go public over{said.removeprefix('They go public over')}"
-                                 if said.startswith("They go public over") else f"{n} meetings wait for this. {said}"), state=[row.tier, n])
+    if said.startswith("They go public"):
+        return Effect(f"{start} {n} waiting meetings{said.removeprefix('They')}", state=[row.tier, n])
+    return Effect(f"{start} {_count(n, 'meeting waits', 'meetings wait')} for this. {said}", state=[row.tier, n])
 
 
 def _archive_says(a: dict, _who: Who) -> Effect:
