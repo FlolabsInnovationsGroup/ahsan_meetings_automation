@@ -8,7 +8,9 @@ is not paid for twice."""
 import json
 import re
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 import anthropic
@@ -16,6 +18,7 @@ import httpx2
 import pytest
 
 import deliver
+import outputs
 import pipeline
 from core.config import get_settings
 from core.models import (
@@ -41,6 +44,7 @@ from reel.model import Storyboard
 from reel.storyboard import plan_reel
 from report.text import clean_lines, write_clean_transcript
 from slice.pipeline import _reel_storyboard
+from tests.test_pipeline import _fake_media, _make_job, _patch_common
 
 MODEL = "claude-sonnet-5-5"
 LEAST = 512  # tokens a text needs before Claude keeps it ready
@@ -127,6 +131,11 @@ def chaptered(contents: str) -> str:
     return "\n".join(f"{n}|Chapter {k} on caching" for k, n in enumerate(lines[:: max(1, len(lines) // 9)][:9]))
 
 
+def ranked(contents: str) -> str:
+    return "\n".join(f"{i}|It explains how a cache works.|7|idea|{a}|{b}|y|How a cache works|the first answer|8|{a}:8"
+                     for i, a, b in re.findall(r"^#(\d+) core (\d+)-(\d+)", contents, re.MULTILINE))
+
+
 BODY = ("This video covers how a slow start page became fast. It is useful for people who run services.\n\nWhat we cover:\n"
         + "- Why the page asked the database for the same thing again and again\n" * 12)
 
@@ -189,9 +198,7 @@ def moments(js, n):
 def test_the_rerank_marks_nothing_because_it_asks_once(api):
     js = [SegmentJudgment(index=i, start=s.start, end=s.end, speaker=s.speaker, text=s.text, decision="keep")
           for i, s in enumerate(meeting())]
-    api.answer = lambda text: "\n".join(
-        f"{i}|It explains how a cache works.|7|idea|{a}|{b}|y|How a cache works|the first answer|8|{a}:8"
-        for i, a, b in re.findall(r"^#(\d+) core (\d+)-(\d+)", text, re.MULTILINE))
+    api.answer = ranked
     for _ in range(2):
         assert rerank_moments(moments(js, 40), js, caller=api.caller()).ok
     first, second = api.bodies
@@ -398,6 +405,56 @@ def test_the_plans_of_the_reels_outlive_the_clean_up_too(monkeypatch):
     deliver._cleanup(job, path, path / "none.mp4")
     assert [p.name for p in (path / "shorts").iterdir()] == ["reel_01.json"]
     assert _reel_storyboard(clip, [], {}, plan, path / "shorts" / "short_01.mp4", 55).as_dict() == first.as_dict() and len(asked) == 1
+
+
+@pytest.mark.parametrize("serve", ["true", "false"], ids=["every file stays", "only the zip stays"])
+def test_a_meeting_is_asked_about_once(api, monkeypatch, serve):
+    """Its whole way, with only the renderers and the API replaced: the render, the texts for the upload, a look at the page after
+    it, and the videos made again. The server keeps nothing but the zip and the job's own records."""
+    monkeypatch.setenv("SERVE_INDIVIDUAL_ARTIFACTS", serve)
+    get_settings.cache_clear()
+    said, steps = meeting(), {n: getattr(pipeline, n) for n in ("judge_segments", "rerank_moments", "generate_chapters")}
+    words, seconds = [Word(word=s.text, start=s.start, end=s.end, speaker=s.speaker) for s in said], said[-1].end + 1
+    _patch_common(monkeypatch, [], [])
+    for name, step in steps.items():  # the real ones
+        monkeypatch.setattr(pipeline, name, step)
+    monkeypatch.setattr(pipeline, "load_uploaded_transcript", lambda path, **k: (words, said))
+    monkeypatch.setattr(pipeline, "probe_media", lambda path: replace(
+        _fake_media(path), duration=seconds, video_duration=seconds, audio_duration=seconds, total_frames=int(seconds * 25)))
+    rendered = outputs.render_short_clip
+
+    def short(source, flac, clip, media, words, out, *rest, reel_plan, critic, **more):
+        critic.reel(clip, _reel_storyboard(clip, words, {}, reel_plan, out, 55), words, {}, min_s=10, max_s=55)
+        return rendered(source, flac, clip, media, words, out, *rest)
+
+    monkeypatch.setattr(outputs, "render_short_clip", short)
+
+    def shortened(contents):  # some stretches are cut out, as in every meeting: what is left is not what was said
+        return re.sub(r"^(\d+) k .*", lambda m: f"{m[1]} r 0 fill -" if 20 <= int(m[1]) % 40 < 28 else m[0], judged(contents), flags=re.MULTILINE)
+
+    kinds = (("first pass", "JUDGE:", shortened), ("ranking", " core ", ranked), ("chapters", "Write the YouTube chapters", chaptered),
+             ("description", "Write the body of the YouTube description", lambda text: BODY * 2),
+             ("second opinion", "This is a vertical reel.", lambda text: json.dumps(MARKS)), ("plan", "", lambda text: json.dumps(REEL)))
+    asked = []
+
+    def answer(text):
+        kind, _, says = next(k for k in kinds if k[1] in text)
+        asked.append(kind)
+        return says(text)
+
+    api.answer = answer
+    job = _make_job("once", native_transcript_path="t.vtt", title="Web team meeting", meeting_date="2026-11-04")
+    pipeline.run_pipeline(job, lambda j: None)
+    reels = asked.count("plan")
+    assert job.status == JobStatus.DONE and Counter(asked) == {
+        "first pass": 11, "ranking": 1, "plan": reels, "second opinion": reels, "chapters": 1, "description": 1} and reels
+    paid, title, text = len(asked), describe.full_title(job), describe.full_description(job)
+    monkeypatch.setattr(describe, "_posted_titles", lambda: {title.lower()})
+    assert describe.full_title(job) != title and describe.full_description(job) == text
+    job.status = JobStatus.QUEUED
+    pipeline.run_pipeline(job, lambda j: None)
+    assert job.status == JobStatus.DONE and "What we cover:" in describe.full_description(job)
+    assert asked[paid:] == []
 
 
 def test_an_answer_that_is_no_use_is_not_paid_for_on_every_look(api, monkeypatch):
