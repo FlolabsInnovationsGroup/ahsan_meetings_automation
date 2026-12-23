@@ -30,6 +30,7 @@ from .chat_tools import (
     every_setting,
     fit,
     private_names,
+    too_long,
 )
 from .clock import utcnow
 from .console import Who
@@ -721,6 +722,8 @@ class Chat:
                 some = ", ".join(names[:30]) + (f" and {len(names) - 30} more" if len(names) > 30 else "")
                 return {"error": f"Name one entry with map_key. There are: {some or 'none yet'}."}
             old = old[map_key]
+        if too_long(old):
+            return {"error": "This list is too long for the chat: entries nobody has read here would be lost. It is changed on the page."}
         input = {"key": row["key"], "value": given["value"], "expected_old": old, "reason": "Asked in the chat"}
         if given.get("reason"):
             input["reason"] = f"Asked in the chat: {given['reason']}"[:500]

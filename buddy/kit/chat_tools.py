@@ -16,6 +16,7 @@ MAX_ROWS = 50
 ROWS_TOLD = 20  # of any list in a tool's answer; the rest is only counted
 FEW = 5  # up to so many rows come with everything that is known about them, more only with what tells them apart
 MAX_CHARS = 6000  # about 2,000 tokens of JSON
+MAX_VALUE = 4000  # characters of one setting that is a list: so much is always shown whole, and only that is changed here
 LONG_TEXT, SHORT_TEXT = 1500, 250
 PRIVATE_TITLE = "a new team's meeting (open Needs you to see it)"
 
@@ -138,9 +139,11 @@ def _strings(value: Any, longest: int) -> Any:
 
 
 def _lists(value: Any, name: str = "") -> list[tuple[list, str]]:
-    """Every list that may lose rows, and what it is called. A table loses whole rows, never one of its cells."""
+    """Every list that may lose rows, and what it is called. A table loses whole rows, never one of its cells, and what a
+    row holds is not cut either: a setting whose value is a list would be sent back without its last entries."""
     if isinstance(value, list):
-        return [(value, name), *(x for part in value for x in _lists(part, name))]
+        cards = [part for part in value if isinstance(part, dict) and "type" in part]  # of a report
+        return [(value, name), *(x for part in cards for x in _lists(part, name))]
     if not isinstance(value, dict):
         return []
     if "columns" in value and isinstance(value.get("rows"), list):
@@ -222,10 +225,18 @@ def _setting(row: Mapping) -> dict:
     return out
 
 
+def too_long(value: Any) -> bool:
+    """A setting that is a list of so many entries that a model may not have seen all of them."""
+    return isinstance(value, list) and _size(value) > MAX_VALUE
+
+
 def _setting_in_a_list(row: Mapping) -> dict:
     """Enough to say what it is about and to pick one."""
     out = {k: v for k, v in row.items() if k not in ("min", "max", "unit")}
     out["help"] = re.split(r"(?<=[.!?])\s", row["help"], maxsplit=1)[0]
+    for name in ("value", "starting_value"):
+        if isinstance(out.get(name), list) and len(out[name]) > FEW:
+            out[name] = f"{len(out[name])} entries, look for this setting alone to see them"
     if "choices" in row:
         out["choices"] = [value for value, _ in row["choices"]]
     return out
