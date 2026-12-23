@@ -247,3 +247,16 @@ def test_a_short_window_loses_only_the_silence_at_its_edges():
 
 def test_silence_map_total():
     assert SilenceMap(ranges=[(1.0, 2.5), (4.0, 5.0)]).total_s == 2.5
+
+
+def test_a_levels_file_that_was_cut_off_is_measured_again(tmp_path, monkeypatch):
+    """The server stopped just after the file was created: it is empty, and stays so for every later render."""
+    source, cache = tmp_path / "rec.mp4", tmp_path / "levels.npz"
+    source.write_bytes(b"x")
+    monkeypatch.setattr(silence_module, "window_levels", lambda *a: np.array([-20.0, -70.0]))
+    for broken in (b"", b"PK half a file"):
+        cache.write_bytes(broken)
+        assert silence_module.measured_levels(source, cache).tolist() == [-20.0, -70.0]
+    monkeypatch.setattr(silence_module, "window_levels", lambda *a: 1 / 0)
+    assert silence_module.measured_levels(source, cache).tolist() == [-20.0, -70.0]  # it was written anew
+    assert [p.name for p in tmp_path.glob("levels*")] == ["levels.npz"]

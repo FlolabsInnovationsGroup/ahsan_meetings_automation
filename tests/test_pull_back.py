@@ -229,6 +229,7 @@ def test_the_servers_loop_runs_it_even_when_everything_else_fails(monkeypatch):
     monkeypatch.setattr(api_main, "_pull_back", lambda: ran.append(1))
     monkeypatch.setattr(api_main, "sweep_old_jobs", lambda: 1 / 0)
     monkeypatch.setattr(api_main, "free_space_if_low", lambda: None)
+    monkeypatch.setattr(api_main.archive_upkeep, "start", lambda: None)
     for name in ("_run_follow_ups", "_pull_forward", "_daily_channel_check", "_daily_views_pull"):
         monkeypatch.setattr(api_main, name, lambda: None)
 

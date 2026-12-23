@@ -30,9 +30,15 @@ def _silence_db(silences, gain_db: float | None) -> float | None:
 def _done(job_dir: Path, name: str, found: Report, began: float) -> Report:
     found.measured["seconds_to_check"] = round(time.monotonic() - began, 1)
     reports.save(job_dir, name, found.as_dict())
-    logger.info("checks: %s: %s%s", name, found.state or f"not checked ({found.problem})",
-                "".join(f"; {n}" for n in found.notes()))
+    logger.info("checks: %s: %s%s", name, found.state or "not checked", "".join(f"; {n}" for n in found.notes()))
     return found
+
+
+def decided(job_dir: Path, name: str, found: Report, state: str) -> None:
+    """What became of the video goes into quality.json too: "hold" when it waits for a
+    person, "dropped" when it was thrown away."""
+    if found.problem != reports.OFF:
+        reports.save(job_dir, name, {**found.as_dict(), "state": state or "unchecked"})
 
 
 def short(result: ShortResult, look, silences, cfg, job_dir: Path, name: str, size: tuple[int, int]) -> Report:

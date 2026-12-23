@@ -42,7 +42,7 @@ from core.timeline import parse_rate, round_half_up
 from edl.builder import validate_edl
 from edl.highlights import second_is_as_strong
 from quality import videos as checks
-from quality.report import Report, worst
+from quality.report import OFF, Report, worst
 from reel.critic import STOPS as critic_stops
 from reel.storyboard import NotForReel
 from slice.ffmpeg_wrapper import (
@@ -140,7 +140,7 @@ class RenderOutputs:
     loudness_measured_lufs: float | None = None
     loudness_gain_db: float | None = None
     full_hd: bool = False
-    quality: Report = field(default_factory=lambda: Report(problem="switched off"))  # of the final video
+    quality: Report = field(default_factory=lambda: Report(problem=OFF))  # of the final video
 
 
 def _card_picture(job_dir: Path, source: Path, clip, work: Path) -> Path | None:
@@ -407,7 +407,7 @@ def _render_shorts(inp: RenderInputs, out: RenderOutputs, look, flac: Path, work
 
         def check(result: ShortResult) -> Report:
             if not cfg.checks_on:
-                return Report(problem="switched off")
+                return Report(problem=OFF)
             return checks.short(result, look, silences, cfg, inp.job_dir, name,
                                 (settings.shorts_width, settings.shorts_height))
 
@@ -428,6 +428,7 @@ def _render_shorts(inp: RenderInputs, out: RenderOutputs, look, flac: Path, work
                 found = check(result)
                 if found.failed and cfg.check_failed_short == "drop":
                     _throw_away(result)
+                    checks.decided(inp.job_dir, name, found, "dropped")
                     out.artifacts[name] = ArtifactInfo(path=name, status="failed",
                                                        reason=f"a check found a fault, twice: {found.faults()}"[:300])
                     out.warnings.append(f"short {clip.index} was thrown away. It was made twice, and both times a check "
@@ -437,6 +438,7 @@ def _render_shorts(inp: RenderInputs, out: RenderOutputs, look, flac: Path, work
                     return
             _low_camera(result, cfg)
             _judged(result, found, cfg)
+            checks.decided(inp.job_dir, name, found, result.quality_state)
             out.shorts.append(result)
             out.artifacts[name] = ArtifactInfo(path=name, duration_s=result.duration_s)
             out.artifacts[name.replace(".mp4", ".srt")] = ArtifactInfo(path=name.replace(".mp4", ".srt"), kind="text")

@@ -91,6 +91,7 @@ def _connect(monkeypatch, scopes, as_string=False):
     monkeypatch.setattr(Flow, "from_client_config", classmethod(lambda cls, *a, **k: _FakeFlow(scopes, as_string)))
     monkeypatch.setattr(yt, "_channel_title", lambda creds: "Test Channel")
     monkeypatch.setattr(yt, "is_configured", lambda: True)
+    monkeypatch.setattr("publish.extras.run_due", lambda: 0)  # the round a new connection starts, in a thread
     yt._pending["state1"] = (time.time(), None, "/app")
     return yt.finish_connect("state1", "code")
 

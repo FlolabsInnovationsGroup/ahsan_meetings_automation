@@ -441,3 +441,22 @@ def test_a_cut_without_cold_open_or_outro_is_the_card_plus_the_topic(tmp_path):
                            tmp_path / "t.mp4", tmp_path / "w", find_font(), find_font(bold=True))
     assert res.open_s == 0 and res.outro_s == 0
     assert probe_header(tmp_path / "t.mp4").video_frames == res.frames == round(res.card_s * 30) + 300
+
+
+@pytest.mark.parametrize(("choice", "state"), [("hold", "hold"), ("warn", "warn")])
+def test_a_faulty_topic_cut_is_held_or_goes_out_with_a_note(tmp_path, monkeypatch, choice, state):
+    from publish import describe
+    from quality import report, videos
+
+    deliver, job, inp, out, _, _ = _fixture(tmp_path, monkeypatch, check_failed_long=choice)
+    faulty = report.Report()
+    faulty.add("gap", "the sound is missing for 4.0 s", fault=True, at_s=12.0)
+    monkeypatch.setattr(videos, "topic", lambda *a: faulty)
+    rows = deliver._topic_cuts(job, inp, out, CHAPTERS, [])
+    assert rows[0]["quality_state"] == state
+    folder = inp.render.job_dir
+    (folder / "manifest.json").write_text(json.dumps({"topics": rows}), encoding="utf-8")
+    assert json.loads((folder / report.FILE).read_text(encoding="utf-8"))["topic/topic_01.mp4"]["state"] == state
+    (info,) = describe.load_topics(job)
+    held = describe.topic_held(info, job)
+    assert ("the sound is missing for 4.0 s" in held) if choice == "hold" else (held is None)

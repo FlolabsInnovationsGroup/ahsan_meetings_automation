@@ -410,8 +410,10 @@ once it is made; of the full video the key frames and the sound. A black picture
 frame, missing sound or a wrong kind of file is a fault, and so is a pause over the limit
 between two words of a Short whose pauses are shortened; everything else is only a note. A Short
 that starts or ends in a long pause is cut closer to the voice, not thrown away. A faulty Short
-is made once more in the new look. What is black, still or silent in the recording itself is no fault of a long video. The results are in the job's
-`quality.json` and `manifest.json`, the notes on its page. Publishing panel, "Checks":
+is made once more in the new look. What is black, still or silent in the recording itself is no
+fault of a long video. A video that could not be checked goes out, with a note that says so. The
+results are in the job's `quality.json` (its `state` is `pass`, `warn`, `hold`, `dropped` or
+`unchecked`) and `manifest.json`, the notes on its page. Publishing panel, "Checks":
 
 | Setting | Default | What it does |
 |---|---|---|

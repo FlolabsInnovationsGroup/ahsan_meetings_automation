@@ -1,5 +1,5 @@
 import os
-from functools import lru_cache
+import threading
 from pathlib import Path
 from typing import Literal
 
@@ -370,8 +370,31 @@ class Settings(BaseSettings):
         return self.storage_dir / "transcripts"
 
 
-@lru_cache
+_settings: Settings | None = None
+_settings_lock = threading.RLock()
+
+
 def get_settings() -> Settings:
+    """The settings, read from the environment once. get_settings.cache_clear() forgets them:
+    it waits for a read that is under way, so an old answer can't come back after it."""
+    global _settings
+    found = _settings
+    if found is None:
+        with _settings_lock:
+            found = _settings = _settings or _read_settings()
+    return found
+
+
+def _forget_settings() -> None:
+    global _settings
+    with _settings_lock:
+        _settings = None
+
+
+get_settings.cache_clear = _forget_settings
+
+
+def _read_settings() -> Settings:
     settings = Settings()
     settings.videos_dir.mkdir(parents=True, exist_ok=True)
     settings.jobs_dir.mkdir(parents=True, exist_ok=True)

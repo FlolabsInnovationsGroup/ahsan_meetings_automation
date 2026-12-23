@@ -18,6 +18,7 @@ from core.timeline import fmt_clock
 logger = get_logger(__name__)
 
 FILE = "quality.json"
+OFF = "switched off"  # the owner wants no checks: nothing to tell
 _ORDER = ("", "pass", "warn", "hold")
 
 
@@ -53,7 +54,8 @@ class Report:
         return "; ".join(f.note for f in self.findings if f.fault)
 
     def notes(self) -> list[str]:
-        return [f.note for f in self.findings]
+        unchecked = [f"it could not be checked: {self.problem}"] if self.problem and self.problem != OFF else []
+        return unchecked + [f.note for f in self.findings]
 
     def add(self, check: str, note: str, *, fault: bool = False, at_s: float | None = None,
             value: float | None = None) -> None:

@@ -207,7 +207,8 @@ def test_a_reel_that_hardly_shows_its_speaker_is_marked(shorts, monkeypatch):
     job = _run()
     note = "the speaker is to be seen for only 12% of it"
     assert f"short 1: {note}" in job.warnings
-    assert (_manifest(job)["shorts"][0]["quality_state"], _manifest(job)["shorts"][0]["quality_notes"]) == ("warn", [note])
+    row = _manifest(job)["shorts"][0]
+    assert row["quality_state"] == "warn" and row["quality_notes"][0] == note
     assert describe.short_held(describe.load_shorts(job)[0], job) is None  # warned, not held
     for metrics in ({"on_camera": 0.12, "screen": True}, {"on_camera": 0.31}):
         shorts.metrics = metrics

@@ -437,3 +437,30 @@ def test_a_long_topic_cut_is_measured_without_much_memory():
     tracemalloc.stop()
     assert len(levels) == 40 * 60 * 20 and np.ptp(levels) < 0.1
     assert peak < 60_000_000
+
+
+@needs_ffmpeg
+def test_a_video_that_can_not_be_checked_is_said_so(tmp_path):
+    path = tmp_path / "short_01.mp4"
+    path.write_bytes(b"this is no video")
+    cfg = pub_settings.current()
+    found = check_short(path, Expect(seconds=8.0), cfg, tmp_path / "w")
+    (note,) = found.notes()
+    assert note.startswith("it could not be checked") and found.state == "" and not found.failed
+    result = ShortResult(SimpleNamespace(index=1), path, path, 200, 8.0, 0)
+    outputs_module._judged(result, found, cfg)
+    assert result.quality_notes == [note]  # from here it reaches the job's warnings
+    assert report.Report(problem=report.OFF).notes() == []  # the owner knows
+
+
+@pytest.mark.parametrize(("choice", "state"), [("hold", "hold"), ("warn", "warn"), ("drop", "dropped")])
+def test_the_results_say_what_was_decided(shorts, monkeypatch, choice, state):  # noqa: F811
+    pub_settings.save({"check_failed_short": choice})
+    _rerank(monkeypatch, [9, 3, 3, 3, 3])
+    Bench(monkeypatch, "the picture is black for 1.0 s", "the picture is black for 2.0 s")
+    faulty = report.Report()
+    faulty.add("black", "the picture is black for 20 s", fault=True)
+    monkeypatch.setattr(videos, "full", lambda *a: faulty)
+    job = _run()
+    data = json.loads((get_settings().jobs_dir / job.job_id / report.FILE).read_text(encoding="utf-8"))
+    assert data["shorts/short_01.mp4"]["state"] == state and data["final.mp4"]["state"] == "hold"

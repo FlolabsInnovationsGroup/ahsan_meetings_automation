@@ -146,11 +146,14 @@ def measured_levels(source: Path, cache_path: Path, duration_s: float = 0.0) -> 
         with np.load(cache_path, allow_pickle=False) as data:
             if str(data["key"]) == key:
                 return data["levels"].astype(np.float64)
-    except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+    except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile):
         pass
     levels = window_levels(source, duration_s)
     try:
-        np.savez_compressed(cache_path, key=np.array(key), levels=levels.astype(np.float32))
+        half = cache_path.with_suffix(".tmp")
+        with half.open("wb") as out:
+            np.savez_compressed(out, key=np.array(key), levels=levels.astype(np.float32))
+        half.replace(cache_path)
     except OSError as exc:  # only the cache is lost
         logger.warning("could not save %s: %s", cache_path, exc)
     return levels

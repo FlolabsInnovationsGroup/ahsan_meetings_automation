@@ -1,5 +1,6 @@
 import os
 import tempfile
+import threading
 
 import pytest
 
@@ -76,7 +77,25 @@ def _isolated_settings(tmp_path, monkeypatch):
 
     upkeep._stop.clear()
     yield
+    _wait_for_rounds(upkeep)
     get_settings.cache_clear()
+
+
+# work the app starts in a thread of its own, which ends by itself
+ROUNDS = {"archive", "extras", "extras-wake", "follow-ups", "pull-back", "pull-forward", "channel-check", "views-pull",
+          "thumb-settled", "autopilot-post", "cost-backfill"}
+
+
+def _wait_for_rounds(upkeep) -> None:
+    """What a test started must be over before the next one changes the environment: it would
+    read that one's settings and write into its storage folder."""
+    left = [t for t in threading.enumerate() if t.name in ROUNDS]
+    if any(t.name == "archive" for t in left):
+        upkeep._stop.set()  # no further part of the round
+    for thread in left:
+        thread.join(20)
+    still = [t.name for t in left if t.is_alive()]
+    assert not still, f"the test left work running: {still}"
 
 
 TEAM_IDS = ["81111100001", "81111100002", "81111100003"]

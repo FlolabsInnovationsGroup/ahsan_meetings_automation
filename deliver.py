@@ -46,7 +46,7 @@ from decide.prompts import RERANK_PROMPT_VERSION
 from outputs import RenderInputs, RenderOutputs, render_outputs
 from publish import settings as publishing_settings
 from quality import videos as checks
-from quality.report import Report, worst
+from quality.report import OFF, Report, worst
 from reel.critic import PROMPT_VERSION as CRITIC_PROMPT_VERSION
 from reel.prompt import PROMPT_VERSION as REEL_PROMPT_VERSION
 from report.pdf import ReportData, build_report
@@ -99,6 +99,7 @@ def deliver(job: JobRecord, update: Callable[[JobRecord], None], inp: DeliverInp
     if out.shorts or out.no_short_reason:
         job.no_short_reason = "" if out.shorts else out.no_short_reason
     job.quality_state, job.quality_notes = checks.long_state(out.quality, publishing_settings.current()), out.quality.notes()
+    checks.decided(job_dir, "final.mp4", out.quality, job.quality_state)
     job.artifacts = dict(out.artifacts)
     final_name = job.artifacts["final.mp4"].path
     # a re-render of a job made before the Final_<Meeting>_<date>_Youtube.mp4
@@ -760,9 +761,11 @@ def _one_topic_cut(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, cut, 
     job.warnings.extend(f"topic cut {number}: {note}" for note in result.notes)
     cfg = publishing_settings.current()
     found = (checks.topic(result, inp.render, load_job_silences(job_dir), out.loudness_gain_db, cfg.loudness_target_lufs,
-                          cfg, name) if cfg.checks_on else Report(problem="switched off"))
+                          cfg, name) if cfg.checks_on else Report(problem=OFF))
     job.warnings.extend(f"topic cut {number}: {note}" for note in found.notes())
     dropped = verdict.get("state") == "drop"
+    state = worst(checks.long_state(found, cfg), "warn" if dropped else "")
+    checks.decided(job_dir, name, found, state)
     best = cut.best
     return {
         "file": name,
@@ -781,7 +784,7 @@ def _one_topic_cut(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, cut, 
         "stands_alone": best.stands_alone,
         "category": best.category,
         "critic": verdict or None,
-        "quality_state": worst(checks.long_state(found, cfg), "warn" if dropped else "") or None,
+        "quality_state": state or None,
         "quality_notes": [*([f"the second opinion would not post it: it {verdict['reason']}"] if dropped else []),
                           *found.notes()],
         "checks": found.as_dict(),
