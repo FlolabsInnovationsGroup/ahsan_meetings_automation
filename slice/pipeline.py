@@ -572,6 +572,7 @@ class ShortResult:
     cues: list[Cue] = field(default_factory=list)
     joins: list[float] = field(default_factory=list)
     boards: list[str] = field(default_factory=list)  # the kinds of drawings in it, in order
+    plan: dict | None = None  # the reel's plan as it was rendered, for changing a part of it later (reels/fix.py)
     fell_back: str = ""  # why it is not in the look that was asked for ("" = it is)
     render_s: float = 0.0  # how long it took to make
     checks: dict = field(default_factory=dict)  # what the checks found (quality/report.py)
@@ -1005,6 +1006,7 @@ def _render_short_reel(source, audio_flac, clip, media, words, out_path, srt_pat
         result = render_reel(source, audio_flac, clip, media, words, out_path, srt_path, work_dir,
                              storyboard=storyboard, look=look, width=width, height=height, silences=silences,
                              card_title=card_title, card_picture=card_picture, word_times=word_times)
+        result.plan = storyboard.as_dict()
         if plain:
             result.notes.append(f"reel made without drawings ({plain})")
         if verdict is not None:

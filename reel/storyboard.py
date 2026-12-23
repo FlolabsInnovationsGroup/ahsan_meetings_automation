@@ -601,6 +601,31 @@ def trim(storyboard: Storyboard, clip: ShortClip, toks: list[_Tok], first: int, 
     if not spans or pairs[0][0] < first:  # it only opens well with what was to go
         raise NotForReel(NO_SENTENCES)
     kept = sorted({i for a, b, _, _ in spans for i in range(a, b + 1)})
+    return _with_what_is_said(storyboard, clip, toks, kept, spans)
+
+
+def between(storyboard: Storyboard, clip: ShortClip, toks: list[_Tok],
+            always: list[tuple[float, float]]) -> Storyboard:
+    """The same plan for the new window `clip` (reels/fix.py: a person moved an end of the
+    reel to another sentence). What was cut out of the middle stays out, except for the
+    stretches `always`: the sentences the person named, and what is new at either end."""
+    parts = [(max(a, clip.start), min(b, clip.end)) for a, b in (*storyboard.keep, *always)
+             if a < clip.end and clip.start < b]
+    keep: list[tuple[float, float]] = []
+    for a, b in sorted(parts):
+        if keep and a - keep[-1][1] < 0.02:
+            keep[-1] = (keep[-1][0], max(keep[-1][1], b))
+        else:
+            keep.append((a, b))
+    kept = [i for i, t in enumerate(toks) if any(a <= (t.start + t.end) / 2 < b for a, b in keep)]
+    if not kept:
+        raise NotForReel(NO_SENTENCES)
+    return _with_what_is_said(storyboard, clip, toks, kept, [(0, 0, a, b) for a, b in keep])
+
+
+def _with_what_is_said(storyboard: Storyboard, clip: ShortClip, toks: list[_Tok], kept: list[int], spans) -> Storyboard:
+    """The plan for the words `kept` in the stretches `spans`: only the drawings and texts that
+    are still said in them."""
     spoken = said.Spoken(" ".join(toks[i].text for i in kept))
     ordinary = said.lower_case(t.text for t in toks)
     hook, takeaway = storyboard.hook, storyboard.takeaway

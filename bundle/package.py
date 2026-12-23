@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import zipfile
 from pathlib import Path
 
@@ -47,6 +48,26 @@ def write_manifest(path: Path, manifest: dict) -> None:
     try:
         tmp.write_text(json.dumps(manifest, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
         os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def replace_in_bundle(bundle: Path, files: dict[str, Path]) -> None:
+    """The same zip with these members taken from other files (new ones are added). Everything
+    else is copied as it is; the old zip stays until the new one is whole."""
+    tmp = bundle.with_suffix(".zip.tmp")
+    try:
+        with zipfile.ZipFile(bundle) as old, zipfile.ZipFile(tmp, "w", allowZip64=True) as new:
+            for info in old.infolist():
+                if info.filename in files:
+                    continue
+                same = zipfile.ZipInfo(info.filename, info.date_time)
+                same.compress_type = info.compress_type
+                with old.open(info) as src, new.open(same, "w", force_zip64=info.file_size >= 2**31) as dst:
+                    shutil.copyfileobj(src, dst, CHUNK)
+            for name, path in files.items():
+                new.write(path, arcname=name, compress_type=zipfile.ZIP_STORED)
+        os.replace(tmp, bundle)
     finally:
         tmp.unlink(missing_ok=True)
 

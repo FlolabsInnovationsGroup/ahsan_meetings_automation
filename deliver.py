@@ -65,6 +65,7 @@ logger = get_logger(__name__)
 
 ChapterFn = Callable[[list[Word], float], ChapterResult]
 ZIP_HEADROOM_BYTES = 100 * 1024**2
+PLANS_FILE = "reel_plans.json"
 
 
 @dataclass
@@ -159,16 +160,12 @@ def deliver(job: JobRecord, update: Callable[[JobRecord], None], inp: DeliverInp
         if out.shorts:
             (job_dir / "shorts").mkdir(exist_ok=True)
             _write_json(job_dir / "shorts" / "shorts.json", [
-                {"file": row[0], "source_start": round(row[1], 3), "source_end": round(row[2], 3),
-                 "duration_s": round(r.duration_s, 3), "title": r.clip.title, "hook": r.clip.hook,
-                 "category": r.clip.category, "captions": row[0].replace(".mp4", ".srt"),
-                 "style": r.style, "layout": r.layout_kind, "gain_db": r.gain_db,
-                 "length_type": r.clip.length_type,
-                 "screen_hook_shown": r.hook_text if r.style in ("new", "reel") else "",
-                 "trimmed_s": r.trimmed_s, "speech_s": r.speech_s, "critic": r.critic or None,
-                 "quality_state": r.quality_state or None, "quality_notes": list(r.quality_notes)}
-                for row, r in zip(shorts_rows, out.shorts, strict=True)])
+                shorts_json_row(row[0], r) for row, r in zip(shorts_rows, out.shorts, strict=True)])
             job.artifacts["shorts/shorts.json"] = ArtifactInfo(path="shorts/shorts.json", kind="json")
+
+            # what a person may change later in one of them (reels/fix.py)
+            _write_json(job_dir / PLANS_FILE, [
+                {"index": r.clip.index, "clip": r.clip.model_dump(), "style": r.style, "plan": r.plan} for r in out.shorts])
 
         # names nobody has settled yet, in what is about to be published: offered for the owner's list
         glossary.offer_from(job, words, [
@@ -348,6 +345,18 @@ def clip_text(words: list[Word], start: float, end: float, limit: int = 6000) ->
     it and the descriptions written from it."""
     said = " ".join(w.word.strip() for w in words if start - 0.05 <= (w.start + w.end) / 2 <= end + 0.05)
     return " ".join(said.split())[:limit]
+
+
+def shorts_json_row(file: str, r) -> dict:
+    """The row of shorts/shorts.json for one Short."""
+    return {"file": file, "source_start": round(r.clip.start, 3), "source_end": round(r.clip.end, 3),
+            "duration_s": round(r.duration_s, 3), "title": r.clip.title, "hook": r.clip.hook,
+            "category": r.clip.category, "captions": file.replace(".mp4", ".srt"),
+            "style": r.style, "layout": r.layout_kind, "gain_db": r.gain_db,
+            "length_type": r.clip.length_type,
+            "screen_hook_shown": r.hook_text if r.style in ("new", "reel") else "",
+            "trimmed_s": r.trimmed_s, "speech_s": r.speech_s, "critic": r.critic or None,
+            "quality_state": r.quality_state or None, "quality_notes": list(r.quality_notes)}
 
 
 def shorts_manifest_rows(shorts_rows, clips, words: list[Word], results=None,
@@ -569,29 +578,31 @@ def _thumbnail_rows(job_dir: Path, source: Path, out: RenderOutputs, highlights,
             continue
         m = re.search(r"short_(\d+)\.mp4$", row[0])
         number = int(m.group(1)) if m else len(result)
-        style = getattr(res, "style", "classic")
-        look = getattr(res, "look", None)
-        if style == "new":
-            hook_s = look.get("hook_seconds") if isinstance(look, dict) else getattr(look, "hook_seconds", None)
-            if hook_s is None:
-                hook_s = getattr(cfg, "shorts_hook_seconds", 2.5)
-            t = float(hook_s) + 0.5
-        else:
-            t = 1.0
-        t = min(t, max(res.duration_s - 0.2, 0.0))
-        layout_kind = getattr(res, "layout_kind", "screen") or "screen"
-        kind = tf.KIND_SHARE if layout_kind == "screen" else tf.KIND_CAMERA
-        scores = {"in_short_s": round(t, 3), "style": style, "layout_kind": layout_kind}
-        if kind == tf.KIND_CAMERA and not cfg.thumbnail_faces:
-            # camera tiles would show faces: leave a card row, no base frame
-            result.append(tf.row(tf.VIDEO_SHORT, number, row[1], row[2], None, tf.KIND_CARD,
-                                 None, None, scores))
-            continue
-        name = f"{tf.THUMBS_DIR}/base_short_{number:02d}.jpg"
-        tf.extract_vertical(res.path, t, job_dir / name)
-        result.append(tf.row(tf.VIDEO_SHORT, number, row[1], row[2], t, kind,
-                             None, name, scores))
+        result.append(short_thumbnail_row(job_dir, res, number, row[1], row[2], cfg, tf))
     return result
+
+
+def short_thumbnail_row(job_dir: Path, res, number: int, start: float, end: float, cfg, tf) -> dict:
+    """The row of thumbs.json for one Short, with its base frame cut from the finished video."""
+    style = getattr(res, "style", "classic")
+    look = getattr(res, "look", None)
+    if style == "new":
+        hook_s = look.get("hook_seconds") if isinstance(look, dict) else getattr(look, "hook_seconds", None)
+        if hook_s is None:
+            hook_s = getattr(cfg, "shorts_hook_seconds", 2.5)
+        t = float(hook_s) + 0.5
+    else:
+        t = 1.0
+    t = min(t, max(res.duration_s - 0.2, 0.0))
+    layout_kind = getattr(res, "layout_kind", "screen") or "screen"
+    kind = tf.KIND_SHARE if layout_kind == "screen" else tf.KIND_CAMERA
+    scores = {"in_short_s": round(t, 3), "style": style, "layout_kind": layout_kind}
+    if kind == tf.KIND_CAMERA and not cfg.thumbnail_faces:
+        # camera tiles would show faces: leave a card row, no base frame
+        return tf.row(tf.VIDEO_SHORT, number, start, end, None, tf.KIND_CARD, None, None, scores)
+    name = f"{tf.THUMBS_DIR}/base_short_{number:02d}.jpg"
+    tf.extract_vertical(res.path, t, job_dir / name)
+    return tf.row(tf.VIDEO_SHORT, number, start, end, t, kind, None, name, scores)
 
 
 def _slide_or(tf, source, pick, src_w: int, src_h: int, recording_type: str | None):

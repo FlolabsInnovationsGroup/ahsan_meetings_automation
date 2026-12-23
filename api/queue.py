@@ -57,7 +57,7 @@ class JobQueue:
         self._thread: threading.Thread | None = None
         self._idle_since = time.monotonic()
         self._meter: memory.Meter | None = None
-        self._work_since, self._fetching = 0.0, False
+        self._work_since, self._fetching, self._measured = 0.0, False, False
 
     # ------------------------------------------------------------- state
     @property
@@ -153,6 +153,7 @@ class JobQueue:
             return
         if self._fetching:
             self._fetching, self._work_since = False, time.monotonic()
+        self._measured = True
         self._meter.look()
         job.peak_memory_mb = max((p for p in (job.peak_memory_mb, self._meter.peak_mb) if p is not None), default=None)
         job.work_s = round(time.monotonic() - self._work_since, 1)
@@ -167,7 +168,7 @@ class JobQueue:
                 self._running = job_id
                 self._running_started = time.monotonic()
                 self._running_limit = limit
-            self._work_since, self._fetching = time.monotonic(), False
+            self._work_since, self._fetching, self._measured = time.monotonic(), False, False
             self._meter = memory.Meter().start()
             settings = get_settings()
             handler = _attach_job_log(job_id)
@@ -207,6 +208,8 @@ class JobQueue:
             logger.exception("cost meter: could not record job %s", job_id)
 
     def _record_measure(self, job_id: str) -> None:
+        if not self._measured:  # not a run of the job itself (one of its reels was made again)
+            return
         try:
             job = self._store.get(job_id)
             if job is not None:

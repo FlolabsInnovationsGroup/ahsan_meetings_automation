@@ -41,6 +41,7 @@ _TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
         "created_at TEXT", "finished_at TEXT", "updated_at TEXT",
         "seen TEXT",  # the state of job.json this row was made from
         "replaced_at TEXT",  # the meeting was edited again: this edit is thrown away
+        "files_gone_at TEXT",  # when the job's files were deleted (a reel can be changed only until then)
         "text_left_out INTEGER NOT NULL DEFAULT 0",  # a private meeting: nothing that was said in it is kept
         # as in job.json: lines that wait for the owner's word, and lines the owner called private that are in the videos
         "private_open INTEGER NOT NULL DEFAULT 0", "private_in_shorts INTEGER NOT NULL DEFAULT 0",
