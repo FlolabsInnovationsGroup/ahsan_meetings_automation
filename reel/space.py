@@ -27,6 +27,10 @@ APPS: dict[str, tuple[str, Box]] = {
     "linkedin": ("LinkedIn", (65, 269, 972, 1248)),
 }
 
+ALL_APPS, NO_APP = "all", "none"
+VIEWS: tuple[tuple[str, str], ...] = ((ALL_APPS, "All five apps"), *((key, name) for key, (name, _) in APPS.items()),
+                                      (NO_APP, "Nothing over it"))
+
 GAP = 14  # between the desk and the captions
 LINE = 1.2  # the height of a row of text, times its size
 UNDER_CAPTION = 87  # from the captions to the drawings

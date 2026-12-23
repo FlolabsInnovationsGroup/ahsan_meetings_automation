@@ -554,6 +554,8 @@
   .choice-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
   .choice-row .small-btn { padding: 4px 10px; font-size: 11.5px; text-align: left; }
   .choice-row .small-btn[aria-pressed="true"] { border-color: var(--blue); color: var(--blue); font-weight: 600; }
+  .look { margin: 10px 0 14px; }
+  .look img { display: block; width: min(100%, 260px); aspect-ratio: 9 / 16; margin-top: 10px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
   .pub-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
   .pub-actions .small-btn { padding: 4px 10px; font-size: 11.5px; }
   /* Costs */
@@ -3389,6 +3391,8 @@ function pubFilter() {
       if (el.dataset.key && !el.hidden) any = true;
     }
     head.hidden = !any;
+    const look = head.nextElementSibling;
+    if (look && look.classList.contains("look")) look.hidden = !any;
   });
   pubFound.textContent = words.length ? (shown ? `${shown} found.` : "No setting with these words.")
     : left ? `${left} technical settings are not shown.` : "";
@@ -3399,11 +3403,39 @@ pubShow.addEventListener("change", () => {
   pubFilter();
 });
 
+// A sample reel in the saved look, with what the apps put over it. The server draws it.
+let lookView = "all";
+function lookPreview(views) {
+  const box = sideEl("div", "look"), row = sideEl("div", "choice-row"), img = sideEl("img");
+  const said = sideEl("p", "pub-help", "A sample reel, as the saved settings make it. The shaded part is where an app puts its own buttons, " +
+    "name and text. TikTok and LinkedIn publish no exact numbers, so theirs is the strictest of the others.");
+  row.setAttribute("role", "group"); row.setAttribute("aria-label", "What is shown over the sample reel");
+  img.loading = "lazy"; img.width = 540; img.height = 960;
+  const show = (view) => {
+    lookView = view.value;
+    row.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === view.value)));
+    img.alt = view.value === "none" ? "A sample reel in the saved look" : `A sample reel in the saved look; what ${view.label} would cover is shaded`;
+    img.src = `/preview/reel-look?view=${encodeURIComponent(view.value)}&at=${Date.now()}`;
+  };
+  views.forEach((view) => {
+    const btn = sideEl("button", "small-btn", view.label);
+    btn.type = "button"; btn.dataset.view = view.value;
+    btn.addEventListener("click", () => show(view));
+    row.appendChild(btn);
+  });
+  img.addEventListener("error", () => { img.hidden = true; said.textContent = "The sample picture can't be drawn right now."; });
+  img.addEventListener("load", () => { img.hidden = false; });
+  show(views.find((view) => view.value === lookView) || views[0]);
+  box.append(said, row, img);
+  return box;
+}
+
 function pubBuild(body) {
   pubSettings = body.settings;
   pubForm.textContent = "";
   body.groups.forEach((group) => {
     pubForm.appendChild(sideEl("h4", "", group));
+    if (group === "Reel look" && body.reel_views) pubForm.appendChild(lookPreview(body.reel_views));
     pubSettings.filter((s) => s.group === group).forEach((s) => pubForm.appendChild(pubField(s)));
   });
   const actions = sideEl("div", "pub-actions");
@@ -3521,6 +3553,8 @@ async function savePublishing() {
   pubSettings.forEach((s) => { s.value = settings[s.key]; });
   pubRemember(settings);
   pubFilter();
+  const look = pubForm.querySelector('.look [aria-pressed="true"]');
+  if (look) look.click(); // the sample as it is now
   pubStatus.textContent = "Saved" + (done.body.warning ? ". " + done.body.warning : "");
   settingsChanged(settings);
 }

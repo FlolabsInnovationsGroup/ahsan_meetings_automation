@@ -29,6 +29,7 @@ from fastapi.responses import (
     JSONResponse,
     PlainTextResponse,
     RedirectResponse,
+    Response,
 )
 from pydantic import BaseModel, Field
 
@@ -1184,10 +1185,29 @@ def get_settings_registry() -> dict:
     of the page. The page is drawn from this."""
     from core.registry import GROUPS
     from publish import settings as publishing_settings
+    from reel.space import VIEWS
 
     found = publishing_settings.views()
     return {"groups": GROUPS, "settings": found, "warning": publishing_settings.capacity_warning(),
-            "to_decide": sum(s["owner_choice"] and not s["chosen"] for s in found)}
+            "to_decide": sum(s["owner_choice"] and not s["chosen"] for s in found),
+            "reel_views": [{"value": value, "label": label} for value, label in VIEWS]}
+
+
+@app.get("/preview/reel-look")
+def preview_reel_look(view: str = "all") -> Response:
+    """One picture of a sample reel in the look that is set now, with the part shaded that the apps cover
+    (`view`: one of `reel_views` of /settings/registry)."""
+    from publish import settings as publishing_settings
+
+    try:
+        from reel import preview
+
+        picture = preview.picture(publishing_settings.looks().shorts, view)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="There is no such view.") from exc
+    except ImportError as exc:  # a computer without the drawing library
+        raise HTTPException(status_code=503, detail="The picture can't be drawn on this computer.") from exc
+    return Response(picture, media_type="image/png", headers={"Cache-Control": "private, no-cache"})
 
 
 _PUBLISHING_BODY = Body(...)

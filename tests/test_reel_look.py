@@ -326,3 +326,37 @@ def test_the_last_line_shows_as_long_as_it_was_asked_to():
         shown = [t / 10 for t in range(200) if compose._heading(t / 10, None)[0] == "The last line"]
         assert (min(shown, default=None) == pytest.approx(first)) if first else not shown
         assert compose._heading(0.0, None)[0] == "The hook"
+
+
+# ------------------------------------------------------------------ the sample on the page
+
+
+def test_the_page_shows_a_sample_in_the_look_that_is_set_with_what_each_app_covers():
+    import cv2
+    from fastapi.testclient import TestClient
+
+    import api.main as api_main
+
+    web = TestClient(api_main.app)
+    views = [v["value"] for v in web.get("/settings/registry").json()["reel_views"]]
+    assert views == ["all", *APPS, "none"]
+
+    def sample(view):
+        answer = web.get("/preview/reel-look", params={"view": view})
+        assert answer.status_code == 200 and answer.headers["content-type"] == "image/png"
+        return cv2.imdecode(np.frombuffer(answer.content, np.uint8), cv2.IMREAD_COLOR).astype(int)
+
+    plain = sample("none")
+    assert plain.shape == (960, 540, 3)
+    for view in views[:-1]:
+        left, top, right, bottom = (v / 2 for v in (SAFE["strict"] if view == "all" else APPS[view][1]))
+        changed = np.abs(sample(view) - plain).sum(axis=2) > 30
+        assert changed[int(bottom) + 4:].all() and not changed[int(top) + 4: int(bottom) - 4, int(left) + 4: int(right) - 4].any()
+    # what is saved is what is shown
+    assert (np.abs(plain - (0x2E, 0x57, 0xE4)).sum(axis=2) < 40).sum() > 500
+    publishing.save({"reel_colours": "blue", "reel_caption_style": "few_words"})
+    blue = sample("none")
+    assert (np.abs(blue - (0x2E, 0x57, 0xE4)).sum(axis=2) < 40).sum() == 0 and (np.abs(blue - (0xD1, 0x6F, 0x1D)).sum(axis=2) < 40).sum() > 500
+    assert web.get("/preview/reel-look", params={"view": "../x"}).status_code == 404
+    page = api_main.app.url_path_for("preview_reel_look")
+    assert page in (render.Path(__file__).resolve().parent.parent / "web" / "app.html").read_text(encoding="utf-8")
