@@ -410,3 +410,18 @@ def test_the_mini_check_of_the_prompts_runs_and_notices_mistakes():
     worse = run_mini.score(case, run_mini.FakeAI(labels, False, []))
     assert worse["wrong"]["private_missed"] == [9] and worse["wrong"]["kept_but_must_go"] and worse["wrong"]["short_wrong"]
     assert worse["points"] < 80
+
+
+def test_the_mini_check_can_try_shorter_answers(monkeypatch):
+    from decide import gemini_client, prompts
+    from tools.prompt_eval.mini import run_mini
+
+    for module, name in ((prompts, "JUDGE_TEMPLATE"), (prompts, "PRIVATE_TEMPLATE"), (gemini_client, "RETRY_NOTE")):
+        monkeypatch.setattr(module, name, getattr(module, name))  # put back after this test
+    before = prompts.judge_prompt("x", {"pay": "salaries"})
+    run_mini.short_answers()  # stops when a passage it replaces is no longer there
+    after = prompts.judge_prompt("x", {"pay": "salaries"})
+    assert "or ->" in before and "or ->" not in after + gemini_client.RETRY_NOTE and " -\"" not in after
+    lines = "312 r 0 fill -\n313 k 6 - arch\n314 k 1 - -\n315 r 0 conf:pay -\n316 k 5 conf:client? idea"
+    short = "\n".join(line.replace(" -", "") for line in lines.splitlines())
+    assert "-" not in short and gemini_client.parse_judge_lines(short) == gemini_client.parse_judge_lines(lines)

@@ -5,11 +5,18 @@ own code.
     python tools/prompt_eval/mini/run_mini.py --yes --out old.json      # a real AI, about 2 cents
     ... change the prompt ...
     python tools/prompt_eval/mini/run_mini.py --yes --compare old.json
+    python tools/prompt_eval/mini/run_mini.py --yes --compare old.json --model claude-haiku-5-5
+    python tools/prompt_eval/mini/run_mini.py --yes --compare old.json --short-answers
     python tools/prompt_eval/mini/run_mini.py --fake                    # no AI: checks this script only
 
-It calls the AI the app is set up with (.env), only with --yes, and is no part of the
-tests. A label is k (must stay), r (must go), - (either), conf (private), conf? (may be
-private); "k!" is the strong moment.
+It calls the AI the app is set up with (.env), or another Claude model (--model), only
+with --yes, and is no part of the tests. A label is k (must stay), r (must go), - (either),
+conf (private), conf? (may be private); "k!" is the strong moment.
+
+--short-answers tries the first pass with nothing in the place of a code that is not needed
+("314 k 1" for "314 k 1 - -"). An answer costs five times what a question of its length does, and
+these get about a quarter shorter. The parser takes both. When it does as well as the normal way
+on a few runs, put SHORT into decide/prompts.py for good.
 """
 
 from __future__ import annotations
@@ -27,7 +34,14 @@ sys.path.insert(0, str(HERE.parents[2]))
 
 from core.config import get_settings
 from core.models import Segment
-from decide.gemini_client import LLMUsage, judge_segments, make_caller, rerank_moments
+from decide import gemini_client, prompts
+from decide.gemini_client import (
+    LLMUsage,
+    judge_segments,
+    make_caller,
+    rerank_moments,
+    with_model,
+)
 from decide.pricing import estimate_cost_usd
 from decide.privacy import KINDS
 from decide.prompts import judge_prompt, rerank_prompt
@@ -37,6 +51,34 @@ SECONDS_A_WORD = 0.4
 # what counts, and how much one mistake of it takes off 100
 COSTS = {"cut_but_must_stay": 5, "kept_but_must_go": 2, "private_missed": 10, "private_wrongly": 5, "moment_missed": 5,
          "short_wrong": 5, "opening_wrong": 3}
+
+
+# what stands in the prompts of the first pass -> what stands there with --short-answers
+SHORT = (
+    ('<removal code or -> <highlight code or ->\nfor example "312 r 0 fill -" or "313 k 6 - arch".',
+     '<codes>\nfor example "312 r 0 fill", "313 k 6 arch" or "314 k 1".'),
+    ("all five fields in this order: number, k or r, score (a number), removal code or -, highlight code or -.",
+     ("the number, k or r, and the score (a number), in this order; then the removal code and the highlight code where there is "
+      "one, and nothing in their place where there is none.")),
+    ('with the removal code conf:<kind> ("313 r 0 conf:pay -")', 'with the removal code conf:<kind> ("313 r 0 conf:pay")'),
+    ("put the code with a question mark in the removal place", "put the code with a question mark after the score"),
+)
+
+
+def short_answers() -> None:
+    """For this run only."""
+    left = [old for old, _ in SHORT]
+    for name in ("JUDGE_TEMPLATE", "PRIVATE_TEMPLATE"):
+        text = getattr(prompts, name)
+        for old, new in SHORT:
+            if old in text:
+                text = text.replace(old, new)
+                left.remove(old)
+        setattr(prompts, name, text)
+    if left:
+        raise SystemExit(f"The prompt has changed, so SHORT has to follow it: {left}")
+    gemini_client.RETRY_NOTE = gemini_client.RETRY_NOTE.replace(
+        '"<n> <k|r> <score> <removal code or -> <highlight code or ->"', '"<n> <k|r> <score> <codes>"')
 
 
 def load() -> dict[str, dict]:
@@ -109,11 +151,15 @@ def main() -> None:
     ap.add_argument("--fake", action="store_true", help="answer from the labels; asks no AI")
     ap.add_argument("--out", type=Path, help="write the result here")
     ap.add_argument("--compare", type=Path, help="an earlier result to put beside this one")
+    ap.add_argument("--model", default="", help="another Claude model than the one the app is set up with")
+    ap.add_argument("--short-answers", action="store_true", help="the first pass answers without a - for a code that is not needed")
     args = ap.parse_args()
     if args.yes == args.fake:
         raise SystemExit("Say --yes to ask the AI (it costs a few cents), or --fake to try the script without one.")
     settings = get_settings()
-    caller = None if args.fake else make_caller()
+    caller = None if args.fake else with_model(make_caller(), args.model)
+    if args.short_answers:
+        short_answers()
     before = json.loads(args.compare.read_text(encoding="utf-8")) if args.compare else None
     prompt = judge_prompt(settings.highlights_criteria, {k: v[1] for k, v in KINDS.items()}) + rerank_prompt(
         settings.highlights_criteria, settings.shorts_criteria)
