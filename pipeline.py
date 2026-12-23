@@ -296,7 +296,9 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
             if job.transcript_source == "asr":  # one line per sentence, not per word
                 clean_words = segments_to_words(build_segments(clean_words))
             try:
-                return generate_chapters(clean_words, cleaned_s, caller=caller, notes=opts.ai_notes)
+                return generate_chapters(clean_words, cleaned_s, caller=caller, notes=opts.ai_notes,
+                                         share=_description_follows(job, caller),
+                                         persist_path=job_dir / "chapters_asked.json")
             finally:
                 job.llm_usage = _add_usage(prior_usage, caller.usage.as_dict())
 
@@ -374,6 +376,19 @@ def _reel_planner(job: JobRecord, caller, settings, prior_usage: dict):
     return reel_plan
 
 
+def _description_follows(job: JobRecord, caller) -> bool:
+    """Whether the long description of the full video is asked for right after the chapters
+    (deliver.py), on the same Claude model: only then can it read the transcript from the cache."""
+    from autopilot import never_post
+    from costs import budget
+    from decide.gemini_client import model_of
+    from publish.settings import current as publishing
+
+    return (publishing().ai_descriptions and _is_anthropic(get_settings()) and model_of("texts") == caller.model
+            and never_post.match_job(job) is None
+            and budget.allows("description", live=budget.Live(job.job_id, job.llm_usage, caller.model)))
+
+
 def _private_lines(job: JobRecord, job_dir: Path, judgments) -> privacy.Review:
     """The privacy pass (decide/privacy.py) over what the AI judged, written down for
     the page and on the job. An error here fails the job: a meeting nobody checked is
@@ -445,8 +460,12 @@ def _critic(job: JobRecord, job_dir: Path, caller, settings, prior_usage: dict):
                   allowed=lambda: budget.allows("critic", live=budget.Live(job.job_id, job.llm_usage, caller.model)))
 
 
+def _is_anthropic(settings) -> bool:
+    return (settings.llm_provider or "").strip().lower() == "anthropic"
+
+
 def _has_claude(settings) -> bool:
-    return (settings.llm_provider or "").strip().lower() == "anthropic" or bool((settings.anthropic_api_key or "").strip())
+    return _is_anthropic(settings) or bool((settings.anthropic_api_key or "").strip())
 
 
 def _reel_caller(caller, settings, what: str = "reel"):
@@ -455,7 +474,7 @@ def _reel_caller(caller, settings, what: str = "reel"):
     from publish.settings import current as publishing
 
     model, chosen = model_of(what), getattr(publishing(), f"{what}_model")
-    if (settings.llm_provider or "").strip().lower() == "anthropic" and chosen in ("", caller.model):
+    if _is_anthropic(settings) and chosen in ("", caller.model):
         return caller, False
     if (settings.anthropic_api_key or "").strip():
         from decide.anthropic_client import AnthropicCaller

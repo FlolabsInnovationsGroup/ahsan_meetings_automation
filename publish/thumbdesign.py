@@ -9,19 +9,26 @@ checked against the fixed lists (an unknown one falls back to a default), and
 every word of the title lines and the subtitle must pass the same checks the
 app uses for titles (said in the video, numbers said, no person's name, no
 never-post word). A failure of any kind gives None, and the caller makes a
-deterministic card from the video's own topic title instead.
+deterministic card from the video's own topic title instead. The answer is kept by a
+hash of the question (state/cards/), also one that is no use: the daily sweep for
+missing thumbnails makes a picture anew, and that must not ask again.
 """
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import json
+import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
+from pathlib import Path
 
+from core.config import get_settings
 from core.logging import get_logger
 from costs import budget
+from decide.reuse import Once
 from publish import thumbart
 
 logger = get_logger(__name__)
@@ -153,27 +160,49 @@ def check_design(raw, *, corpus: str, job, team: str = "", seed: str = "") -> di
             "subtitle": subtitle}
 
 
+def _kept_path(caller, payload: str) -> Path:
+    asked = json.dumps([str(getattr(caller, "model", "")), SYSTEM, payload], ensure_ascii=False)
+    return get_settings().storage_dir / "state" / "cards" / f"{hashlib.sha256(asked.encode('utf-8')).hexdigest()}.json"
+
+
+def _keep(path: Path, answer) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(answer, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as exc:
+        logger.warning("thumbnail design: the answer could not be kept (%s)", exc)
+
+
+def _read(text: str):
+    try:
+        return json.loads(_FENCE.sub("", (text or "").strip()))
+    except ValueError:
+        return {}  # no use, but paid for: kept as such
+
+
 def ask(job, *, title: str, hook: str, team: str, excerpt: str, corpus: str, cost_key: str = "", job_id: str = "",
         meeting: str = "", caller=None, timeout_s: float = TIMEOUT_S) -> dict | None:
     """The design call. Never raises: any error, refusal, bad JSON or timeout
     gives None. The AI cost is recorded under "ai:thumbnail:<cost_key>" in the
     cost meter, also when the answer is unusable. Without room in the AI budget
-    nothing is asked."""
-    if not budget.allows("card", job_id):
-        return None
+    nothing is asked, and neither is the same question a second time."""
     try:
         from decide.gemini_client import make_texts_caller
 
         caller = caller or make_texts_caller()
         payload = json.dumps({"title": title, "description": hook, "team": team, "said": excerpt[:EXCERPT_CHARS]},
                              ensure_ascii=False)
+        kept = _kept_path(caller, payload)
 
         def work():
             before = _usage_now(caller)
             try:
-                response = caller.generate(SYSTEM, payload, SCHEMA)
-                text = _FENCE.sub("", (getattr(response, "text", "") or "").strip())
-                return json.loads(text)
+                response = caller.generate(Once(SYSTEM), payload, SCHEMA)
+                answer = _read(getattr(response, "text", ""))
+                _keep(kept, answer)
+                return answer
             finally:
                 used = _usage_since(before, _usage_now(caller))
                 if cost_key and used.get("calls"):
@@ -185,11 +214,16 @@ def ask(job, *, title: str, hook: str, team: str, excerpt: str, corpus: str, cos
                     except Exception as exc:  # noqa: BLE001 - the meter must not break a thumbnail
                         logger.warning("thumbnail design: cost not recorded (%s)", type(exc).__name__)
 
-        pool = ThreadPoolExecutor(max_workers=1)
-        try:
-            answer = pool.submit(work).result(timeout=timeout_s)
-        finally:
-            pool.shutdown(wait=False)
+        if kept.is_file():
+            answer = _read(kept.read_text(encoding="utf-8"))
+        elif not budget.allows("card", job_id):
+            return None
+        else:
+            pool = ThreadPoolExecutor(max_workers=1)
+            try:
+                answer = pool.submit(work).result(timeout=timeout_s)
+            finally:
+                pool.shutdown(wait=False)
         design = check_design(answer, corpus=corpus, job=job, team=team, seed=cost_key or title)
         if design is None:
             logger.info("thumbnail design: the AI's answer failed the checks; using the topic title")

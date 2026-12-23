@@ -53,6 +53,7 @@ from .prompts import (
     rerank_prompt,
     transcript_lines,
 )
+from .reuse import Once
 
 if TYPE_CHECKING:
     from .anthropic_client import AnthropicCaller
@@ -937,7 +938,7 @@ def rerank_moments(
         if examples:
             contents = f"{examples}\n\n{contents}"
         try:
-            response = caller.generate(system_prompt, ai_notes.with_notes(
+            response = caller.generate(Once(system_prompt), ai_notes.with_notes(
                 f"{note}\n\n{contents}" if note else contents, notes))
             items = parse_rerank_lines(response.text)
             for item in items:  # a title or hook that repeats the notes is never used

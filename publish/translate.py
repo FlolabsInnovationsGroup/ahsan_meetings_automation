@@ -30,6 +30,7 @@ from pathlib import Path
 from core.config import get_settings
 from core.logging import get_logger
 from costs import budget
+from decide.reuse import Once
 
 from .describe import (
     _ANY_NUMBER,
@@ -246,7 +247,7 @@ def localizations(title: str, description: str, langs: list[str], *, cache_key: 
             # answer) and the result is cached, so the next attempt is free.
             before = _usage_now(caller)
             try:
-                response = caller.generate(_SYSTEM, payload, _schema(langs))
+                response = caller.generate(Once(_SYSTEM), payload, _schema(langs))
                 answer = _parse(response.text)
             finally:
                 used = _usage_since(before, _usage_now(caller))

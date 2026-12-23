@@ -35,6 +35,7 @@ from .gemini_client import (
     RateLimiter,
 )
 from .openai_client import MIN_429_WAIT_S, _redact
+from .reuse import Once, Shared
 
 logger = get_logger(__name__)
 
@@ -88,18 +89,22 @@ class ClaudeResponse:
 
 # ------------------------------------------------------------------ transport
 
+KEEP = {"cache_control": {"type": "ephemeral"}}  # ready for five minutes, from its last use on
+
 
 def request_params(model: str, system_prompt: str, contents: str, schema: dict | None = None, *,
                    max_output_tokens: int) -> dict:
+    # What the next call sends again is marked for caching (decide/reuse.py). A text shorter
+    # than the model's minimum (512 tokens on the 5.5 and 5.6 models, 4096 on Haiku 4.5) is
+    # simply not cached, at no cost.
+    question: str | list[dict] = str(contents)
+    if isinstance(contents, Shared):
+        question = [{"type": "text", "text": contents.start, **KEEP}, {"type": "text", "text": contents.rest}]
     params: dict = {
         "model": model,
         "max_tokens": max_output_tokens,
-        # The system prompt is the same on every call of a job, so it is
-        # marked for caching; a prefix shorter than the model's minimum
-        # (4096 tokens on Haiku 4.5, 1024 on most larger models) is simply
-        # not cached, at no cost.
-        "system": [{"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}],
-        "messages": [{"role": "user", "content": contents}],
+        "system": [{"type": "text", "text": str(system_prompt), **({} if isinstance(system_prompt, Once) else KEEP)}],
+        "messages": [{"role": "user", "content": question}],
         **_model_params(model),
     }
     if "output_config" in params:
