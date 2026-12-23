@@ -96,7 +96,7 @@ class Source:
         a, b = self.time(start + 0.1), self.time(end - 0.1)
         level = self.quiet.level(a, b) if self.quiet is not None and a is not None and b is not None and b > a else None
         whole = np.percentile(self.quiet.levels, 90) if level is not None else 0.0
-        return None if level is None else level < whole - 18
+        return None if level is None else bool(level < whole - 18)
 
 
 @dataclass
