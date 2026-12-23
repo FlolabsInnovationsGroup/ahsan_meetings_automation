@@ -119,5 +119,5 @@ def test_the_zoom_list_gives_the_whole_reason_a_meeting_was_skipped(monkeypatch)
 
     monkeypatch.setattr(zoom, "get_client", lambda: Client())
     api_main.autopilot_store._state = None  # the team check read the page's store before this meeting was saved
-    rows = TestClient(api_main.app).get("/zoom/recordings?host=pm@flomad.com").json()["meetings"]
+    rows = TestClient(api_main.app).get("/zoom/recordings?host=pm@example.com").json()["meetings"]
     assert [(r["autopilot"], r["autopilot_reason"]) for r in rows] == [("skipped", reason), (None, None)]

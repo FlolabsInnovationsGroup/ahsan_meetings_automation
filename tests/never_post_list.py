@@ -8,8 +8,8 @@ FROM_THE_PAGE = {"Origin": "http://testserver"}
 
 
 def list_only(entries: list[str]) -> list[str]:
-    return never_post.set_entries(entries, typed=never_post.CORE_ENTRIES)
+    return never_post.set_entries(entries, typed=never_post.core_entries())
 
 
 def page_body(entries: list[str]) -> dict:
-    return {"entries": entries, "typed": list(never_post.CORE_ENTRIES)}
+    return {"entries": entries, "typed": never_post.core_entries()}

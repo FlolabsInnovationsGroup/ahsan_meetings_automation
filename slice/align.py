@@ -43,6 +43,11 @@ def _model(language: str):
     return whisperx.load_align_model(language_code=language, device="cpu")
 
 
+def release() -> None:
+    """Forget the models (about 380 MB each); the next Short that needs one loads it again."""
+    _model.cache_clear()
+
+
 def _align_backend(segments: list[dict], audio: np.ndarray, language: str) -> list[dict]:
     """whisperx.align on `segments` ([{"text", "start", "end"}], seconds from
     the audio start); returns its segments, each with a "words" list."""

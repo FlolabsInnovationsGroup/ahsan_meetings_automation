@@ -147,6 +147,25 @@ def _scope_list(value) -> list[str]:
     return sorted({str(s) for s in value if s})
 
 
+# when Google last said the saved sign-in is no longer good
+_link_lost_at = 0.0
+
+
+def _note_link_lost() -> None:
+    global _link_lost_at
+    _link_lost_at = time.time()
+
+
+def link_state() -> str:
+    """"on", "off" (never connected, or disconnected) or "lost" (Google refused the
+    saved sign-in and nobody reconnected since). Asks nobody."""
+    try:
+        saved_at = _token_path().stat().st_mtime
+    except OSError:
+        return "off"
+    return "lost" if _link_lost_at > saved_at else "on"
+
+
 def disconnect() -> None:
     _token_path().unlink(missing_ok=True)
 
@@ -555,6 +574,7 @@ def friendly_error(exc: Exception) -> str:
     if "quotaExceeded" in text or "uploadLimitExceeded" in text:
         return "YouTube upload limit reached for today. Try again tomorrow."
     if "invalid_grant" in text:
+        _note_link_lost()
         return "The YouTube connection expired or was revoked. Reconnect the channel and publish again."
     if isinstance(exc, YoutubeNotConnectedError):
         return str(exc)

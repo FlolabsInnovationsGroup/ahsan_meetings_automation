@@ -12,8 +12,8 @@ Internet ──HTTPS──> Caddy (TLS certificate + password) ──> app (Fast
 No database server is needed: job state is JSON files under `data/jobs/`,
 and what must outlive the jobs (the list of videos on YouTube, the uploads in
 flight, the autopilot's meetings, the Zoom account list) is small text files
-under `data/state/`, copied to `data/state-backup/` after every change and to
-S3 once a day (see "Autopilot").
+under `data/state/`, copied to `data/state-backup/` after every change and away
+from the server once a day (see "Backup").
 
 ## What you need before starting
 
@@ -23,7 +23,7 @@ S3 once a day (see "Autopilot").
 - `HF_TOKEN` (only if you will process recordings **without** an attached
   `.vtt`/`.srt` transcript; see README for the 3 gated models to accept).
 - A domain or subdomain you can point at the server (for example
-  `cutter.flolabsinnovations.com`). No domain? Use the free `sslip.io` name
+  `cutter.example.com`). No domain? Use the free `sslip.io` name
   for the server's IP (step 6).
 
 ## 1. Budget alarm (do this first)
@@ -106,7 +106,7 @@ nano .env                       # LLM_PROVIDER + its key, HF_TOKEN, YouTube sett
 chmod 600 .env
 
 cp deploy/caddy.env.example deploy/caddy.env
-docker run --rm caddy:2 caddy hash-password --plaintext 'CHOOSE-A-STRONG-PASSWORD'
+docker run --rm caddy:2.11.9 caddy hash-password --plaintext 'CHOOSE-A-STRONG-PASSWORD'
 nano deploy/caddy.env           # DOMAIN, BASIC_AUTH_USER, paste the hash in single quotes
 chmod 600 deploy/caddy.env
 ```
@@ -219,8 +219,8 @@ imports one with its Zoom transcript (no WhisperX, low CPU).
 4. Check it from the repo folder: `python3 deploy/zoom-check.py`, then
    `docker compose up -d` to load the new values.
 
-The Zoom tab's dropdown lists the accounts (PM, `ZOOM_DEFAULT_EMAIL`, is the
-default; "Add a new email…" adds one for everyone). A meeting already on
+The Zoom tab's dropdown lists the accounts (the first one added, or
+`ZOOM_DEFAULT_EMAIL` in `.env`, is the default; "Add a new email…" adds one for everyone). A meeting already on
 YouTube has a green Process button with "Posted" (or "Partly posted" when
 only some shorts are) under it. Turn on **Create audio transcript** under
 Zoom Settings > Recording > Cloud recording so new meetings get one.
@@ -230,7 +230,7 @@ publishing, like any other job.
 ## Autopilot
 
 Every new recording of the accounts ticked **Autopilot** under the Zoom tab
-(PM by default) is processed and posted without anyone pressing a button:
+(the default account, on a server that has one) is processed and posted without anyone pressing a button:
 
 1. It waits for Zoom's own transcript, up to `AUTOPILOT_TRANSCRIPT_WAIT_HOURS`
    (10) after the meeting ends; after that the server transcribes it with
@@ -267,6 +267,19 @@ the page asks a person to type each one that is to come off, and no other
 program can take them off. To post a meeting after all, take its entry off the
 list and press "Post it after all".
 
+The IDs and the Zoom accounts are this server's own settings, never in the code: the
+repo is public. A server that was updated from a release that still had them takes them
+over at its first start (from its own copy of the repo's history, `autopilot/carry_over.py`),
+and the page says so if that did not work. `NEVER_POST_ZOOM_IDS` in `.env` adds more fixed ones.
+Until it worked the autopilot starts and posts nothing and other programs get nothing, because
+a renamed meeting could not be recognised. That ends when the IDs are in `NEVER_POST_ZOOM_IDS`
+(then restart the app), when a later start finds them, or when a person presses "The list is
+complete" on the page.
+
+**Before the repo's public history is cleaned** (rewritten, or cloned afresh or shallow on the
+server): let the server start once with this release and see that the page shows no "could not
+take over" problem, or put `NEVER_POST_ZOOM_IDS` and `ZOOM_DEFAULT_EMAIL` into `.env` first.
+
 **What must not be on the channel comes down again.** Every five minutes the app
 looks at the videos it posted. One whose meeting is now on the never-post list,
 or whose team is set to Never, is made private and loses its time to go public,
@@ -289,6 +302,7 @@ What is kept on the server, and how long (side panel):
 | Days a finished meeting stays on the autopilot's list (`autopilot_history_days`) | 60 days | Then it moves to `data/state/autopilot.history.jsonl` |
 | Keep every Short for other apps (`reel_keep_days`) | 30 days (1-120) | Each Short, its captions and its version without the YouTube card stay in `data/reels/` this long after the edit, also when the job's own files are deleted |
 | Most space for kept Shorts (`reel_shelf_gb`) | 8 GB (1-40) | Above it the oldest ones another app already fetched go first. An almost full disk takes Shorts off, too, before it touches a meeting that waits for you |
+| Warn when the last backup is older than (`backup_warn_hours`) | 30 hours (0-336) | A backup counts when it has left this server. "The server" in the side panel then says so; 0 = never |
 | Join the hub again every (`buddy_rejoin_minutes`) | 60 minutes | In case the hub lost its list |
 
 **What is remembered for good.** Every finished meeting, its Shorts and its videos
@@ -480,11 +494,53 @@ startup from their job records; any whose job folder the daily cleanup had
 already removed are not known to the app (look at the channel before
 processing such an old meeting again).
 
-Daily copy to S3 (optional, recommended): create a bucket, give the EC2
-instance an IAM role allowing `s3:PutObject` on it, set
-`STATE_BACKUP_S3_URI=s3://BUCKET/highlight-cutter` in `.env`, and re-run
-`sudo bash deploy/setup-ec2.sh` once (it installs the AWS CLI and the cron
-job). Test it with `bash deploy/backup-state.sh`.
+## Backup
+
+`deploy/backup-state.sh` runs every night. The databases (AI costs, views, the
+archive) are copied with `python -m ledger.safe_copy`, which gives a whole copy
+while the app writes. Where the copy goes:
+
+- With the other services on the server, their backup does it: encrypted, with the
+  keys and the `.env` files (`/opt/flobrain/buddy-hub/deploy/backup.sh`).
+- On a server of its own: create a bucket, give the EC2 instance an IAM role
+  allowing `s3:PutObject` on it, set `STATE_BACKUP_S3_URI=s3://BUCKET/highlight-cutter`
+  in `.env`, and re-run `sudo bash deploy/setup-ec2.sh` once (it installs the AWS
+  CLI and the cron job).
+- Neither: the backup **fails**, and "The server" on the page says so.
+
+Test it with `bash deploy/backup-state.sh`.
+
+## The front door
+
+Caddy (`deploy/Caddyfile`) is the front door of every service on this server and
+waits for none of them. It asks for the password, and:
+
+- tells the other services (`/hub`, `/social`, `/growth`) who is signed in. They
+  believe it because of `FRONT_DOOR_SECRET` in `deploy/caddy.env`, the same value as in
+  their `.env`. Whatever name a browser sends is replaced, and the password stays here;
+- takes at most 1 MB for them, 256 KB for Zoom's webhook and 4 GB for this app;
+- writes who asked for what to `/data/access.log` (5 files of 20 MB), without sign-in
+  codes and keys: `docker compose exec caddy tail -n 50 /data/access.log`.
+
+After a change of `deploy/caddy.env`: `docker compose up -d --force-recreate --no-deps caddy`.
+
+## Sharing the server's memory
+
+When the processor is busy the app gives way to the other services, and when memory
+runs out it is stopped before the databases are. Our own transcription runs in a
+process of its own that goes first of all. A limit for the app is **off** until it is
+measured, because one that is too low stops real jobs. "The server" on the page says
+what the meetings of the last 30 days needed (`data/state/measured.jsonl`), and each
+job says it under its result. After a long meeting with Zoom's transcript and one that
+was transcribed here, set `EDITOR_MEM_LIMIT` a little above the most that was needed,
+and `EDITOR_MEMSWAP_LIMIT` (memory and swap together), in `.env`; then `docker compose up -d`.
+
+## How is it doing?
+
+"The server" in the side panel says in words, and `GET /health` in numbers: when the
+autopilot last looked at its list, when Zoom last answered, whether the YouTube
+channel is connected, the free disk, and the last backup that left the server.
+`status` in `/health` is `ok` as long as the app answers.
 
 ## Calling it from n8n or scripts
 
@@ -501,11 +557,29 @@ In n8n: HTTP Request node > Authentication > Basic Auth.
 
 Every push to `main` updates the server once the tests pass: the `deploy` job
 in `.github/workflows/tests.yml` SSHes in and runs `deploy/auto-update.sh`,
-which waits (up to 45 min) for running jobs and YouTube uploads to finish,
-pulls, rebuilds and waits for the app to be healthy. Log:
-`~/ahsan_meetings_automation/auto-update.log`. When the app does not become
-healthy, only the reason is printed (that log is public on GitHub); the app's
-own lines are on the server in `auto-update.app.log`. The tests also run on
+which waits (up to 45 min) for running jobs and YouTube uploads to finish
+(`deploy/busy.sh` says what is running), pulls, rebuilds and waits for the app to be
+healthy. Log: `~/ahsan_meetings_automation/auto-update.log`.
+
+**It goes back by itself.** The image that runs is kept as `highlight-cutter:previous`.
+When the new version doesn't build, its Caddyfile is not valid or the app does not
+become healthy, the server returns to that image and its commit without building,
+and the job on GitHub is red. Only the reason is printed (that log is public on
+GitHub); the app's own lines are on the server in `auto-update.app.log`.
+
+**One deploy at a time.** The other services on the server deploy by themselves; both
+take the lock `/var/lib/flobrain-deploy/lock` first. While the file `hold` lies beside it
+nobody deploys. The user who runs the script must be able to write in that folder, or the
+update stops and says so.
+
+**The same files everywhere.** The image and the tests install exactly what
+`requirements.lock` and `requirements-ci.lock` list, with checksums. After a change of
+`requirements.txt`, or to take newer versions, run `bash deploy/update-lock.sh` (its
+first lines say how) and commit the result. Before a release GitHub also looks for keys
+in the code (`.gitleaks.toml`) and for known holes in the packages
+(`.github/accepted-advisories.txt` lists the ones without a fix, with the reason).
+
+ The tests also run on
 `development`; only `main` is deployed. The GitHub key is locked to
 that script (`restrict,command=...`), so it can't open a shell.
 
@@ -520,7 +594,9 @@ echo "===== DEPLOY_HOST_KEY ====="; cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_ke
 
 Then in GitHub > Settings > Secrets and variables > Actions, add
 `DEPLOY_SSH_KEY` (the one long base64 line) and
-`DEPLOY_HOST_KEY` (the `ssh-ed25519 ...` line). Afterwards delete the private
+`DEPLOY_HOST_KEY` (the `ssh-ed25519 ...` line), and under **Variables** `DEPLOY_HOST`,
+the server's address (it is not in the code: the repo is public). Without it the
+deploy stops and says so. Afterwards delete the private
 key from the server: `rm ~/.ssh/github_actions_deploy`.
 
 Turn it off by deleting the `DEPLOY_SSH_KEY` secret, or on the server:
@@ -564,7 +640,9 @@ Remove someone: `sed -i '/ <name>$/d' ~/.ssh/authorized_keys`.
 | Free space (each build leaves GBs of cache) | `docker image prune -f && docker builder prune -f && df -h /` |
 | Cleanup log | `cat /var/log/highlight-cutter-cleanup.log` |
 | What is on YouTube | `cat data/state/posted.jsonl` |
-| S3 backup log | `cat /var/log/highlight-cutter-backup.log` |
+| Backup log | `cat /var/log/highlight-cutter-backup.log` |
+| What it is doing now | `bash deploy/busy.sh` (`idle`, `rendering`, `uploading`) |
+| Who asked for what | `docker compose exec caddy tail -n 50 /data/access.log` |
 | Which ffmpeg the app uses (must say 9.0.1) | `docker compose exec app ffmpeg -version \| head -1` |
 
 The image runs a pinned ffmpeg 9.0.1, the version the renderer is tested on;
@@ -589,5 +667,5 @@ restart"), so redeploy when nobody is processing a recording.
 - **Only `data/state/` is backed up.** Recordings live on YouTube once
   published and are removed from the server. `data/state/` (what is on
   YouTube, uploads in flight, the autopilot's meetings) is copied to
-  `data/state-backup/` after every change and to S3 daily. If the YouTube
+  `data/state-backup/` after every change and away from the server daily. If the YouTube
   token file is lost, just reconnect the channel.

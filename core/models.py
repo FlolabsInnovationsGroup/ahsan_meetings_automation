@@ -417,6 +417,11 @@ class JobRecord(BaseModel):
     intro_s: float = 0.0
     outro_s: float = 0.0
     stage_timings: dict[str, float] = Field(default_factory=dict)
+    # What the job needed (core/memory.py): the most memory at once, the length of the
+    # recording, and the time from the end of the download on.
+    peak_memory_mb: int | None = None
+    video_s: float | None = None
+    work_s: float | None = None
     # LLM calls/tokens/rate-limit waits for this job.
     llm_usage: dict[str, float] = Field(default_factory=dict)
     # Set by JobStore: created once, bumped on every persisted update (and by

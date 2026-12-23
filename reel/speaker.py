@@ -121,6 +121,11 @@ def _reader():
     return RapidOCR(intra_op_num_threads=THREADS)
 
 
+def release() -> None:
+    """Forget the models that read names; the next reel loads them again."""
+    _reader.cache_clear()
+
+
 def read_labels(frame: np.ndarray) -> list[Label]:
     """The text in the frame that could be a name on a camera: small, one line.
     Finding text is quick and reading it is not, so a page of slide text is left unread."""

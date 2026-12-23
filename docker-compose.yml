@@ -16,24 +16,36 @@ services:
       - ${DATA_DIR:-./data}:/data
       # Downloaded model weights (1-2 GB). Survives rebuilds.
       - model-cache:/home/app/.cache
+      # Read once, at the first start of a release that no longer has the Zoom numbers
+      # and addresses in its code (autopilot/carry_over.py). Never written.
+      - ./.git:/app-history:ro
     # Not published on the host: only Caddy (and the buddy system) can reach it.
     expose:
       - "8000"
     # flobrain: the buddies' shared network, so the hub can call /buddy/* here by the name `app`
     # (and the Social buddy can download reels). Caddy never routes /buddy/* (deploy/Caddyfile).
     networks: [default, flobrain]
+    # This server is shared. A render takes the whole processor only while nobody else
+    # wants it, and when memory runs out the app is stopped before the databases are.
+    # The memory limit is off (0) until it is measured: the page shows what the
+    # meetings needed. Set both in .env, e.g. EDITOR_MEM_LIMIT=2300m and
+    # EDITOR_MEMSWAP_LIMIT=8g (memory and swap together).
+    mem_limit: ${EDITOR_MEM_LIMIT:-0}
+    memswap_limit: ${EDITOR_MEMSWAP_LIMIT:-0}
+    oom_score_adj: 500
+    cpu_shares: 512
     logging:
       driver: json-file
       options:
         max-size: "20m"
         max-file: "5"
 
+  # The front door of every service here. It waits for none of them: when one is
+  # down, the others stay reachable. To upgrade: change the tag and the digest.
   caddy:
-    image: caddy:2
+    image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
     restart: unless-stopped
-    depends_on:
-      app:
-        condition: service_healthy
+    mem_limit: 128m
     ports:
       - "80:80"
       - "443:443"

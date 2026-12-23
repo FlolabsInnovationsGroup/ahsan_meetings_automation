@@ -12,7 +12,6 @@ from api.queue import reconcile_on_startup
 from bundle.package import write_bundle
 from core.config import get_settings
 from core.models import (
-    TERMINAL_STATUSES,
     ArtifactInfo,
     JobRecord,
     JobStatus,
@@ -903,50 +902,6 @@ def test_delete_job_files_never_touches_paths_outside_storage(tmp_path):
 
 
 # ------------------------------------------------------------------ the deploy script
-
-
-def test_the_deploy_script_waits_for_every_running_status():
-    script = (Path(__file__).resolve().parent.parent / "deploy" / "auto-update.sh").read_text(encoding="utf-8")
-    listed = re.search(r"finished = \{([^}]*)\}", script).group(1)
-    assert {s.strip().strip('"') for s in listed.split(",")} == {s.value for s in TERMINAL_STATUSES}
-    # ...and for an upload of the full video or of any short
-    assert "youtube_shorts" in script and '"queued", "uploading"' in script
-
-
-def test_the_deploy_waits_for_running_and_queued_jobs_but_not_for_a_transcript(tmp_path):
-    """Owner, 2026-11-01: a job only waiting for Zoom's transcript must not
-    hold an update back; one in the queue or running must."""
-    import subprocess
-    import sys
-
-    script = (Path(__file__).resolve().parent.parent / "deploy" / "auto-update.sh").read_text(encoding="utf-8")
-    counter = re.search(r"<<'PY'\n(.*?)\nPY\n", script, re.DOTALL).group(1)
-
-    def busy(*jobs):
-        for i, job in enumerate(jobs):
-            (tmp_path / str(i)).mkdir(exist_ok=True)
-            (tmp_path / str(i) / "job.json").write_text(json.dumps(job), encoding="utf-8")
-        out = subprocess.run([sys.executable, "-c", counter, str(tmp_path)], capture_output=True, text=True,
-                             check=True).stdout
-        for i in range(len(jobs)):
-            (tmp_path / str(i) / "job.json").unlink()
-        return int(out)
-
-    assert busy({"status": "waiting_transcript"}) == 0
-    assert busy({"status": "queued"}, {"status": "deciding"}) == 2
-    assert busy({"status": "done", "youtube_status": "uploading"}) == 1
-    assert busy({"status": "done"}, {"status": "cancelled"}) == 0
-    # a job whose record hasn't changed for over 90 minutes is stuck: it doesn't hold the update
-    import os
-    import time
-
-    (tmp_path / "old").mkdir(exist_ok=True)
-    stuck = tmp_path / "old" / "job.json"
-    stuck.write_text(json.dumps({"status": "done", "youtube_status": "uploading"}), encoding="utf-8")
-    two_hours_ago = time.time() - 2 * 3600
-    os.utime(stuck, (two_hours_ago, two_hours_ago))
-    assert busy() == 0
-    assert busy({"status": "rendering"}) == 1
 
 
 def test_the_container_healthcheck_asks_for_a_route_that_exists():

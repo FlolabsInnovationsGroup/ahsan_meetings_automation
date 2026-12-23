@@ -134,28 +134,28 @@ COPY_SHORTS = _shorts(
 
 WEEK = [
     # ---- Monday
-    Meeting("/sp//mon==", "Space Team meeting", 81929595102, 0, "11:00", 60, shorts=_shorts(
+    Meeting("/sp//mon==", "Space Team meeting", 81111100011, 0, "11:00", 60, shorts=_shorts(
         ("How the rover finds its dock in the dark", "At 9:30 the dock lights went out and it still parked.",
          "the rover finds its dock in the dark with the infrared beacon"),
         ("Why we dropped the second lidar", "One lidar was enough once the map was good.",
          "we dropped the second lidar because the map was good enough with one"),
     )),
     Meeting("ops+mon==", "Operations team meeting", OPS, 0, "12:30", 45, public=False),
-    Meeting("design+mon==", "Design Team", 87096814480, 0, "15:00", 50, shorts=_shorts(
+    Meeting("design+mon==", "Design Team", 81111100012, 0, "15:00", 50, shorts=_shorts(
         ("Cache hit rate > 90% after the icon sprite fix", "Latency went from 900 ms to <200 ms.",
          "cache hit rate went above ninety percent after the icon sprite fix"),
         ("The onboarding flow in three screens", "We cut onboarding from seven screens to three.",
          "the onboarding flow now fits in three screens"),
     )),
     # ---- Tuesday
-    Meeting("brain/tue==", "FloBrain Weekly Backend Meeting", 89952328054, 1, "11:00", 70, shorts=_shorts(
+    Meeting("brain/tue==", "FloBrain Weekly Backend Meeting", 81111100013, 1, "11:00", 70, shorts=_shorts(
         ("Moving the session store to Redis", "Sessions were the slowest query we had.",
          "moving the session store to redis made sessions the fastest query"),
         ("Retries that do not melt the queue", "Exponential backoff with jitter, and why both matter.",
          "retries with backoff and jitter do not melt the queue"),
     )),
     Meeting("legal+tue==", "Ethics & Legal Team meeting", LEGAL, 1, "14:00", 40, public=False),
-    Meeting("one1/tue==", "Ayesha / Bilal 1:1", 84506002536, 1, "16:00", 30, public=False),
+    Meeting("one1/tue==", "Ayesha / Bilal 1:1", 81111100014, 1, "16:00", 30, public=False),
     # ---- Wednesday
     Meeting("iot/wed==", "IoT Team Meeting", 86012345678, 2, "11:00", 55, shorts=_shorts(
         ("Flashing ESP32 boards over the air", "OTA updates on 40 boards at once, 10:15 sharp.",
@@ -164,7 +164,7 @@ WEEK = [
          "the sensors drop off the mesh because of a cheap antenna"),
     )),
     Meeting("catchup/wed==", "Weekly catch-up", PROJECTS, 2, "13:00", 35, public=False),
-    Meeting("gtm/wed==", "GTM & Influencers Team meeting", 87437018817, 2, "17:00", 40, shorts=_shorts(
+    Meeting("gtm/wed==", "GTM & Influencers Team meeting", 81111100016, 2, "17:00", 40, shorts=_shorts(
         ("How a single creator video brought in more qualified signups than our entire paid campaign did",
          "One honest review beat a month of ads.",
          "a single creator video brought more qualified signups than the entire paid campaign"),
@@ -172,7 +172,7 @@ WEEK = [
          "picking creators who actually build things matters more than followers"),
     )),
     # ---- Thursday
-    Meeting("hum/thu==", "Humanoid Team Meeting", 87633045920, 3, "11:00", 60, shorts=_shorts(
+    Meeting("hum/thu==", "Humanoid Team Meeting", 81111100017, 3, "11:00", 60, shorts=_shorts(
         ("Teaching the hand to grip an egg", "Force feedback at 1 kHz, finally.",
          "teaching the hand to grip an egg needed force feedback"),
         ("Walking on gravel without falling", "The gait planner now reads the ground.",
@@ -182,13 +182,13 @@ WEEK = [
     Meeting("mmp+pm==", COPY_TOPIC, 88123456789, 3, "15:00", 65, shorts=COPY_SHORTS),
     Meeting("mmp+buddy==", COPY_TOPIC, 88123456789, 3, "15:02", 63, host=BUDDY, shorts=COPY_SHORTS),
     # ---- Friday
-    Meeting("/sp//fri==", "Space Team meeting", 81929595102, 4, "11:00", 60, shorts=_shorts(
+    Meeting("/sp//fri==", "Space Team meeting", 81111100011, 4, "11:00", 60, shorts=_shorts(
         ("Charging the rover from a solar mat", "The mat charges it in four hours of sun.",
          "charging the rover from a solar mat takes four hours of sun"),
         ("How the rover finds its dock in the dark", "The beacon now works through dust too.",
          "the rover finds its dock in the dark even through dust"),
     )),
-    Meeting("design+fri==", "Design Team", 87096814480, 4, "14:00", 45, shorts=_shorts(
+    Meeting("design+fri==", "Design Team", 81111100012, 4, "14:00", 45, shorts=_shorts(
         ("Dark mode without washed-out charts", "Every chart color checked against both themes.",
          "dark mode charts without washed out colors"),
         ("A type scale that works on phones", "Five sizes, not eleven.",
@@ -453,6 +453,7 @@ def _timetable(videos) -> str:
         for v in rows)
 
 
+@pytest.mark.usefixtures("team_ids")
 def test_a_real_week_with_the_default_publishing_settings(week):
     _live_the_week(week)
     videos = _videos(week)

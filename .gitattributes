@@ -2,3 +2,6 @@
 *.sh text eol=lf
 Dockerfile text eol=lf
 deploy/Caddyfile text eol=lf
+# Compared by checksum or read by tools on Linux.
+*.lock text eol=lf
+requirements*.txt text eol=lf

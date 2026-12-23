@@ -24,5 +24,11 @@ six>=1.16
 PyYAML>=6.0
 # the buddy hub: ES256 call tokens (buddy/tokens.py, buddy/keys.py)
 PyJWT[crypto]>=2.8
-yt-dlp[default,curl-cffi] @ git+https://github.com/yt-dlp/yt-dlp.git
-whisperx @ git+https://github.com/m-bain/whisperX.git
+# Two projects used straight from GitHub, each at one commit: yt-dlp's release of
+# 2026-12-12, WhisperX v3.8.6. Update on purpose: change the commit here, then
+# run deploy/update-lock.sh (it writes requirements.lock, what the server installs).
+yt-dlp[default,curl-cffi] @ git+https://github.com/yt-dlp/yt-dlp.git@86991dfea6bcfd83eb25c29579026f60460aed13
+whisperx @ git+https://github.com/m-bain/whisperX.git@3ccc17b8de34f305300f8a3fd3c9f76ba820c0d0
+# what those two are built with (the server builds them from the lock, not from the newest)
+hatchling>=1.27
+setuptools>=75

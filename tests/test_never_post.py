@@ -69,17 +69,18 @@ def test_the_built_in_list_lets_these_through(title):
     assert never_post.match(title) is None
 
 
+@pytest.mark.usefixtures("team_ids")
 def test_a_renamed_repeating_meeting_is_known_by_its_zoom_id():
-    assert "84116996599" in never_post.match("Monday catch-up", 84116996599)
-    assert never_post.match("Monday catch-up", 84116996598) is None
+    assert "81111100001" in never_post.match("Monday catch-up", 81111100001)
+    assert never_post.match("Monday catch-up", 81111100009) is None
     assert never_post.match("Monday catch-up", 123, ["123 456 789"]) is None
     assert never_post.match("Monday catch-up", 123456789, ["123 456 789"]) is not None
 
 
 def test_the_saved_list_replaces_the_built_in_one_and_an_empty_one_counts():
-    assert list_only(["  Board   meeting ", "", "board meeting", "BOARD-MEETING", "841 1699 6599"]) == [
-        "Board meeting", "841 1699 6599"]
-    assert never_post.entries() == ["Board meeting", "841 1699 6599"]
+    assert list_only(["  Board   meeting ", "", "board meeting", "BOARD-MEETING", "811 1110 0001"]) == [
+        "Board meeting", "811 1110 0001"]
+    assert never_post.entries() == ["Board meeting", "811 1110 0001"]
     assert never_post.match("Operations team meeting") is None
     assert never_post.match("The board meeting") is not None
     assert list_only([]) == [] and never_post.entries() == []
@@ -158,12 +159,13 @@ def test_a_listed_meeting_is_skipped_without_asking_zoom_and_the_others_go_ahead
     assert world.submitted == [("team", False)] and ("get", "ops") not in world.zoom.calls
 
 
+@pytest.mark.usefixtures("team_ids")
 def test_the_zoom_id_stops_a_meeting_someone_renamed(world):
     renamed = _meeting("ops", START, topic="Monday catch-up")
-    renamed["id"] = 84116996599
+    renamed["id"] = 81111100001
     world.zoom.meetings["ops"] = renamed
     world.step()
-    assert world.meeting("ops").state == "skipped" and "84116996599" in world.meeting("ops").error
+    assert world.meeting("ops").state == "skipped" and "81111100001" in world.meeting("ops").error
     assert world.submitted == [] and ("get", "ops") not in world.zoom.calls  # the list's own row gave the ID away
 
 
@@ -217,7 +219,7 @@ def test_the_last_look_before_posting_also_reads_what_the_job_knows(world):
     world.zoom.meetings["m1"] = _meeting("m1", START)
     world.step()
     job = world.finish(world.meeting("m1").job_id, "m1")
-    job.zoom_meeting = {"topic": "Operations team meeting", "meeting_id": 84116996599}
+    job.zoom_meeting = {"topic": "Operations team meeting", "meeting_id": 81111100001}
     job_store.update(job)
     world.step(minutes=1)
     assert world.meeting("m1").state == "skipped" and world.channel.videos == {}
@@ -250,11 +252,11 @@ def test_only_taking_it_off_the_list_lets_it_be_posted(world):
 
 # ------------------------------------------------------------------ all the way to the channel
 
-TEAM_MEETINGS = {"Space Team meeting": 81929595102, "Design Team": 87096814480,
-                 "FloBrain Weekly Backend Meeting": 89952328054}
-PRIVATE_MEETINGS = {"Operations team meeting": 84116996599, "Project Management Team meeting": 85138528372,
-                    "Ethics & Legal Team meeting": 89716953476, "Someone and HR Team": 82348993968,
-                    "Someone: 1 to 1 meeting": 84506002536}
+TEAM_MEETINGS = {"Space Team meeting": 81111100011, "Design Team": 81111100012,
+                 "FloBrain Weekly Backend Meeting": 81111100013}
+PRIVATE_MEETINGS = {"Operations team meeting": 81111100001, "Project Management Team meeting": 81111100002,
+                    "Ethics & Legal Team meeting": 81111100003, "Someone and HR Team": 81111100015,
+                    "Someone: 1 to 1 meeting": 81111100014}
 
 
 def _add_meetings(world, meetings):
@@ -303,7 +305,7 @@ def test_without_the_list_those_meetings_would_have_gone_up(world):
 
 
 def test_a_finished_job_someone_started_by_hand_is_not_posted_by_the_autopilot(world):
-    _add_meetings(world, {"Operations team meeting": 84116996599})
+    _add_meetings(world, {"Operations team meeting": 81111100001})
     job = world.finish("by-hand", "Operations team meeting")
     job.title = "Operations team meeting"
     job_store.update(job)
@@ -329,20 +331,21 @@ def test_the_page_gets_the_list_and_which_meetings_are_on_it(world):
 
 def test_the_page_can_change_the_list(world):
     client = TestClient(api_main.app)
-    saved = client.post("/autopilot/never-post", json=page_body(["board", "", "83243308622"]), headers=FROM_THE_PAGE)
-    assert saved.status_code == 200 and saved.json()["never_post"] == ["board", "83243308622"]
-    assert client.get("/autopilot").json()["never_post"] == ["board", "83243308622"]
+    saved = client.post("/autopilot/never-post", json=page_body(["board", "", "81111100022"]), headers=FROM_THE_PAGE)
+    assert saved.status_code == 200 and saved.json()["never_post"] == ["board", "81111100022"]
+    assert client.get("/autopilot").json()["never_post"] == ["board", "81111100022"]
     refused = client.post("/autopilot/never-post", json={"entries": ["&&"]})
     assert refused.status_code == 400 and "no letters or numbers" in refused.json()["detail"]
-    assert never_post.entries() == ["board", "83243308622"]
+    assert never_post.entries() == ["board", "81111100022"]
 
 
+@pytest.mark.usefixtures("team_ids")
 def test_the_zoom_list_marks_meetings_on_the_list(monkeypatch):
     class Client:
         def list_recordings(self, host, start, end):
-            return [{"uuid": "a", "topic": "Project Management Team meeting", "meeting_id": 85138528372},
-                    {"uuid": "b", "topic": "Renamed", "meeting_id": 85138528372},
-                    {"uuid": "c", "topic": "Design Team", "meeting_id": 87096814480}]
+            return [{"uuid": "a", "topic": "Project Management Team meeting", "meeting_id": 81111100002},
+                    {"uuid": "b", "topic": "Renamed", "meeting_id": 81111100002},
+                    {"uuid": "c", "topic": "Design Team", "meeting_id": 81111100012}]
 
     monkeypatch.setattr(zoom, "get_client", lambda: Client())
     rows = TestClient(api_main.app).get(f"/zoom/recordings?host={PM}").json()["meetings"]

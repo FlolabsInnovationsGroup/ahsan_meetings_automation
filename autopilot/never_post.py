@@ -18,6 +18,7 @@ import unicodedata
 from collections.abc import Iterable
 from functools import lru_cache
 
+from core.config import get_settings
 from ledger import files, prefs
 
 # The owner's standing rule: these groups are never posted. Their entries are
@@ -53,12 +54,9 @@ CORE_GROUPS: dict[str, tuple[str, ...]] = {
         "one to one",
         "one on one",
     ),
-    "Their Zoom meetings": (
-        "84116996599",  # Operations team meeting
-        "85138528372",  # Project Management Team meeting
-        "89716953476",  # Ethics & Legal Team meeting
-    ),
 }
+# The words of those groups. The Zoom IDs of their repeating meetings belong to them
+# too, but they are the company's: kept in prefs.json, never here (core_entries).
 CORE_ENTRIES = tuple(entry for group in CORE_GROUPS.values() for entry in group)
 DEFAULT_ENTRIES = (
     *CORE_ENTRIES,
@@ -117,10 +115,22 @@ def _key(entry: str) -> str:
     return _as_zoom_id(entry) or _words(entry)
 
 
+def core_entries() -> list[str]:
+    """The owner's entries: the words above, and the Zoom IDs of the groups' own meetings
+    (NEVER_POST_ZOOM_IDS in .env, and what autopilot/carry_over.py took over)."""
+    ids = (_as_zoom_id(entry) for entry in (*get_settings().never_post_zoom_ids, *prefs.never_post_ids()))
+    return [*CORE_ENTRIES, *dict.fromkeys(i for i in ids if i)]
+
+
+def default_entries() -> list[str]:
+    """The list in force when nobody saved one."""
+    return [*core_entries(), *NEW_DEFAULTS_V2]
+
+
 def _core_missing(saved: list[str], taken_off: list[str]) -> list[str]:
     """The owner's entries that `saved` lacks and nobody took off."""
     have = {_key(entry) for entry in (*saved, *taken_off)}
-    return [entry for entry in CORE_ENTRIES if _key(entry) not in have]
+    return [entry for entry in core_entries() if _key(entry) not in have]
 
 
 def entries() -> list[str]:
@@ -130,7 +140,7 @@ def entries() -> list[str]:
     _add_new_defaults_once()
     saved, taken_off = prefs.never_post(), prefs.never_post_taken_off()
     if saved is None:
-        return list(DEFAULT_ENTRIES)
+        return default_entries()
     return saved + _core_missing(saved, taken_off)
 
 
@@ -198,7 +208,7 @@ def set_entries(raw: list[str], typed: Iterable[str] = ()) -> list[str]:
         refused = [entry for entry in missing if _key(entry) not in said]
         if refused:
             raise CoreEntry(refused)
-        return [entry for entry in CORE_ENTRIES if _key(entry) not in seen and _key(entry) in off | said]
+        return [entry for entry in core_entries() if _key(entry) not in seen and _key(entry) in off | said]
 
     prefs.set_never_post(cleaned, taken_off)
     return cleaned

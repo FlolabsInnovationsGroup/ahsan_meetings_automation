@@ -75,8 +75,9 @@ def test_known_price_of_being_careful(title):
 
 
 @pytest.mark.parametrize("meeting_id, listed", [
-    (84116996599, True), ("84116996599", True), (85138528372, True), (89716953476, True),
-    (84116996598, False), (841169965990, False), (8411699659, False), (None, False), (0, False), ("", False),
+    (81111100001, True), ("81111100001", True), (81111100002, True), (81111100003, True),
+    (81111100009, False), (811111000010, False), (8411699659, False), (None, False), (0, False), ("", False),
 ])
+@pytest.mark.usefixtures("team_ids")
 def test_the_zoom_ids_match_exactly(meeting_id, listed):
     assert (never_post.match("A renamed meeting", meeting_id) is not None) is listed

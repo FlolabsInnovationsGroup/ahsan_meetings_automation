@@ -36,8 +36,8 @@ from tests.test_publish import _finished_job
 
 _current = settings.current  # the real one, kept before a test swaps it
 
-BUDDY = "zoom.buddy@flolabsinnovations.com"
-OPS, PROJECTS, LEGAL = 84116996599, 85138528372, 89716953476
+BUDDY = "buddy@example.com"
+OPS, PROJECTS, LEGAL = 81111100001, 81111100002, 81111100003
 
 
 def _stamp(moment: datetime) -> str:
@@ -201,14 +201,14 @@ def test_a_real_week_of_meetings_on_the_real_path(server):
         "/pm1==": ("Project Management Team meeting", PROJECTS, 80),
         "pm2==": ("Project Management Team meeting", PROJECTS, 20),
         "legal1==": ("Ethics & Legal Team meeting", LEGAL, 70),
-        "hr1==": ("Someone and HR Team", 82348993968, 50),
-        "one1==": ("Someone: 1 to 1 meeting", 84506002536, 40),
+        "hr1==": ("Someone and HR Team", 81111100015, 50),
+        "one1==": ("Someone: 1 to 1 meeting", 81111100014, 40),
     }
     team = {
-        "/space//1==": ("Space Team meeting", 81929595102, 85),
-        "design+1==": ("Design Team", 87096814480, 65),
-        "brain/1==": ("FloBrain Weekly Backend Meeting", 89952328054, 45),
-        "gtm1==": ("GTM & Influencers Team meeting", 87437018817, 25),
+        "/space//1==": ("Space Team meeting", 81111100011, 85),
+        "design+1==": ("Design Team", 81111100012, 65),
+        "brain/1==": ("FloBrain Weekly Backend Meeting", 81111100013, 45),
+        "gtm1==": ("GTM & Influencers Team meeting", 81111100016, 25),
     }
     for uuid, (topic, meeting_id, hours_ago) in {**private, **team}.items():
         server.zoom.add(zoom_recording(uuid, topic, meeting_id, hours_ago=hours_ago))
@@ -230,7 +230,7 @@ def test_a_real_week_of_meetings_on_the_real_path(server):
 
 def test_nothing_changes_however_many_times_it_looks_again(server):
     server.zoom.add(zoom_recording("ops==", "Operations team meeting", OPS),
-                    zoom_recording("team==", "Space Team meeting", 81929595102))
+                    zoom_recording("team==", "Space Team meeting", 81111100011))
     server.settle()
     before = sorted(server.titles())
     for _ in range(5):
@@ -253,15 +253,17 @@ def test_a_new_zoom_meeting_someone_titles_their_own_way_is_stopped(server):
     assert all(server.state(u).state == "skipped" for u in ("a==", "b==", "c==", "d==")) and server.titles() == []
 
 
+@pytest.mark.usefixtures("team_ids")
 def test_a_renamed_session_of_a_repeating_meeting_is_stopped_by_its_id(server):
     server.zoom.add(zoom_recording("r==", "Monday catch-up", OPS))
     server.settle()
-    assert server.state("r==").state == "skipped" and "84116996599" in server.state("r==").error
+    assert server.state("r==").state == "skipped" and "81111100001" in server.state("r==").error
     assert server.titles() == []
 
 
+@pytest.mark.usefixtures("team_ids")
 def test_a_recording_with_no_title_is_judged_by_its_id(server):
-    server.zoom.add(zoom_recording("none==", None, PROJECTS), zoom_recording("other==", None, 81929595102))
+    server.zoom.add(zoom_recording("none==", None, PROJECTS), zoom_recording("other==", None, 81111100011))
     server.settle()
     assert server.state("none==").state == "skipped" and server.jobs_of("none==") == []
     assert server.state("other==").state == "posted"
@@ -275,8 +277,8 @@ def test_a_transcript_still_being_made_does_not_change_anything(server):
 
 def test_a_second_account_on_autopilot_keeps_its_hr_meetings_off(server):
     emails.set_autopilot(BUDDY, True)
-    server.zoom.add(zoom_recording("hr==", "Someone: FloLabs HR Meeting", 83859306677, host=BUDDY),
-                    zoom_recording("op==", "Operations: Team Chat - A & B", 85035852933, host=BUDDY))
+    server.zoom.add(zoom_recording("hr==", "Someone: FloLabs HR Meeting", 81111100018, host=BUDDY),
+                    zoom_recording("op==", "Operations: Team Chat - A & B", 81111100019, host=BUDDY))
     server.settle()
     assert server.state("hr==").state == "skipped" and server.state("op==").state == "skipped"
     assert server.titles() == []
@@ -285,7 +287,7 @@ def test_a_second_account_on_autopilot_keeps_its_hr_meetings_off(server):
 def test_what_the_list_can_not_know_a_meeting_named_only_after_people(server):
     """This is why that account stays unticked: the title says nothing of what it is."""
     emails.set_autopilot(BUDDY, True)
-    server.zoom.add(zoom_recording("x==", "Someone and Someone Else", 85790752587, host=BUDDY))
+    server.zoom.add(zoom_recording("x==", "Someone and Someone Else", 81111100020, host=BUDDY))
     server.settle()
     assert server.state("x==").state == "posted"
 
@@ -314,7 +316,7 @@ def test_zoom_webhook_about_a_listed_meeting_on_the_real_route(server):
 
 
 def test_zoom_webhook_about_a_team_meeting_still_posts_it(server):
-    server.zoom.add(zoom_recording("/hook//team==", "Space Team meeting", 81929595102))
+    server.zoom.add(zoom_recording("/hook//team==", "Space Team meeting", 81111100011))
     server.engine.step()
     raw, headers = _signed({"event": "recording.completed", "payload": {"object": {"uuid": "/hook//team==", "id": 1}}})
     assert server.client.post("/zoom/webhook", content=raw, headers=headers).status_code == 200
@@ -380,9 +382,9 @@ def test_deploying_over_the_servers_live_file_stops_every_listed_meeting_at_ever
 
 
 def test_the_deploy_leaves_everything_else_alone(server):
-    server.zoom.add(zoom_recording("team-ready", "Space Team meeting", 81929595102),
-                    zoom_recording("team-old-gone", "Design Team", 87096814480),
-                    zoom_recording("team-person", "Humanoid Team Meeting", 87633045920))
+    server.zoom.add(zoom_recording("team-ready", "Space Team meeting", 81111100011),
+                    zoom_recording("team-old-gone", "Design Team", 81111100012),
+                    zoom_recording("team-person", "Humanoid Team Meeting", 81111100017))
     _deploy_over(server, [
         _row("team-ready", "Space Team meeting", "ready"),
         _row("team-old-gone", "Design Team", "skipped", error=OLD_GONE_ERROR),
@@ -406,6 +408,7 @@ def test_the_list_holds_from_the_first_step_even_if_the_autopilot_is_paused_at_t
     assert server.titles() == [] and server.jobs_of("ops-ready") == []
 
 
+@pytest.mark.usefixtures("team_ids")
 def test_an_old_record_without_an_id_is_caught_as_soon_as_zoom_gives_it(server):
     server.zoom.add(zoom_recording("renamed", "Monday catch-up", OPS))
     _deploy_over(server, [_row("renamed", "Monday catch-up", "ready")])
@@ -414,6 +417,7 @@ def test_an_old_record_without_an_id_is_caught_as_soon_as_zoom_gives_it(server):
     assert server.jobs_of("renamed") == [] and server.titles() == []
 
 
+@pytest.mark.usefixtures("team_ids")
 def test_an_old_waiting_record_learns_its_id_from_zooms_answer_when_the_list_no_longer_shows_it(server):
     """Too old for the list's look-back, so only Zoom's answer about it gives the ID away."""
     server.zoom.add(zoom_recording("old-renamed", "Monday catch-up", OPS, transcript=False))
@@ -424,6 +428,7 @@ def test_an_old_waiting_record_learns_its_id_from_zooms_answer_when_the_list_no_
     assert m.state == "skipped" and m.meeting_id == str(OPS) and server.jobs_of("old-renamed") == []
 
 
+@pytest.mark.usefixtures("team_ids")
 def test_no_check_due_the_last_look_still_stops_a_renamed_meeting(server, monkeypatch):
     """No look at Zoom is due, so only the job learns its real ID: it is cut, never posted."""
     monkeypatch.setenv("AUTOPILOT_CHECK_MINUTES", "600")
@@ -433,7 +438,7 @@ def test_no_check_due_the_last_look_still_stops_a_renamed_meeting(server, monkey
                  schedule_checked_at=_stamp(datetime.now(UTC)))
     server.settle()
     m = server.state("renamed")
-    assert m.state == "skipped" and "84116996599" in m.error and server.titles() == []
+    assert m.state == "skipped" and "81111100001" in m.error and server.titles() == []
     assert len(server.jobs_of("renamed")) == 1  # the job existed; nothing of it went up
 
 
@@ -520,7 +525,7 @@ def test_a_failed_job_of_a_listed_meeting_is_not_tried_again(world):
 
 
 def test_zoom_being_down_never_lets_a_listed_meeting_through(server):
-    server.zoom.add(zoom_recording("team", "Space Team meeting", 81929595102))
+    server.zoom.add(zoom_recording("team", "Space Team meeting", 81111100011))
     _deploy_over(server, [_row("ops-ready", "Operations team meeting", "ready")])
     server.zoom.down = True
     server.settle()
@@ -560,7 +565,7 @@ def test_pressing_process_on_a_listed_meeting_makes_a_job_but_the_autopilot_neve
 
 
 def test_a_change_on_the_page_applies_and_taking_one_off_the_list_lets_it_be_posted(server):
-    server.zoom.add(zoom_recording("space==", "Space Team meeting", 81929595102, hours_ago=2),
+    server.zoom.add(zoom_recording("space==", "Space Team meeting", 81111100011, hours_ago=2),
                     zoom_recording("ops==", "Operations team meeting", OPS, hours_ago=3))
     entries = server.client.get("/autopilot").json()["never_post"]
     assert server.client.post("/autopilot/never-post", json={"entries": [*entries, "space team"]}).status_code == 200

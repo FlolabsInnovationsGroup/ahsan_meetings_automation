@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import re
 import stat
 import time
 import uuid
@@ -500,7 +501,7 @@ def test_a_request_through_the_proxy_is_refused(client, hub, rt, header):
 
 def test_the_proxy_config_hides_buddy_and_the_editor_key_is_not_asked_for_it(monkeypatch):
     text = (Path(__file__).resolve().parents[1] / "deploy" / "Caddyfile").read_text()
-    assert text.index("handle /buddy/*") < text.index("reverse_proxy")
+    assert re.search(r"handle /buddy/\* \{\s*respond 404\s*\}", text)
     monkeypatch.setenv("HC_API_TOKEN", "secret-key")
     get_settings.cache_clear()
     c = TestClient(api_main.app)

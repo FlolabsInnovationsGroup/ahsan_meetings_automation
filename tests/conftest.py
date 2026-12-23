@@ -1,8 +1,14 @@
 import os
+import tempfile
 
 import pytest
 
 from core.config import get_settings
+
+# Between two tests the environment is the process's own again. A thread that a test
+# left behind may read the settings just then: it must find an empty folder, not the
+# storage/ folder of this checkout.
+os.environ["STORAGE_DIR"] = tempfile.mkdtemp(prefix="highlight-cutter-tests-")
 
 
 @pytest.fixture(autouse=True)
@@ -32,10 +38,13 @@ def _isolated_settings(tmp_path, monkeypatch):
     # off unless a test turns it on; no webhook calls unless a test says so
     monkeypatch.setenv("AUTOPILOT_START_AFTER", "")
     monkeypatch.setenv("ZOOM_WEBHOOK_SECRET_TOKEN", "")
-    monkeypatch.setenv("ZOOM_DEFAULT_EMAIL", "pm@flomad.com")
-    monkeypatch.setenv("ZOOM_EMAILS", '["zoom.buddy@flolabsinnovations.com"]')
+    monkeypatch.setenv("ZOOM_DEFAULT_EMAIL", "pm@example.com")
+    monkeypatch.setenv("ZOOM_EMAILS", '["buddy@example.com"]')
     # the defaults the tests are written against, whatever the shell or .env
     # says (e.g. CHAPTERS_ENABLED=false while running against real jobs)
+    # the Zoom IDs of the owner's groups are a server's own setting; `team_ids` gives a test some
+    monkeypatch.setenv("NEVER_POST_ZOOM_IDS", "[]")
+    monkeypatch.setenv("RELEASE_HISTORY", str(tmp_path / "no-history"))
     monkeypatch.setenv("CHAPTERS_ENABLED", "true")
     monkeypatch.setenv("SILENCE_CUT_ENABLED", "true")
     # the fake transcripts are a few words: tests of the "is there a meeting?"
@@ -58,9 +67,24 @@ def _isolated_settings(tmp_path, monkeypatch):
     from publish import extras as follow_ups
 
     monkeypatch.setattr(follow_ups, "_daily", [])
+    # a test that started the app as an updated server must not hold back the autopilot of the next one
+    from autopilot import carry_over
+
+    monkeypatch.setattr(carry_over, "_failed", False)
     # a test that started and stopped the whole app leaves the archive's rounds switched off
     from archive import upkeep
 
     upkeep._stop.clear()
     yield
     get_settings.cache_clear()
+
+
+TEAM_IDS = ["81111100001", "81111100002", "81111100003"]
+
+
+@pytest.fixture
+def team_ids(monkeypatch):
+    """This server knows the Zoom IDs of its Operations, Project Management and Legal meetings."""
+    monkeypatch.setenv("NEVER_POST_ZOOM_IDS", '["81111100001", "81111100002", "81111100003"]')
+    get_settings.cache_clear()
+    return TEAM_IDS

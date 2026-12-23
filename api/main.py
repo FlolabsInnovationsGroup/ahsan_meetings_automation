@@ -39,9 +39,9 @@ import publish
 from archive import keep as archive_keep
 from archive import ratings as reel_ratings
 from archive import upkeep as archive_upkeep
+from autopilot import carry_over, never_post
 from autopilot import emails as zoom_emails
 from autopilot import loop as autopilot_loop
-from autopilot import never_post
 from autopilot import notes as ai_notes_store
 from autopilot import webhook as zoom_webhook
 from autopilot.engine import Engine, Hooks, already_on_youtube
@@ -77,6 +77,7 @@ from reels import shelf as reel_shelf
 from transcribe import glossary
 
 from . import external, notify
+from . import health as server_health
 from .auth import ApiKeyMiddleware, auth_enabled
 from .jobs import is_valid_job_id, job_store
 from .queue import (
@@ -98,6 +99,7 @@ BUSY_RETRY_AFTER_S = 60
 async def lifespan(_app: FastAPI):
     if not auth_enabled():
         logger.warning("HC_API_TOKEN is empty: the API is open (fine locally, never on a public host)")
+    carry_over.run()  # first of all: what must never be posted is part of it
     _fill_archive()  # before anything is cleaned up: it reads the job folders
     reconcile_on_startup(job_store, prefs.retention_hours(), keep=_kept_jobs())
     # videos published before the posted list existed go on it, so nothing
@@ -406,17 +408,12 @@ autopilot_loop.set_engine(autopilot_engine)
 async def health() -> dict:
     """Liveness/readiness probe for n8n (no auth, no job details beyond ids).
     Takes no lock, so it answers whatever the rest of the app is doing."""
-    settings = get_settings()
-    try:
-        disk_free = shutil.disk_usage(settings.storage_dir).free
-    except OSError:
-        disk_free = None
     running, depth = job_queue.glance()
     return {
+        **server_health.facts(),
         "status": "ok",
         "version": PIPELINE_VERSION,
         "ffmpeg_version": _ffmpeg_version(),
-        "disk_free_bytes": disk_free,
         "busy": depth > 0,
         "running_job_id": running,
         "queue_depth": depth,
@@ -424,6 +421,12 @@ async def health() -> dict:
         "autopilot_enabled": autopilot_engine.enabled_now(),
         "uptime_s": round(time.monotonic() - _STARTED_AT, 1),
     }
+
+
+@app.get("/server/state")
+def server_state() -> dict:
+    """What GET /health says, in words for the page; what needs a person comes first."""
+    return {"lines": server_health.lines()}
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -543,7 +546,7 @@ async def zoom_status() -> dict:
     return {
         "configured": zoom.is_configured(settings),
         # the dropdown's default account (the rest: GET /zoom/emails)
-        "host_email": settings.zoom_default_email or settings.zoom_host_email or None,
+        "host_email": zoom_emails.default_email() or None,
         "require_native_transcript": settings.require_native_transcript,
     }
 
@@ -558,10 +561,9 @@ def list_zoom_recordings(
     days), newest first, with what the picker needs to show, whether each one
     can be processed now and whether it is on YouTube already. A plain `def`:
     Zoom calls are blocking HTTP."""
-    settings = get_settings()
-    host_email = (host or settings.zoom_default_email or settings.zoom_host_email).strip()
+    host_email = (host or zoom_emails.default_email()).strip()
     if not host_email:
-        raise HTTPException(status_code=400, detail="no host email: pass ?host= or set ZOOM_DEFAULT_EMAIL in .env")
+        raise HTTPException(status_code=400, detail="no Zoom account yet: add one on the page, or pass ?host=")
     try:
         end = date.fromisoformat(to_date) if to_date else datetime.now(UTC).date()
         start = date.fromisoformat(from_date) if from_date else end - timedelta(days=29)
@@ -825,8 +827,14 @@ def _open_problems() -> list[dict]:
         if why:
             yield {"kind": "ai_budget", "since": None, "url": None, "text": why["text"]}
 
+    def not_carried_over():
+        why = carry_over.problem()
+        if why:
+            # the page puts "The list is complete" beside the first kind
+            yield {"kind": "not_carried_over" if carry_over.waiting() else "no_zoom_accounts", "since": None, "url": None, "text": why}
+
     found = []
-    for source in (taken_back, unreadable, refused_events, ai_budget):
+    for source in (not_carried_over, taken_back, unreadable, refused_events, ai_budget):
         try:
             found.extend(source())
         except Exception:
@@ -870,7 +878,7 @@ def get_autopilot() -> dict:
         "schedule_error": state.schedule_error,
         "never_post": listed,
         # entries of it that only a person can take off, by typing them (never_post.CORE_GROUPS)
-        "never_post_core": list(never_post.CORE_ENTRIES),
+        "never_post_core": never_post.core_entries(),
         "problems": _open_problems(),
         # what the app itself made private (publish/pullback.py), and how far back it goes (0 = no limit)
         "taken_down": pullback.taken_down(),
@@ -952,6 +960,17 @@ def set_never_post(body: NeverPostRequest, request: Request) -> dict:
             "error_code": "core_entries", "detail": str(exc), "entries": exc.entries})
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    autopilot_loop.wake()
+    return get_autopilot()
+
+
+@app.post("/autopilot/never-post/complete")
+def never_post_is_complete(request: Request) -> dict:
+    """After an update that could not take over the Zoom IDs (autopilot/carry_over.py): a
+    person on the page says that the list is complete, and the autopilot goes on."""
+    if not _from_our_page(request):
+        raise HTTPException(status_code=403, detail="Only a person on the page can say that the list is complete.")
+    carry_over.confirm()
     autopilot_loop.wake()
     return get_autopilot()
 
@@ -2139,6 +2158,9 @@ def _pull_forward() -> None:
     second one return at once). Never raises and never holds the loop."""
     try:
         from publish import repack
+
+        if carry_over.waiting():  # nothing goes public sooner while the never-post list may lack IDs
+            return
 
         threading.Thread(target=repack.pull_forward, name="pull-forward", daemon=True).start()
     except Exception:

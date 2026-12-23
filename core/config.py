@@ -287,9 +287,16 @@ class Settings(BaseSettings):
     # The Zoom accounts in the page's dropdown when storage_dir/state/emails.json
     # doesn't exist yet (after that, the page adds and removes them). The
     # default one is always first, can't be removed and starts with the
-    # autopilot on (owner, 2026-10-26: PM holds only team meetings).
-    zoom_default_email: str = "pm@flomad.com"
-    zoom_emails: list[str] = ["zoom.buddy@flolabsinnovations.com"]
+    # autopilot on (owner, 2026-10-26: PM holds only team meetings). Empty = the
+    # one saved in emails.json (the first account someone adds on the page).
+    zoom_default_email: str = ""
+    zoom_emails: list[str] = []
+    # The Zoom meeting IDs of the Operations, Project Management, Legal, HR and 1-to-1
+    # meetings, as a JSON list: never posted, also when somebody renames them. More can
+    # be added on the page ("Never post"). They are the company's: never in the code.
+    never_post_zoom_ids: list[str] = []
+    # The history of the releases on this server, for autopilot/carry_over.py.
+    release_history: Path = Path("/app-history")
     # Zoom's webhook secret token (the app's Event Subscriptions page). Empty =
     # /zoom/webhook refuses everything; the autopilot still checks Zoom on a timer.
     zoom_webhook_secret_token: str = ""

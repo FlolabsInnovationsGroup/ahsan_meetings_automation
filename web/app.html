@@ -968,6 +968,10 @@
           </form>
         </div>
       </details>
+      <details class="side-section" id="serverSection">
+        <summary class="side-sub">The server <span class="side-count" id="serverCount"></span></summary>
+        <div class="ap-status" id="serverBox"><p class="side-empty">Loading…</p></div>
+      </details>
       <details class="side-section" id="jobsSection">
         <summary class="side-sub">Jobs on the server <span class="side-count" id="jobsCount"></span></summary>
         <div id="jobsList"><p class="side-empty">Loading…</p></div>
@@ -1269,6 +1273,14 @@ function renderWarnings(warnings) {
     warningsNote.appendChild(p);
   });
   warningsNote.classList.toggle("visible", list.length > 0);
+}
+
+// What the job needed (core/memory.py), for whoever sets the server's limits.
+function neededText(job) {
+  const parts = [];
+  if (job.peak_memory_mb) parts.push(`at most ${(job.peak_memory_mb / 1024).toFixed(1)} GB of memory`);
+  if (job.work_s && job.video_s) parts.push(`${(job.work_s / job.video_s).toFixed(1)} seconds of work for each second of the recording`);
+  return parts.length ? [`this job needed ${parts.join(" and ")}.`] : [];
 }
 
 // Mirrors the server's rule for POST /jobs/{id}/render on a failed job: the
@@ -1780,7 +1792,7 @@ async function poll(jobId) {
   // also right for a job reopened from ?job=<id>, whatever its source
   activeSteps = job.source_url || job.zoom_meeting_uuid ? STEPS_WITH_DOWNLOAD : STEPS_NO_DOWNLOAD;
   if (job.title && !slugEl.textContent) slugEl.textContent = job.title;
-  renderWarnings(WARNING_STATUSES.includes(job.status) ? job.warnings : []);
+  renderWarnings(WARNING_STATUSES.includes(job.status) ? [...(job.warnings || []), ...neededText(job)] : []);
 
   if (job.status === "failed" || job.status === "cancelled") {
     renderSteps("failed");
@@ -2897,9 +2909,20 @@ async function loadSide() {
     if (jobs) renderJobs(jobs);
     const storage = await fetch("/storage").then((r) => (r.ok ? r.json() : null)).catch(() => null);
     if (storage) renderStorage(storage);
+    const server = await fetch("/server/state").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    if (server) renderServer(server.lines || []);
   } finally {
     sideLoading = false;
   }
+}
+
+// How the app and its server are doing (GET /server/state): what needs a person comes first.
+function renderServer(lines) {
+  const wrong = lines.filter((line) => !line.ok).length;
+  document.getElementById("serverCount").textContent = wrong ? `${wrong} to look at` : "all well";
+  const box = document.getElementById("serverBox");
+  box.textContent = "";
+  lines.forEach((line) => box.appendChild(sideEl("div", line.ok ? "muted" : "bad", line.text)));
 }
 
 async function sideAction(path, payload) {
@@ -3179,6 +3202,7 @@ const PUB_GROUPS = [
     ["held_keep_days", "number", "Keep the videos of a meeting that waits for you (days)", "0-90. Its videos, and Shorts kept back for you, stay on the server this long whatever \"Delete finished jobs after\" says. 0 = no longer than any other finished job. Only a full disk removes them sooner, after everything else."],
     ["reel_keep_days", "number", "Keep every Short for other apps (days)", "1-120. Each Short, its captions and its version without the YouTube card stay on the server this long after the edit, also when the meeting's own files are deleted. After that the Social buddy can't fetch it any more."],
     ["reel_shelf_gb", "number", "Most space for kept Shorts (GB)", "1-40. When they need more, the oldest ones another app already fetched go first."],
+    ["backup_warn_hours", "number", "Warn when the last backup is older than (hours)", "0-336, 0 = never warn. A backup runs every night; it counts when it has left this server."],
     ["autopilot_history_days", "number", "Days a finished meeting stays on the autopilot's list", "14-365. After that a posted or skipped meeting moves to a history file on the server."],
   ]],
   ["Words", [
@@ -3779,6 +3803,17 @@ function renderAutopilot(ap) {
     const row = sideEl("div", "side-row ap-problem");
     row.appendChild(sideEl("div", "what", p.text));
     if (p.url) sideLink(row, p.url, "Open the video");
+    if (p.kind === "not_carried_over") {
+      const done = sideEl("button", "small-btn", "The list is complete");
+      done.type = "button";
+      done.addEventListener("click", () => {
+        const ids = (ap.never_post || []).filter((e) => /^\d{9,12}$/.test(e.replace(/[\s-]/g, ""))).length;
+        if (window.confirm(`"Never post" holds ${ids} Zoom meeting ID${ids === 1 ? "" : "s"} now. Are the Operations, Project `
+          + "Management and Legal meetings all among them? A renamed one that is missing can go public. "
+          + "After OK the autopilot starts posting again.")) sideAction("/autopilot/never-post/complete");
+      });
+      row.appendChild(done);
+    }
     apStatus.appendChild(row);
   });
   const down = ap.taken_down || [];

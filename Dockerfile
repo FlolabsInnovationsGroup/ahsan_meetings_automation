@@ -14,8 +14,12 @@ FROM mwader/static-ffmpeg:9.0.1@sha256:54e55b0cb8f672870fc38ceb2e6c411855cb3b39c
 
 # Debian 13 (trixie). Switching the base rebuilds every layer: the server
 # needs room for two images at once (prune Docker's build cache first:
-# DEPLOY.md, Day-to-day).
-FROM python:3.12-slim-trixie
+# DEPLOY.md, Day-to-day). One exact version, so a rebuild months later starts
+# from the same system. To upgrade: change the tag and the digest together.
+FROM python:3.12.16-slim-trixie@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
+
+# deploy/auto-update.sh clears away only images that carry this
+LABEL com.flolabs.highlight-cutter="true"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -25,26 +29,32 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # ffmpeg: Debian's 7.1, only for its shared libraries. WhisperX pins
 # torchcodec < 0.8, which loads ffmpeg 4-7 libraries (pyannote reads audio
 # files with it). The ffmpeg/ffprobe commands are the 9.0.1 build below.
-# git: requirements.txt installs WhisperX and yt-dlp from GitHub.
+# git: requirements.txt installs WhisperX and yt-dlp from GitHub, and the first
+# start after an update reads old releases with it (autopilot/carry_over.py).
 # libgl1 to libfontconfig1: the reel's drawing library (skia) loads them.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg git ca-certificates \
         libgl1 libegl1 libexpat1 libfontconfig1 \
     && rm -rf /var/lib/apt/lists/*
 
-# CPU-only torch first. Without this, pip pulls the CUDA build from PyPI
-# (several extra GB of NVIDIA libraries that a CPU instance never uses).
-# Versions match WhisperX's pins (torch~=2.8.0, torchvision~=0.23.0).
-RUN pip install --index-url https://download.pytorch.org/whl/cpu \
-        "torch==2.8.*" "torchvision==0.23.*" "torchaudio==2.8.*"
-
 WORKDIR /app
-COPY requirements.txt .
-RUN pip install -r requirements.txt
+COPY requirements.txt requirements.lock requirements-reader.txt ./
 
-# Reads the names on the camera boxes, for the reels. Without its dependencies:
-# it asks for the desktop build of OpenCV, and everything it needs is above.
-RUN pip install --no-deps rapidocr-onnxruntime==1.4.4
+# Every package at the version and checksum in requirements.lock
+# (deploy/update-lock.sh writes it): a file that differs stops the build, and
+# the running app stays up. The extra index has the CPU-only torch; PyPI's pulls
+# in several GB of NVIDIA libraries that a CPU instance never uses.
+RUN pip install --require-hashes --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.lock
+
+# yt-dlp and WhisperX come from GitHub, each at the one commit named in
+# requirements.txt. What they need is installed above, and so is what builds them.
+RUN grep -E '^(yt-dlp|whisperx)[[ ].*@[0-9a-f]{40}$' requirements.txt > /tmp/from-github.txt \
+    && [ "$(wc -l < /tmp/from-github.txt)" = 2 ] \
+    && pip install --no-deps --no-build-isolation -r /tmp/from-github.txt \
+    && rm /tmp/from-github.txt
+
+# Reads the names on the camera boxes, for the reels (see the file for why alone).
+RUN pip install --no-deps --require-hashes -r requirements-reader.txt
 
 # Cuts the speaker out of their background, for the reels (Robust Video Matting,
 # mobile size, 14 MB). A wrong or missing file stops the build; the running app

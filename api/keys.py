@@ -17,7 +17,7 @@ import threading
 import time
 from urllib.parse import urlparse
 
-from autopilot import never_post
+from autopilot import carry_over, never_post
 from ledger import files
 from publish import describe
 from publish import series as team_series
@@ -251,8 +251,9 @@ def job_team_label(job) -> str:
 
 
 def is_private(job) -> bool:
-    """On the never-post list, or its team isn't Public (archive, never, new)."""
-    return never_post.match_job(job) is not None or team_series.tier_for_job(job) != "public"
+    """On the never-post list, or its team isn't Public (archive, never, new). While the
+    list may lack IDs (autopilot/carry_over.py) every meeting counts as private."""
+    return carry_over.waiting() or never_post.match_job(job) is not None or team_series.tier_for_job(job) != "public"
 
 
 def can_see(rec: dict, job) -> bool:

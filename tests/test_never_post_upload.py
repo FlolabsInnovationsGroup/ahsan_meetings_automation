@@ -41,12 +41,13 @@ def test_manual_publish_of_a_listed_title_is_refused_and_nothing_goes_up(client)
     assert reread.youtube_status is None and reread.youtube_shorts == {}
 
 
+@pytest.mark.usefixtures("team_ids")
 def test_a_listed_zoom_id_is_refused_even_with_a_harmless_title(client):
     _connect_fake_channel()
-    job = _retitle(_finished_job(), "Robotics weekly sync", {"topic": "Robotics weekly sync", "meeting_id": 84116996599})
+    job = _retitle(_finished_job(), "Robotics weekly sync", {"topic": "Robotics weekly sync", "meeting_id": 81111100001})
     res = client.post(f"/jobs/{job.job_id}/publish", json={"title": "x"})
     assert res.status_code == 403
-    assert "84116996599" in res.json()["detail"]
+    assert "81111100001" in res.json()["detail"]
 
 
 def test_the_zoom_topic_counts_even_when_the_job_title_was_renamed():

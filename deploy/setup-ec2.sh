@@ -67,9 +67,9 @@ cat > /etc/cron.d/highlight-cutter-cleanup <<EOF
 EOF
 chmod 644 /etc/cron.d/highlight-cutter-cleanup
 
-echo "==> Daily copy of the posted list and the autopilot's state to S3"
-# The bucket is STATE_BACKUP_S3_URI in .env; access comes from the instance's
-# IAM role. Until both exist the job just logs that there is nothing to do.
+echo "==> Daily copy of the posted list and the autopilot's state, away from this server"
+# deploy/backup-state.sh says how. Until it has a place to copy to, it fails every
+# day and the page says so.
 if ! command -v aws >/dev/null 2>&1; then
   snap install aws-cli --classic || echo "    could not install the AWS CLI; install it by hand for S3 backups"
 fi

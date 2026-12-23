@@ -153,7 +153,7 @@ def test_an_unlisted_video_from_a_never_post_meeting_is_a_leak():
 
 
 def test_a_zoom_id_entry_flags_a_renamed_meeting_through_its_job(monkeypatch):
-    list_only(["84116996599"])
+    list_only(["81111100001"])
     item = uploads.Item("zoom:u1|full", "zoom:u1", "full", "j1", "Weekly sync")
     get_ledger().begin(item, title="Why we moved to Postgres | FloLabs", privacy="public", by="test")
     get_ledger().published(item.key, "H" * 11, by="test")
@@ -163,14 +163,14 @@ def test_a_zoom_id_entry_flags_a_renamed_meeting_through_its_job(monkeypatch):
         zoom_meeting = None
 
         def __init__(self):
-            self.zoom_meeting = {"topic": "Weekly sync", "meeting_id": "84116996599"}
+            self.zoom_meeting = {"topic": "Weekly sync", "meeting_id": "81111100001"}
 
     from api import jobs
     monkeypatch.setattr(jobs.job_store, "get", lambda job_id: _Job())
     service = FakeService([_video("H" * 11, "Why we moved to Postgres | FloLabs")])
     result = channel_check.check_channel(service)
     assert [v["id"] for v in result["listed"]] == ["H" * 11]
-    assert "84116996599" in result["listed"][0]["reason"]
+    assert "81111100001" in result["listed"][0]["reason"]
 
 
 # ------------------------------------------------------------ team tiers

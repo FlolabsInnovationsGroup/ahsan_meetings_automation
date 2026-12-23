@@ -35,6 +35,8 @@ deploy/caddy.env
 auto-update.log
 auto-update.app.log
 .auto-update.lock
+# the commit that belongs to the image highlight-cutter:previous (deploy/auto-update.sh)
+.last-good
 .env.*
 !.env.example
 

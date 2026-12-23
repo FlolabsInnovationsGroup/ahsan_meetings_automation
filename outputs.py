@@ -24,6 +24,7 @@ from fractions import Fraction
 from pathlib import Path
 
 import publish.settings as publish_settings
+from core import memory
 from core.config import get_settings
 from core.errors import RenderAssertError, is_fatal
 from core.logging import get_logger
@@ -361,7 +362,10 @@ def render_outputs(inp: RenderInputs, *, set_status: StatusFn, on_progress: Prog
         if inp.shorts:
             set_status(JobStatus.RENDERING_SHORTS)
             t0 = time.monotonic()
-            _render_shorts(inp, out, looks.shorts, flac, work, font, soft_fail, on_progress)
+            try:
+                _render_shorts(inp, out, looks.shorts, flac, work, font, soft_fail, on_progress)
+            finally:
+                memory.release_models()  # the zip, the topic cut and the uploads don't need them
             timings["shorts"] = round(time.monotonic() - t0, 2)
             timings["shorts_analysis"] = round(sum(r.analysis_s for r in out.shorts), 2)
         return out

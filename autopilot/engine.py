@@ -41,7 +41,7 @@ from ledger.uploads import get_ledger
 from publish import run as publish_run
 from publish import youtube
 
-from . import emails, never_post
+from . import carry_over, emails, never_post
 from .store import Meeting, ScheduledMeeting, Store
 from .store import store as default_store
 
@@ -321,8 +321,8 @@ class Engine:
             if self.store.read().paused:
                 return
             self._part(self._follow_jobs, now)
-            if deploying():
-                return  # an update is about to restart the app: start nothing
+            if held_back():
+                return
             self._part(self._drop_unwatched, now)
             self._part(self._start_posting, now)
             if self.hooks.worker_busy():
@@ -496,7 +496,7 @@ class Engine:
 
     # ------------------------------------------------------------- 2. posting
     def _start_posting(self, now: datetime) -> None:
-        if deploying():  # looked at again here: a step can take a while
+        if held_back():  # looked at again here: a step can take a while
             return
         for m in self.store.read().meetings.values():
             if m.state == "posting" and _due(m.next_try_at, now):
@@ -1108,7 +1108,7 @@ class Engine:
                 current.state, current.job_id, current.by_hand = "processing", job.job_id, True
                 current.updated_at = iso(now)
             return
-        if self.hooks.worker_busy() or deploying():
+        if self.hooks.worker_busy() or held_back():
             return
         why = budget.new_work()
         if why is not None:
@@ -1507,6 +1507,12 @@ def deploying() -> bool:
         return datetime.now(UTC).timestamp() - flag.stat().st_mtime < DEPLOY_FLAG_MAX_AGE.total_seconds()
     except OSError:
         return False
+
+
+def held_back() -> bool:
+    """Start and post nothing now: an update is about to restart the app, or the last one
+    left this server without the IDs of the meetings that must never be posted."""
+    return deploying() or carry_over.waiting()
 
 
 def _nothing_left_to_post(uuid: str) -> bool:
