@@ -18,6 +18,7 @@ class Message:
     text: str
     note: str = ""  # what our own code added below the model's words (a card, a result): data for the model
     card_id: str | None = None  # the card this message showed
+    at: datetime | None = None  # when it was written, as the store says
 
 
 @dataclass
@@ -43,6 +44,8 @@ class ChatStore(Protocol):
 
     def last_messages(self, chat: str, person: str, count: int) -> list[Message]:
         """The newest `count`, oldest first."""
+
+    def count_messages(self, chat: str, person: str) -> int: ...
 
     def add_card(self, card: Card) -> None: ...
 

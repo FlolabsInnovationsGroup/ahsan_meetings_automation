@@ -25,7 +25,7 @@ from .safety import digest
 log = logging.getLogger("kit.filestore")
 
 KEEP_ANSWERS = timedelta(hours=24)
-MESSAGES_A_CHAT = 200
+MESSAGES_A_CHAT, OLDEST_GO = 200, 48  # many at once, and whole dozens: chat.STEP counts from the beginning
 
 
 def _text(at: datetime | None) -> str | None:
@@ -145,12 +145,18 @@ class FileChatStore:
         with self._file.change() as data:
             rows = data["messages"].setdefault(self._chat(chat, person), [])
             rows.append(asdict(message) | {"at": _text(now)})
-            del rows[:-MESSAGES_A_CHAT]
+            if len(rows) > MESSAGES_A_CHAT:
+                del rows[:OLDEST_GO]
 
     def last_messages(self, chat: str, person: str, count: int) -> list[Message]:
         with self._file.look() as data:
             rows = data["messages"].get(self._chat(chat, person), [])
-            return [Message(r["role"], r["text"], r["note"], r["card_id"]) for r in (rows[-count:] if count > 0 else [])]
+            return [Message(r["role"], r["text"], r["note"], r["card_id"], datetime.fromisoformat(r["at"]))
+                    for r in (rows[-count:] if count > 0 else [])]
+
+    def count_messages(self, chat: str, person: str) -> int:
+        with self._file.look() as data:
+            return len(data["messages"].get(self._chat(chat, person), []))
 
     # ---- cards
     @staticmethod

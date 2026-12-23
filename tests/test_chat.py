@@ -174,12 +174,25 @@ def test_the_fixed_part_is_the_same_for_every_question(talk, monkeypatch):
     talk.say("what is the autopilot doing?", [("overview", {})])
     parts = [json.dumps([p["tools"], p["system"][0]]) for p in talk.claude.sent]
     assert len(parts) == 3 and len(set(parts)) == 1
+    assert not any(c in parts[0] for c in (datetime.now(UTC).strftime("%Y-%m-%d"),))
     for p in talk.claude.sent:
-        assert p["system"][0]["cache_control"] == {"type": "ephemeral"}
-        assert p["messages"][-1]["content"][-1]["cache_control"] == {"type": "ephemeral"}
-        marks = json.dumps(p).count('"cache_control"')
-        assert marks <= 4  # the most the API takes
-        assert not any(c in parts[0] for c in (datetime.now(UTC).strftime("%Y-%m-%d"),))
+        assert ["cache_control" in b for b in p["system"]] == [True] and p["cache_control"] == {"type": "ephemeral"}
+
+
+def test_each_step_and_the_next_message_begin_with_the_whole_conversation_before(talk):
+    """So the provider has it ready: byte by byte the same as far as it goes."""
+    talk.say("how do things stand?", [("overview", {})], "All is well.")
+    talk.say("and which reels are there?", [("find_reels", {})], "Two.")
+    sent = talk.claude.sent
+    assert len(sent) == 4
+    for earlier, later in ((sent[0], sent[1]), (sent[0], sent[2]), (sent[2], sent[3])):
+        assert json.dumps([later["tools"], later["system"], later["messages"][:len(earlier["messages"])]]) == json.dumps(
+            [earlier["tools"], earlier["system"], earlier["messages"]])
+
+
+def test_how_things_stand_costs_nothing(talk):
+    said = talk.say("status")
+    assert said.text and not talk.claude.sent
 
 
 def test_the_request_stays_small(house, talk):

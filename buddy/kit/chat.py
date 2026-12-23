@@ -19,7 +19,7 @@ from typing import Any, Protocol
 
 from . import prices, result
 from .chat_store import Card, ChatStore, Message
-from .chat_tools import Backend, ExtraTool, Member, Private, Reader, definitions, fit, private_names
+from .chat_tools import ROWS_TOLD, Backend, ExtraTool, Member, Private, Reader, definitions, fit, private_names
 from .clock import utcnow
 from .console import Who
 from .errors import BuddyError
@@ -32,6 +32,8 @@ log = logging.getLogger("kit.chat")
 
 MAX_MESSAGE = 4000
 UNDO_FOR = timedelta(hours=24)
+STEP = 6  # messages: so long the beginning of what the model reads again stays the same (Chat.say)
+PAUSE, AFTER_A_PAUSE = timedelta(hours=1), 4  # after so long, only so many of the messages before it are read again
 YES = {"yes", "yes please", "confirm", "do it", "go ahead"}
 NO = {"no", "no thanks", "no thank you", "cancel", "never mind", "nevermind", "don't", "dont", "do not"}
 # Words that also mean "I see". They never count as a yes; the card is shown again.
@@ -40,14 +42,21 @@ HALF_YES = {"ok", "okay", "k", "kk", "y", "yep", "yeah", "yup", "sure", "fine", 
 UNSURE = {"TIMEOUT", "UNAVAILABLE", "UPSTREAM_INVALID", "INTERNAL_ERROR"}
 SECRET = ("I don't take passwords, keys or tokens in the chat. I did not keep your message and did not send it on. Please "
           "enter it on the page.")
-NO_MODEL = "The AI is not set up, so I can only answer yes, no and pause. The pages work for everything."
+NO_MODEL = "The AI is not set up, so I can only answer yes, no, pause, status and help. The pages work for everything."
 SWITCHED_OFF = "The chat is switched off. You can switch it on in the settings. The pages work for everything."
 BROKE = "Something went wrong. It may or may not have happened."
 PRIVATE = "a new team's meeting. Open Needs you to see which one"
 _FILLER = re.compile(r"^(?:please )+|(?: (?:please|right now|for now|now))+$")
 _PAUSE = re.compile(r"pause(?: (?:it|(?P<what>.+)))?")
 _ALL = {"everything", "all", "it all", "all of them", "all of it", "everybody", "everyone"}
+_STATUS = re.compile(r"(?:the )?status(?: report)?(?: of (?:the )?(?P<of>.+))?|(?P<whose>.+?)(?:'s)? status")
+_HELP = {"help", "help me", "what can you do", "what can i ask", "what can i say"}
+EXAMPLES = ("What waits for me?", "What happened since yesterday?", "What do I still have to decide?", "What did the AI cost?")
+HELP = ("Ask in your own words, or say what should change. What could do harm waits for your yes. For example:\n"
+        + "\n".join(f"- {x}" for x in EXAMPLES) + '\n"Pause", "status" and "help" work at any time, also without the AI.')
 _LINK = re.compile(r"https?://[^\s<>\"')\]]+", re.I)
+_AT = "[%a %d %b %Y, %H:%M %z] "
+WRITTEN_AT = re.compile(r"\[\w{3} \d\d \w{3} \d{4}, \d\d:\d\d [+-]\d{4}\] ")  # so a person's message begins for the model
 
 
 # ---- what the chat needs
@@ -69,7 +78,7 @@ class Model(Protocol):
 
     def converse(self, system: list[dict], messages: list[dict], tools: list[dict], *, max_output_tokens: int,
                  request_id: str) -> Turn:
-        """BuddyError when there is no answer. `request_options(model)` belongs in the request."""
+        """BuddyError when there is no answer. `chat_request(model, ...)` is the body of the request."""
 
     def spent_usd(self, since: datetime) -> float:
         """What the chat (not the program's other work) cost since then."""
@@ -84,6 +93,15 @@ def request_options(model: str) -> dict:
     if model.startswith("claude-sonnet-5-5"):
         options["thinking"] = {"type": "between_tools"}
     return options
+
+
+def chat_request(model: str, system: list[dict], messages: list[dict], tools: list[dict], *, max_output_tokens: int) -> dict:
+    """The whole body of a chat request. Two things are kept ready by the provider for some minutes, and cost a twentieth
+    when they are read again: the tools with the rules (`system` carries that mark), and the conversation as far as it
+    goes, which the next step of an answer and the person's next message send again (the mark here goes to the last
+    block). It holds only as long as nothing before it changes by a single byte."""
+    return {"model": model, "max_tokens": max_output_tokens, "system": system, "messages": messages, "tools": tools,
+            "cache_control": {"type": "ephemeral"}, **request_options(model)}
 
 
 def read_turn(model: str, answer: Mapping) -> Turn:
@@ -135,8 +153,8 @@ def chat_settings(values: Mapping[str, Any] | None = None, *, model: str = "clau
     return [
         one("chat_enabled", "bool", True, "Chat", "On: you can ask questions and change things in words. Off: only the "
             "pages work.", advanced=False, aliases=("chatbot", "assistant")),
-        one("chat_model", "choice", model, "Chat: model", "The AI model that answers. A dearer one understands more and "
-            "uses up the limit sooner.", choices=tuple((c["value"], c["label"]) for c in prices.choices()), risk=2,
+        one("chat_model", "choice", model, "Chat: model", "The AI model that answers. A cheaper one is usually enough to "
+            "look things up and for simple changes; a dearer one understands long requests better and uses up the limit sooner.", choices=tuple((c["value"], c["label"]) for c in prices.choices()), risk=2,
             advanced=False, owner_choice=True, aliases=("which AI",)),
         one("chat_daily_cap_usd", "float", daily_cap_usd, "Chat: limit per day", "The most the chat may cost in one day. "
             "At the limit it stops until tomorrow; everything else goes on.", aliases=("daily budget", "daily cap"), **cap),
@@ -148,7 +166,7 @@ def chat_settings(values: Mapping[str, Any] | None = None, *, model: str = "clau
         one("chat_max_output_tokens", "int", 700, "Chat: length of an answer", "The longest answer in one step. 700 is "
             "about 500 words.", min=200, max=4000, unit="tokens"),
         one("chat_history_turns", "int", 12, "Chat: messages it remembers", "How many of the last messages the AI reads "
-            "again. More costs more.", min=0, max=50, unit="messages"),
+            f"again. After a pause of an hour only the last {AFTER_A_PAUSE}. More costs more.", min=0, max=50, unit="messages"),
         one("chat_max_changes_message", "int", 5, "Chat: changes per message", "The most changes one message may make. "
             "Pausing is never limited.", min=1, max=50, quieter="lower", risk=2),
         one("chat_max_changes_hour", "int", 30, "Chat: changes per hour", "The most changes the chat may make for one "
@@ -222,6 +240,15 @@ def _sentence(text: str) -> str:
     return text if not text or text[-1] in ".!?:" or _LINK.fullmatch(text.split()[-1]) else f"{text}."
 
 
+def _of_now(history: list[Message], now: datetime) -> list[Message]:
+    """What belongs to this conversation: the messages since the last long pause, and the end of the one before it."""
+    times = [*(m.at for m in history), now]
+    for n in range(len(history), 0, -1):
+        if times[n] and times[n - 1] and times[n] - times[n - 1] > PAUSE:
+            return history[max(0, n - AFTER_A_PAUSE):]
+    return history
+
+
 def _says(text: str, words: set[str]) -> bool:
     return any(re.search(rf"(?<!\w){re.escape(w.lower())}(?!\w)", text.lower()) for w in words if w)
 
@@ -249,9 +276,12 @@ class Chat:
         if run is None:
             return self._refuse_secret()
         count = run.config.history_turns
-        history = self.store.last_messages(chat, person, max(count, 1))
+        # A few more than `count`, so that the first of them changes only now and then: one that goes with every
+        # message would make all that follows it new to the provider.
+        more = max(0, self.store.count_messages(chat, person) - count) % STEP if count else 0
+        history = self.store.last_messages(chat, person, max(count + more, 1))
         shown = history[-1].card_id if history and history[-1].role == "assistant" else None
-        return self._answer(run, history if count else [], shown)
+        return self._answer(run, _of_now(history, run.now) if count else [], shown)
 
     def click(self, card_id: str, choice: str, *, person: str, chat: str, request_id: str) -> Answer:
         """A button of a card: `yes`, `no` or `undo`."""
@@ -326,6 +356,8 @@ class Chat:
         if not run.config.enabled:
             run.answer.configured = False
             return self._finish(run, SWITCHED_OFF)
+        if (answer := self._without_the_model(run, _FILLER.sub("", word.rstrip(" ?")))) is not None:
+            return answer
         if not self.model.configured():
             run.answer.configured = False
             return self._finish(run, NO_MODEL)
@@ -359,7 +391,8 @@ class Chat:
         found = _PAUSE.fullmatch(_FILLER.sub("", word))
         if found is None:
             return None
-        members, what = list(self.backend.members()), (found["what"] or "").removeprefix("the ")
+        members = [m for m in self.backend.members() if m.can_pause]
+        what = (found["what"] or "").removeprefix("the ")
         if what and what not in _ALL:
             members = [m for m in members if what in {m.id.lower(), m.name.lower(), *(w.lower() for w in m.words)}]
             if not members:
@@ -384,6 +417,35 @@ class Chat:
         said = [line for line in lines if line]
         return self._finish(run, "\n".join(said) if said else "Paused." if len(members) == 1 else "All paused.")
 
+    def _without_the_model(self, run: _Run, word: str) -> Answer | None:
+        """How things stand, and what one can ask: said by code, so it costs nothing and also works at the limit."""
+        if word in _HELP:
+            run.answer.choices = [{"label": x, "say": x} for x in (*EXAMPLES, "Status")]
+            return self._finish(run, HELP)
+        found = _STATUS.fullmatch(word)
+        what = found and (found["of"] or found["whose"] or "").removeprefix("the ")
+        members = [m for m in self.backend.members() if not what or what in _ALL or what in {
+            m.id.lower(), m.name.lower(), *(w.lower() for w in m.words)}]
+        if found is None or not members:
+            return None
+        return self._finish(run, "\n".join(self._named({"buddy": m.id}, self._status(run, m)) for m in members))
+
+    def _status(self, run: _Run, member: Member) -> str:
+        try:
+            now = self.backend.call(member.id, "console_overview", {}, run.who)
+        except BuddyError as exc:
+            return _sentence(exc.message)
+        except Exception:  # noqa: BLE001 - one broken buddy must not hide the others
+            log.exception("the overview of %s failed", member.id)
+            return "Something went wrong, so I do not know how it is."
+        waiting, warnings = now["inbox_count"], now["warnings"]
+        said = [_sentence(now["state_text"]), *(_sentence(w["text"]) for w in warnings[:3])]
+        if len(warnings) > 3:
+            said.append(f"{len(warnings) - 3} more warnings are on its page.")
+        if waiting:
+            said.append("1 thing waits for you." if waiting == 1 else f"{waiting} things wait for you.")
+        return " ".join(said)
+
     # ================================================================ the loop
     def _capped(self, config: ChatConfig, now: datetime) -> str | None:
         day = now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -396,22 +458,28 @@ class Chat:
         return None
 
     def _system(self, run: _Run) -> list[dict]:
-        """The rules, the same for every message, are cached together with the tools before them; the time is not."""
+        """The rules, the same for every message. They are kept ready together with the tools, which stand before them."""
         lines = "\n".join(f"- {m.id} ({m.name}): {m.summary}".rstrip(": ") for m in self.backend.members())
         rules = self._prompt.strip().replace("{name}", self.name).replace("{about}", self.about).replace("{buddies}", lines)
-        return [{"type": "text", "text": rules, "cache_control": {"type": "ephemeral"}},
-                {"type": "text", "text": f"Now: {run.now.strftime('%A %d %B %Y, %H:%M')} ({run.now.tzname()}, "
-                                         f"{run.now.strftime('%z')})."
-                                         + ("" if run.may_change else " No signed-in person is behind this message: you "
-                                            "can only read. Changes are made on the page.")}]
+        return [{"type": "text", "text": rules, "cache_control": {"type": "ephemeral"}}] + ([] if run.may_change else [
+            {"type": "text", "text": "No signed-in person is behind this message: you can only read. Changes are made on "
+                                     "the page."}])
+
+    @staticmethod
+    def _told(run: _Run, m: Message) -> dict:
+        """A message as the model reads it, in the same words each time it is sent again. So the time stands here, at what
+        the person wrote, and not in the rules: there it would make the whole conversation new with every message."""
+        text = f"{m.text}\n{wrap_data(m.note)}".strip() if m.note else m.text
+        if m.role == "user" and m.at is not None:
+            text = m.at.astimezone(run.now.tzinfo).strftime(_AT) + text
+        return {"role": m.role, "content": text}
 
     def _loop(self, run: _Run, history: list[Message]) -> str:
         """The model asks for tools, we run them, until it answers in words. Returns those words."""
-        messages: list[dict] = [{"role": m.role, "content": f"{m.text}\n{wrap_data(m.note)}".strip() if m.note else m.text}
-                                for m in history if m.text or m.note]
+        messages = [self._told(run, m) for m in history if m.text or m.note]
         while messages and messages[0]["role"] != "user":
             messages.pop(0)
-        messages.append({"role": "user", "content": run.message})
+        messages.append(self._told(run, Message("user", run.message, at=run.now)))
         system, tools = self._system(run), definitions(self.backend.members(), list(self.extra.values()))
         run.tools = {t["name"]: t for t in tools}
         reader, out = Reader(self.backend, run.who), run.answer
@@ -461,7 +529,7 @@ class Chat:
             return f"The input does not fit: {wrong}.", True, False
         try:
             if name in self.extra:
-                return fit(self.extra[name].run(given, run.who.id)), False, False
+                return fit(self.extra[name].run(given, run.who.id), max_rows=ROWS_TOLD), False, False
             if name not in ("change_setting", "run_action"):
                 return getattr(reader, name)(given), False, False
             member = self._member(given)

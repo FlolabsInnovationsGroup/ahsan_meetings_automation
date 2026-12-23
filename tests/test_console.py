@@ -52,7 +52,7 @@ def desk(house):
 
 
 def _refused(code: str, words: str = ""):
-    return pytest.raises(BuddyError, match=words, check=lambda e: e.code == code)
+    return pytest.raises(BuddyError, match=words or None, check=lambda e: e.code == code)
 
 
 def _ask(client, hub, tool, given=None, *, request_id=None, person=OWNER, **claims):  # noqa: F811
