@@ -21,13 +21,14 @@ PRIVATE_TITLE = "a new team's meeting (open Needs you to see it)"
 @dataclass(frozen=True)
 class Member:
     """A buddy the chat can work with. `summary`: one line for the model, what it does. `words`: other names a person
-    uses for it."""
+    uses for it. `can_pause`: it works by itself, so "pause everything" means it too."""
 
     id: str
     name: str
     summary: str = ""
     page_url: str = ""
     words: tuple[str, ...] = ()
+    can_pause: bool = True
 
 
 class Backend(Protocol):

@@ -135,8 +135,8 @@ def chat_settings(values: Mapping[str, Any] | None = None, *, model: str = "clau
     return [
         one("chat_enabled", "bool", True, "Chat", "On: you can ask questions and change things in words. Off: only the "
             "pages work.", advanced=False, aliases=("chatbot", "assistant")),
-        one("chat_model", "choice", model, "Chat: model", "The AI model that answers. A dearer one understands more and "
-            "uses up the limit sooner.", choices=tuple((c["value"], c["label"]) for c in prices.choices()), risk=2,
+        one("chat_model", "choice", model, "Chat: model", "The AI model that answers. A cheaper one is usually enough to "
+            "look things up and for simple changes; a dearer one understands long requests better and uses up the limit sooner.", choices=tuple((c["value"], c["label"]) for c in prices.choices()), risk=2,
             advanced=False, owner_choice=True, aliases=("which AI",)),
         one("chat_daily_cap_usd", "float", daily_cap_usd, "Chat: limit per day", "The most the chat may cost in one day. "
             "At the limit it stops until tomorrow; everything else goes on.", aliases=("daily budget", "daily cap"), **cap),
@@ -359,7 +359,8 @@ class Chat:
         found = _PAUSE.fullmatch(_FILLER.sub("", word))
         if found is None:
             return None
-        members, what = list(self.backend.members()), (found["what"] or "").removeprefix("the ")
+        members = [m for m in self.backend.members() if m.can_pause]
+        what = (found["what"] or "").removeprefix("the ")
         if what and what not in _ALL:
             members = [m for m in members if what in {m.id.lower(), m.name.lower(), *(w.lower() for w in m.words)}]
             if not members:
