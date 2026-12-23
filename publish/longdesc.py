@@ -180,10 +180,14 @@ def _job_id(job) -> str:
 
 def meeting_text(job, limit: int) -> str:
     """Everything said in the full video (the kept transcript, else the raw
-    one), spread evenly when it is longer than `limit` characters."""
+    one), spread evenly when it is longer than `limit` characters. From the job's own
+    clean_transcript.json, which stays: transcript_clean.json goes once the zip is written
+    (SERVE_INDIVIDUAL_ARTIFACTS=false), and with other words at the upload than at the
+    render the same description would be asked and paid for again."""
     folder = get_settings().jobs_dir / _job_id(job)
-    rows: list = []
-    clean = _read_json(folder / "transcript_clean.json")
+    kept = _read_json(folder / "clean_transcript.json")
+    rows = [{"text": r.get("word")} for r in kept if isinstance(r, dict)] if isinstance(kept, list) else []
+    clean = None if rows else _read_json(folder / "transcript_clean.json")
     if isinstance(clean, dict) and isinstance(clean.get("lines"), list):
         rows = [r for r in clean["lines"] if isinstance(r, dict) and r.get("section", "meeting") != "highlights"]
     if not rows:

@@ -17,6 +17,7 @@ import deliver
 import pipeline
 from core.config import get_settings
 from core.models import (
+    ArtifactInfo,
     JobRecord,
     JobStatus,
     Moment,
@@ -34,7 +35,10 @@ from decide.reuse import Once, Shared
 from publish import describe, longdesc, thumbdesign, translate
 from publish import settings as pub_settings
 from reel.critic import Critic
+from reel.model import Storyboard
 from reel.storyboard import plan_reel
+from report.text import clean_lines, write_clean_transcript
+from slice.pipeline import _reel_storyboard
 
 MODEL = "claude-sonnet-5-5"
 LEAST = 512  # tokens a text needs before Claude keeps it ready
@@ -339,6 +343,43 @@ def test_a_posted_video_does_not_pay_for_its_description_again(api, monkeypatch)
     assert describe.full_title(job) != titles[0] and describe.topic_title(topic(), job) != titles[1]
     assert (describe.full_description(job), describe.topic_description(topic(), job)) == words
     assert len(api.bodies) == 2
+
+
+def test_the_description_made_at_the_render_is_the_one_of_the_upload(api, monkeypatch):
+    """On the server only the zip and the job's own records stay, so the transcript for people is gone by then."""
+    path, job, words = folder(), a_job(), clean_words(120)
+    (path / "clean_transcript.json").write_text(json.dumps([w.model_dump() for w in words]), encoding="utf-8")
+    write_clean_transcript(path / "transcript_clean.txt", path / "transcript_clean.json", clean_lines(words, 30.0), meeting="Web",
+                           offset_s=30.0, final_duration_s=900.0)
+    (path / "segments.json").write_text(json.dumps([s.model_dump() for s in meeting(200)]), encoding="utf-8")  # all that was said
+    job.artifacts["transcript_clean.json"] = ArtifactInfo(path="transcript_clean.json", kind="json")
+    api.answer = lambda text: BODY * 2
+    before = longdesc.meeting_text(job, 10**6)
+    assert describe.full_body(job, ready="the transcript as the chapters have sent it") and len(api.bodies) == 1
+    monkeypatch.setenv("SERVE_INDIVIDUAL_ARTIFACTS", "false")
+    get_settings.cache_clear()
+    deliver._cleanup(job, path, path / "none.mp4")
+    assert not (path / "transcript_clean.json").exists() and longdesc.meeting_text(job, 10**6) == before
+    assert "What we cover:" in describe.full_description(job) and len(api.bodies) == 1
+
+
+def test_the_plans_of_the_reels_outlive_the_clean_up_too(monkeypatch):
+    """"Make the videos again" is for a finished job, and on the server its files are gone by then."""
+    path, job, asked = folder(), a_job(), []
+    clip = ShortClip(index=1, moment_id=1, start=10, end=40, score=8, title="A fast page")
+
+    def plan(clip, words, times, max_s):
+        asked.append(clip.start)
+        return Storyboard(keep=[(10.0, 40.0)], boards=[], hook="Why is it slow?", takeaway="Keep the first answer")
+
+    first = _reel_storyboard(clip, [], {}, plan, path / "shorts" / "short_01.mp4", 55)
+    (path / "shorts" / "short_01.mp4").write_bytes(b"video")
+    (path / "shorts" / "left").mkdir()
+    monkeypatch.setenv("SERVE_INDIVIDUAL_ARTIFACTS", "false")
+    get_settings.cache_clear()
+    deliver._cleanup(job, path, path / "none.mp4")
+    assert [p.name for p in (path / "shorts").iterdir()] == ["reel_01.json"]
+    assert _reel_storyboard(clip, [], {}, plan, path / "shorts" / "short_01.mp4", 55).as_dict() == first.as_dict() and len(asked) == 1
 
 
 def test_an_answer_that_is_no_use_is_not_paid_for_on_every_look(api, monkeypatch):

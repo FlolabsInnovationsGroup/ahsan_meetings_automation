@@ -447,10 +447,6 @@ def _said_title(row: dict, text: str) -> str:
 
 def _kept_text(job: JobRecord) -> str:
     """What is said in the full video, "" when no transcript is left."""
-    folder = get_settings().jobs_dir / job.job_id
-    rows = _read_json(folder / "clean_transcript.json")
-    if isinstance(rows, list) and rows:
-        return " ".join(str(r.get("word") or "") for r in rows if isinstance(r, dict))
     from publish import longdesc
 
     return longdesc.meeting_text(job, 10_000_000)

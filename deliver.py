@@ -25,7 +25,7 @@ import json
 import shutil
 import time
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from fractions import Fraction
@@ -476,7 +476,13 @@ def _cleanup(job: JobRecord, job_dir: Path, source: Path) -> None:
                 continue
             (job_dir / info.path).unlink(missing_ok=True)
             info.on_disk = False
-        shutil.rmtree(job_dir / "shorts", ignore_errors=True)
+        for path in (job_dir / "shorts").glob("*"):
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            elif not path.match("reel_*.json"):  # the AI's plans: making the videos again reads them, not the AI
+                path.unlink(missing_ok=True)
+        with suppress(OSError):  # there were no plans, or never a folder
+            (job_dir / "shorts").rmdir()
     if settings.delete_source_when_done:
         for path in (source, Path(job.native_transcript_path) if job.native_transcript_path else None):
             if path is not None and _inside(path, job_dir):
