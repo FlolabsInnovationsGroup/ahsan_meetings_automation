@@ -14,6 +14,9 @@ from . import files
 FILE = "prefs.json"
 # a year: anything longer is "never" (0)
 MAX_RETENTION_HOURS = 24 * 365
+# A setting's old name -> its name now. What was saved under the old one, here and in the list
+# "What changed", counts for the new one. (A name like *secret* is one whose value the console never gives out.)
+RENAMED = {"privacy_secrets": "privacy_logins"}
 # two saves at once must not lose one: each rewrites the whole file
 _write_lock = threading.Lock()
 
@@ -25,6 +28,11 @@ def _path():
 def _read() -> dict:
     data = files.read_json(_path(), {})
     return data if isinstance(data, dict) else {}
+
+
+def renamed(values: dict) -> dict:
+    """The same with today's names; what is there under the new name already wins."""
+    return {**{RENAMED[k]: v for k, v in values.items() if k in RENAMED}, **{k: v for k, v in values.items() if k not in RENAMED}}
 
 
 def retention_hours() -> float:
@@ -105,7 +113,7 @@ def publishing() -> dict:
     of their own since before the others."""
     data = _read()
     value = data.get("publishing")
-    found = value if isinstance(value, dict) else {}
+    found = renamed(value) if isinstance(value, dict) else {}
     if "job_retention_hours" in data:
         found = {**found, "job_retention_hours": data["job_retention_hours"]}
     return found
@@ -115,7 +123,7 @@ def settings_chosen() -> dict[str, str] | None:
     """The settings a person decided on, and when (publish/settings.py chosen_keys); None when
     the file is from before that was written down."""
     value = _read().get("settings_chosen")
-    return {k: str(v) for k, v in value.items()} if isinstance(value, dict) else None
+    return renamed({k: str(v) for k, v in value.items()}) if isinstance(value, dict) else None
 
 
 def set_publishing(values: dict, chosen: dict[str, str] | None = None) -> None:

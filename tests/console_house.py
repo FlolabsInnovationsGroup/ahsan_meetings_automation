@@ -8,7 +8,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import api.main as api_main
-from archive import keep
+from archive import db, keep
 from autopilot.store import Meeting
 from buddy import console
 from buddy.kit.console import Who
@@ -21,6 +21,7 @@ from tests.test_reel_fix import REEL, _reel_job
 
 PRIVATE = "Operations Zebra Budget"
 NEW = "Solar Kites Meeting"
+NEW_REEL = "kites-1:short_01"
 OPEN = "Garden Robots Meeting"
 OWNER = "user:owner"
 TOOLS = json.loads((CONTRACTS / "console-v1.schema.json").read_text(encoding="utf-8"))["tools"]
@@ -64,7 +65,8 @@ class Desk:
 
 class House:
     """meetings: ready (Garden Robots), held (Garden Robots), new1 and new2 (Solar Kites, nobody decided), secret
-    (never posted). Reel REEL is of an edited Garden Robots meeting whose files are there."""
+    (never posted). Reel REEL is of an edited Garden Robots meeting whose files are there; NEW_REEL of an edited
+    Solar Kites meeting that is on the channel, and whose videos got a note from the checks."""
 
     def __init__(self, monkeypatch) -> None:
         self.world = World(monkeypatch)
@@ -80,7 +82,13 @@ class House:
         job.title, job.zoom_meeting_uuid = "Garden Robots", "done"
         job.zoom_meeting = {"topic": OPEN, "meeting_id": 5001}
         api_main.job_store.update(job)
+        new = _reel_job("kites-1")
+        new.title, new.zoom_meeting_uuid, new.zoom_meeting = "Solar Kites", "kites", {"topic": NEW, "meeting_id": 5002}
+        api_main.job_store.update(new)
         keep.catch_up()
+        with db.connect() as con:
+            con.execute("UPDATE video SET title='Solar Kites ' || kind, quality_state='warn', quality_notes='[\"A pause is too long.\"]' "
+                        "WHERE job_id='kites-1'")
         with engine.store.editing() as state:
             for m in (
                 self.meeting("ready", OPEN, "ready"),
@@ -106,4 +114,4 @@ class House:
         return get_settings().jobs_dir / "fix-1" / "shorts" / "short_01.mp4"
 
 
-__all__ = ["NEW", "OPEN", "OWNER", "PRIVATE", "REEL", "TOOLS", "Desk", "House", "fits"]
+__all__ = ["NEW", "NEW_REEL", "OPEN", "OWNER", "PRIVATE", "REEL", "TOOLS", "Desk", "House", "fits"]

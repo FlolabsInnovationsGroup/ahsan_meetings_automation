@@ -181,7 +181,7 @@ class Publishing:
     privacy_pay: bool = True
     privacy_health: bool = True
     privacy_people: bool = True
-    privacy_secrets: bool = True
+    privacy_logins: bool = True
     privacy_contacts: bool = True
     privacy_asked: bool = True
     # The owner's own words (client and project names): a line with one is private.

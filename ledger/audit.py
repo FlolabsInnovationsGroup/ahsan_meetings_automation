@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, tzinfo
 
 from . import files
+from .prefs import RENAMED
 
 FILE = "audit.jsonl"
 PEOPLE = ("page", "chat", "hub")
@@ -53,7 +54,11 @@ def write(who: Who, kind: str, *, key: str = "", old=None, new=None, text: str =
 
 def entries() -> list[dict]:
     """Every entry, oldest first."""
-    return files.read_jsonl(_path())
+    found = files.read_jsonl(_path())
+    for e in found:
+        if e.get("kind") in ("setting", "choice") and e.get("key") in RENAMED:
+            e["key"] = RENAMED[e["key"]]
+    return found
 
 
 def find(entry_id: str) -> dict | None:

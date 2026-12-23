@@ -10,8 +10,9 @@ import pytest
 
 import api.main as api_main
 from autopilot import never_post
-from buddy import console, console_actions
+from buddy import console, console_actions, console_reports
 from buddy.errors import BuddyError
+from buddy.kit.console import Who
 from costs.record import record_call
 from ledger import audit
 from ledger.uploads import get_ledger, short_item
@@ -19,6 +20,7 @@ from publish import pullback, series
 from publish import settings as publishing
 from tests.console_house import (
     NEW,
+    NEW_REEL,
     OPEN,
     OWNER,
     PRIVATE,
@@ -161,6 +163,8 @@ def test_a_private_meeting_is_only_counted(house, desk, client, hub):  # noqa: F
     # a team nobody decided about is named in the one question about it, and nowhere else
     rest = json.dumps({k: v for k, v in _everything(desk).items() if k != "inbox"})
     assert NEW not in rest and "Solar" not in rest
+    found = desk.see("numbers", report="quality")
+    assert ["a meeting of a new team", "Reel"] in [r[:2] for c in found["cards"] if c["type"] == "table" for r in c["rows"]]
     asked = [i for i in desk.see("inbox")["items"] if "Solar" in json.dumps(i)]
     assert [i["private_title"] for i in asked] == [True]
 
@@ -239,6 +243,38 @@ def test_the_never_post_list_is_loosened_only_on_the_page(house, desk):
     assert "Budget" not in json.dumps(desk.see("activity"))
 
 
+def test_a_word_that_takes_something_down_needs_a_yes(house, desk):
+    before = never_post.entries()
+    waits = desk.ask("add_never_word", word="Kites")
+    assert waits["risk"] == 2 and "2 meetings on the list are skipped" in waits["effect_text"]
+    get_ledger().record_existing(short_item(api_main.job_store.get("fix-1"), 1), title="Why the page is quick",
+                                 url="https://youtube.com/shorts/abcdefghijk")
+    told = desk.ask("add_never_word", word="robots")
+    assert told["risk"] == 2 and "1 video on YouTube is made private" in told["effect_text"]
+    with _refused("ACCESS_DENIED"):
+        desk.see("run", action="add_never_word", input={"word": "robots"}, preview=False)
+    assert never_post.entries() == before
+    assert desk.yes("add_never_word", word="robots")["done"] and "robots" in never_post.entries()
+
+
+def test_a_warning_says_where_to_look(house, desk, monkeypatch):
+    texts = {"unreadable_meetings": "Two could not be read.", "refused_events": "The hub refused some.", "ai_budget": "The budget is used up.",
+             "no_zoom_accounts": "It knows no accounts.", "something_new": "Something else."}
+    monkeypatch.setattr(api_main, "_open_problems", lambda: [{"kind": k, "text": t} for k, t in texts.items()])
+    said = {w["text"]: w["fix_text"] for w in desk.see("overview")["warnings"]}
+    for kind, words in (("unreadable_meetings", '"The server"'), ("refused_events", '"The server"'), ("ai_budget", '"What the AI may cost"'),
+                        ("no_zoom_accounts", '"From Zoom"'), ("something_new", "page")):
+        assert words in said[texts[kind]] and "On YouTube" not in said[texts[kind]], kind
+
+
+def test_a_limit_of_nothing_is_not_no_limit(desk):
+    publishing.save({"ai_monthly_cap_usd": 0, "ai_monthly_cap_on": True, "ai_daily_cap_on": False})
+    cost = desk.see("numbers", report="ai_cost")
+    assert next(c for c in cost["cards"] if c.get("label") == "Limit per month")["value"] == 0
+    limits = console_reports.spending(7)["limits"]
+    assert (limits["this month"]["limit"], limits["today"]["limit"]) == (0, "no limit")
+
+
 # ------------------------------------------------------------------ settings
 
 
@@ -311,6 +347,32 @@ def test_a_team_set_to_never_is_not_changed_here_any_more(house, desk):
     assert "Solar" not in json.dumps(_everything(desk))
 
 
+def test_a_team_that_was_public_comes_back_from_never_only_on_the_page(house, desk):
+    told = desk.ask("team_never", team="garden robots")
+    assert told["risk"] == 1 and "only on the Editor's own page" in told["effect_text"]
+    done = desk.see("run", action="team_never", input={"team": "garden robots"}, preview=False)
+    assert done["done"] and done["undo"] is None
+    line = next(e for e in desk.see("activity", kind="change")["entries"] if e["text"].startswith("A team was decided"))
+    assert line["undo"] is None
+    entry = audit.entries()[-1]
+    told = desk.ask("undo_change", id=entry["id"])
+    assert told["risk"] == 3 and "/app" in told["effect_text"] and told["state_token"] is None
+    with _refused("ACCESS_DENIED", "own page"):
+        desk.see("run", action="undo_change", input={"id": entry["id"]}, preview=False)
+    assert series.lookup_key("garden robots").tier == "never"
+
+
+@pytest.mark.parametrize("mode", ["allow_list", "allow_all"])
+def test_never_for_a_new_team_is_taken_back_here_unless_it_would_then_post(house, desk, mode):
+    publishing.save({"series_mode": mode})
+    done = desk.see("run", action="team_never", input={"team": "solar kites"}, preview=False)
+    if mode == "allow_all":
+        assert done["undo"] is None and desk.ask("undo_change", id=audit.entries()[-1]["id"])["risk"] == 3
+        return
+    assert desk.ask("undo_change", **done["undo"]["input"])["risk"] == 1
+    assert desk.undo(done)["done"] and series.lookup_key("solar kites").tier is None
+
+
 def test_a_held_meeting_is_posted_after_all_only_with_a_yes(house, desk):
     [item] = [i for i in desk.see("inbox", kind="meeting_held")["items"]]
     assert item["title"].startswith(OPEN) and "a check found a fault" in item["why"] and "Meeting:" not in item["why"]
@@ -353,6 +415,17 @@ def test_a_hook_nobody_said_is_refused(desk):
     assert "Change one reel" not in str(why.value)
     with _refused("NOT_FOUND"):
         desk.ask("fix_reel", reel_id="none:short_01", hook="The cache")
+
+
+def test_a_reel_of_a_new_team_is_not_changed_here_and_not_quoted(house, desk):
+    """What is said in it goes to nobody until somebody decided about the team."""
+    for wish in ({"start_sentence": 1}, {"hook": "The cache"}, {"hook": "Quantum doubles our sales"}, {"end_sentence": 99}):
+        with _refused("ACCESS_DENIED", "Nobody has decided about this team yet") as why:
+            desk.ask("fix_reel", reel_id=NEW_REEL, **wish)
+        assert '"' not in str(why.value)
+    on_the_page = console.console().call("console_run", {"action": "fix_reel", "input": {"reel_id": NEW_REEL, "start_sentence": 1}, "preview": True},
+                                         Who("", "page", "p-1"))
+    assert on_the_page["risk"] == 2 and "it starts with" in on_the_page["effect_text"]
 
 
 def _wait(fix_id):
