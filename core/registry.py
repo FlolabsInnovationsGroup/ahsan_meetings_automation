@@ -702,8 +702,8 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
            "surely whether a reel can be understood alone.",
            choices=_models("The same as the one that cuts"), owner_choice=True, aliases=("second opinion model",)),
         _s("texts_model", 2, "AI model for chapters, descriptions, cards and translations",
-           "Used for the words a video is uploaded with, about a third of the cost. They come out as well with the cheapest "
-           "model, and code checks every line.",
+           "Used for the words a video is uploaded with, about a third of the cost. Code checks every line, so a cheaper one is "
+           "worth a try: read the chapters and descriptions of two meetings before you keep it.",
            choices=_models("The same as the one that cuts"), owner_choice=True, aliases=("description model",)),
     )),
     ("Autopilot", (
