@@ -38,7 +38,9 @@ READS = ("overview", "settings", "actions", "inbox", "activity", "numbers")
 
 
 @pytest.fixture
-def house(monkeypatch):
+def house(monkeypatch, request):
+    if "rt" in request.fixturenames:  # it lets every team through; the house decides about that itself
+        request.getfixturevalue("rt")
     return House(monkeypatch)
 
 
