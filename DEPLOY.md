@@ -407,9 +407,10 @@ Publishing panel:
 
 **Checks of the finished videos.** Each Short and topic cut is looked at and listened to
 once it is made; of the full video the key frames and the sound. A black picture, an empty first
-frame, missing sound or a wrong kind of file is a fault; everything else is only a
-note. A faulty Short is made once more in the new look. What is black, still or silent in
-the recording itself is no fault of a long video. The results are in the job's
+frame, missing sound or a wrong kind of file is a fault, and so is a pause over the limit
+between two words of a Short whose pauses are shortened; everything else is only a note. A Short
+that starts or ends in a long pause is cut closer to the voice, not thrown away. A faulty Short
+is made once more in the new look. What is black, still or silent in the recording itself is no fault of a long video. The results are in the job's
 `quality.json` and `manifest.json`, the notes on its page. Publishing panel, "Checks":
 
 | Setting | Default | What it does |
@@ -419,7 +420,7 @@ the recording itself is no fault of a long video. The results are in the job's
 | When a full or topic video is faulty (`check_failed_long`) | `hold` | `hold`: it waits for a person. `warn`: posted, with a note |
 | Longest black picture (`check_black_s`; in a full video `check_full_black_s`) | 0.5 s (0.1-30); 10 s (1-600) | |
 | Longest picture that does not move (`check_frozen_s`) | 3 s (1-60) | Only a note |
-| Longest time without a voice (`check_gap_s`) | 1.2 s (0.5-30) | |
+| Longest time without a voice (`check_gap_s`) | 1.2 s (0.5-30) | Longer between two words of a Short whose pauses are shortened: a fault. Everywhere else only a note |
 | Off the chosen loudness (`check_loudness_lu`; full and topic videos `check_loudness_long_lu`) | 1 LU (0.5-10); 3 LU (0.5-20) | Only a note |
 | Loudest peak (`check_peak_db`) | -1 dB (-6 to 3) | Only a note |
 | Captions: shortest time, most characters a second, how many may be quicker (`check_caption_min_s`, `check_caption_cps`, `check_caption_pct`) | 0.7 s, 20, 10% | Only a note; captions are first joined or held longer |

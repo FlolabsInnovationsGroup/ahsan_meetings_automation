@@ -358,8 +358,53 @@ def test_a_short_is_judged_by_what_the_job_knows_of_it(tmp_path):
     found = videos.short(result, shape, silences, pub_settings.current(), tmp_path, "shorts/short_01.mp4", SIZE)
     assert not found.failed and found.measured["cuts"] == 1
     assert json.loads((tmp_path / "quality.json").read_text())["shorts/short_01.mp4"]["state"] == found.state
-    result.speech_s = None  # without a card the silent, still end is a fault
-    assert videos.short(result, shape, silences, pub_settings.current(), tmp_path, "x", SIZE).failed
+    result.speech_s = None  # without a card the silent end is worth a note, never the Short
+    found = videos.short(result, shape, silences, pub_settings.current(), tmp_path, "x", SIZE)
+    assert ("gap", False) in kinds(found) and not found.failed
+
+
+@needs_ffmpeg
+def test_only_a_pause_between_two_words_is_a_fault(tmp_path):
+    late = film(tmp_path, words=[w for w in words_of(8.0) if w[0] > 2.0])
+    assert kinds(look(late, tmp_path)) == {("gap", False)}
+    early = film(tmp_path / "b", words=[w for w in words_of(8.0) if w[1] < 5.0], extra="drawbox=color=white:t=fill:enable='gte(t,7)'")
+    assert kinds(look(early, tmp_path, cards=[(7.0, 8.0)])) == {("gap", False)}  # it ends in the end card
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("style", ["new", "reel"])
+def test_a_short_that_ends_in_a_pause_is_cut_there_and_made_once(tmp_path, monkeypatch, style):
+    """The transcript's last line ends 1.1 s after the voice: the end moves, and nothing is thrown away."""
+    from core.models import ShortClip, Word
+    from slice.fonts import find_font
+    from slice.profile import probe_media
+
+    monkeypatch.setenv("SHORTS_WIDTH", "216")
+    monkeypatch.setenv("SHORTS_HEIGHT", "384")
+    get_settings.cache_clear()
+    pub_settings.save({"shorts_style": style, "shorts_end_card": False, "shorts_layout": "fit"})
+    spoken = [w for w in words_of(12.0) if w[1] < 6.4]
+    source = film(tmp_path, seconds=12.0, words=[*spoken, (10.0, 11.5)], size=(320, 180))
+    last = spoken[-1][1]
+    lines = [Word(word="First we look at the plan.", start=0.1, end=3.0, speaker="A"),
+             Word(word="And then we start the work.", start=3.0, end=last + 1.1, speaker="A")]
+    (tmp_path / "silences.json").write_text(json.dumps({"silences": [[last, 10.0]], "threshold_db": SILENCE_DB, "audio_s": 12.0}))
+    clip = ShortClip(index=1, moment_id=0, start=0.0, end=last + 1.6, score=9, title="The plan")
+    inp = SimpleNamespace(job_dir=tmp_path, source=source, media=probe_media(source), words=lines, title="Demo", recording_type=None,
+                          job_id="j", shorts=[clip], spares=[], shorts_most=1, critic=None, reel_plan=None)
+    out = SimpleNamespace(shorts=[], artifacts={}, warnings=[], refused=[], no_short_reason="")
+    styles, real = [], outputs_module.render_short_clip
+    monkeypatch.setattr(outputs_module, "render_short_clip", lambda *a, style, **k: styles.append(style) or real(*a, style=style, **k))
+
+    def broke(name, label, exc):
+        raise exc
+    outputs_module._render_shorts(inp, out, pub_settings.looks().shorts, source, tmp_path / "w", find_font(), broke, None)
+    assert styles == [style]
+    (made,) = out.shorts  # (without an AI the reel falls back to the new look)
+    assert made.duration_s == pytest.approx(last + pub_settings.current().shorts_max_pause_s, abs=0.15) and not made.joins
+    assert "gap" not in {f["check"] for f in made.checks["findings"]} and made.clip == clip
+    assert made.trimmed_s == pytest.approx(clip.end - made.duration_s, abs=0.05)
+    assert " ".join(c.text for c in made.cues) == "First we look at the plan. And then we start the work."
 
 
 @needs_ffmpeg

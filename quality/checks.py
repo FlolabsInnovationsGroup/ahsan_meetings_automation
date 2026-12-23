@@ -49,6 +49,7 @@ DEAD_DB = -60.0  # quieter is no sound at all, whatever the recording is like
 SPLIT_NEAR_S, SPLIT_SKIP_S = 0.04, 0.01  # listen this close to a cut, but not to its short fade
 SPLIT_UNDER_DB = 6.0  # a cut with this close to normal speech on both sides is in a word
 LENGTH_SLACK_S = 0.25
+EDGE_S = 0.1  # a silence that comes this close to the start or the end of the speech reaches it
 LONGEST_SHORT_S = 180.0  # YouTube's limit for a Short
 MOST_LOOKS = 6  # how many stretches of a long video are compared with the recording
 
@@ -113,7 +114,7 @@ class Expect:
     target_lufs: float | None = None  # None: the sound was not levelled
     loudness_lu: float = 1.0  # how far off that it may be
     silence_db: float | None = None  # quieter than this nobody speaks (None: could not be told)
-    gaps_are_faults: bool = True  # pauses were shortened, so a long silence is one of ours
+    gaps_are_faults: bool = True  # pauses were shortened, so a long silence between two words is one of ours
     gap_s: float = 0.0  # pauses up to this are left in by choice
     source: Source | None = None
 
@@ -302,12 +303,15 @@ def _sound(report: Report, m: _Measured, want: Expect, cfg) -> None:
     limit = max(cfg.check_gap_s, want.gap_s)
     silent = want.silence_db if want.silence_db is not None else DEAD_DB
     runs = _outside(silent_runs(levels, silent, limit), want.cards)
+    # a quiet start or end is no broken video: the picture is there, and nobody was cut off
+    over = min([a for a, b in want.cards if b >= want.seconds - LENGTH_SLACK_S], default=len(levels) * 0.05)
     report.measured["longest_gap_s"] = round(max((e - s for s, e in runs), default=0.0), 2)
     for looks, (start, end) in enumerate(sorted(runs, key=lambda s: s[0] - s[1])):
         if end - start <= limit or looks >= MOST_LOOKS:
             break
         recorded = want.source.is_silent(start, end) if want.source is not None else None
-        fault = recorded is False if want.source is not None else want.gaps_are_faults
+        inside = start > EDGE_S and end < over - EDGE_S
+        fault = recorded is False if want.source is not None else want.gaps_are_faults and inside
         report.add("gap", f"{'the sound is missing' if recorded is False else 'nobody speaks'} for {_secs(end - start)}",
                    fault=fault, at_s=start, value=end - start)
     _split_words(report, m.pcm, want.joins, silent, cfg)

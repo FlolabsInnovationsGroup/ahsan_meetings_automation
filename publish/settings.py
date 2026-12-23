@@ -195,9 +195,10 @@ class Publishing:
 
     # --- the checks of every finished video (quality/) ---------------------
     checks_on: bool = True
-    # A Short with a black picture, an empty first frame or missing sound is made once
-    # more in the "new" look. When that fails too: "drop" it, "hold" it for a person, or
-    # let it go out with a note ("warn").
+    # A Short with a black picture, an empty first frame, missing sound or a pause over the
+    # limit between two words (where pauses are shortened) is made once more in the "new"
+    # look. When that fails too: "drop" it, "hold" it for a person, or let it go out with a
+    # note ("warn").
     check_failed_short: str = "drop"
     # The same faults in a full or topic video: "hold" it for a person, or only note it.
     check_failed_long: str = "hold"

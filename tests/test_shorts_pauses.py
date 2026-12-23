@@ -84,6 +84,30 @@ def test_overlapping_pauses_never_produce_a_backwards_span():
     assert all(b > a for a, b in spans)
 
 
+# ------------------------------------------------------------------ the ends of the clip
+
+
+def test_a_pause_at_an_end_is_cut_down_to_the_limit():
+    trim = slice_pipeline._trim_ends
+    clip = ShortClip(index=1, moment_id=0, start=10.0, end=20.0, score=9)
+    said = [Word(word="one two", start=9.0, end=13.0, speaker="A"), Word(word="three four", start=14.0, end=19.5, speaker="A"),
+            Word(word="next one", start=19.98, end=24.0, speaker="B")]
+    got, words = trim(clip, said, [(18.0, 20.0)], 0.6)
+    assert (got.start, got.end) == (10.0, 18.6)
+    assert [(w.start, w.end) for w in words] == [(9.0, 13.0), (14.0, 18.6), (19.98, 24.0)]  # the late line keeps its words
+    got, words = trim(clip, [said[1]], [(9.5, 12.0)], 0.6)
+    assert (got.start, got.end) == (11.4, 20.0)
+    # within the limit, not at an end, or a clip nobody speaks in: as it was
+    for pauses in ([(19.4, 20.0)], [(13.0, 16.0)], [(10.0, 20.0)], []):
+        assert trim(clip, said, pauses, 0.6) == (clip, said)
+
+
+def test_a_line_that_lies_in_the_pause_keeps_the_end_where_it_was():
+    clip = ShortClip(index=1, moment_id=0, start=10.0, end=20.0, score=9)
+    said = [Word(word="Did it work?", start=14.0, end=17.0, speaker="A"), Word(word="Yes.", start=19.0, end=19.6, speaker="B")]
+    assert slice_pipeline._trim_ends(clip, said, [(17.0, 20.0)], 0.6) == (clip, said)  # a very quiet answer
+
+
 # ------------------------------------------------------------------ cue remap
 
 

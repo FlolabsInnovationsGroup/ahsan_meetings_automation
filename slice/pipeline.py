@@ -107,6 +107,7 @@ from .profile import (
 from .silence import (
     FINE_STEP_S,
     FINE_WINDOW_S,
+    WINDOW_S,
     WINDOW_SAMPLES,
     SilenceMap,
     fine_levels,
@@ -685,19 +686,50 @@ def remap_cues(cues: list[Cue], spans_s: list[tuple[float, float]]) -> list[Cue]
     return out
 
 
+def _pauses(audio_flac: Path, start_s: float, end_s: float, silences: SilenceMap | None,
+            max_pause_s: float) -> list[tuple[float, float]]:
+    """The pauses in this part of the recording (source seconds); none when the job has no usable measure of them."""
+    if silences is None:
+        return []
+    if silences.note and not silences.ranges:
+        # the job could not tell pauses from quiet speech (nothing is cut in the full video): cut nothing here either
+        return []
+    if max_pause_s < CACHED_SILENCE_MIN_S and silences.threshold_db is not None:
+        # the cached map only has pauses of 1 s or more: measure this clip again for the shorter ones
+        return clip_silent_runs(audio_flac, start_s, end_s, silences.threshold_db, max_pause_s)
+    return [(a, b) for a, b in silences.ranges if b > start_s and a < end_s]
+
+
 def _pause_spans(audio_flac: Path, start_s: float, end_s: float, s: int, e: int, fps: Fraction,
                  silences: SilenceMap | None, max_pause_s: float) -> list[tuple[int, int]]:
     """The source frame ranges a trimmed Short keeps ([(s, e)] when nothing is trimmed)."""
-    if silences is None:
-        return [(s, e)]
-    if silences.note and not silences.ranges:
-        # the job could not tell pauses from quiet speech (nothing is cut in the full video): cut nothing here either
-        return [(s, e)]
-    ranges = [(a, b) for a, b in silences.ranges if b > start_s and a < end_s]
-    if max_pause_s < CACHED_SILENCE_MIN_S and silences.threshold_db is not None:
-        # the cached map only has pauses of 1 s or more: measure this clip again for the shorter ones
-        ranges = clip_silent_runs(audio_flac, start_s, end_s, silences.threshold_db, max_pause_s)
-    return kept_spans(start_s, end_s, ranges, max_pause_s, fps=fps)
+    ranges = _pauses(audio_flac, start_s, end_s, silences, max_pause_s)
+    return kept_spans(start_s, end_s, ranges, max_pause_s, fps=fps) if ranges else [(s, e)]
+
+
+def _trim_ends(clip: ShortClip, words: list[Word], pauses: list[tuple[float, float]],
+               max_pause_s: float) -> tuple[ShortClip, list[Word]]:
+    """The clip without the part over `max_pause_s` of a pause it starts or ends in, and the
+    transcript for it: a line whose time runs into the pause (Zoom's and YouTube's lines often
+    end after the voice) ends where the clip does now, and keeps its words. An end stays where
+    it is when a whole line lies in what would go: it may be somebody very quiet."""
+    start, end = clip.start, clip.end
+    for a, b in pauses:
+        if a <= start + WINDOW_S and b - start > max_pause_s + WINDOW_S:
+            start = b - max_pause_s
+        if b >= end - WINDOW_S and end - a > max_pause_s + WINDOW_S:
+            end = a + max_pause_s
+    if any(clip.start < (w.start + w.end) / 2 and w.end <= start for w in words):
+        start = clip.start
+    if any(end <= w.start and (w.start + w.end) / 2 < clip.end for w in words):
+        end = clip.end
+    if (start, end) == (clip.start, clip.end) or end - start < 1.0:  # nothing to do, or nobody speaks at all
+        return clip, words
+    fitted = []
+    for w in words:
+        a, b = (start if clip.start <= w.start < start < w.end else w.start), (end if w.start < end < w.end <= clip.end else w.end)
+        fitted.append(w if (a, b) == (w.start, w.end) else w.model_copy(update={"start": a, "end": b}))
+    return clip.model_copy(update={"start": round(start, 3), "end": round(end, 3)}), fitted
 
 
 def _joins(spans: list[tuple[int, int]], fps: Fraction) -> list[float]:
@@ -782,17 +814,37 @@ def render_short_clip(
     `plain_reason` (what it said before) asks for the reel without drawings.
     `critic` (reel/critic.Critic) looks at the finished plan before it is rendered."""
     words = _at_edges(words, clip)
+    whole = clip
+    if style in ("new", "reel") and look is not None and getattr(look, "trim_pauses", False):
+        try:
+            clip, words = _trim_ends(clip, words, _pauses(audio_flac, clip.start, clip.end, silences, look.max_pause_s),
+                                     look.max_pause_s)
+        except Exception as exc:  # a quiet end is fine
+            if is_fatal(exc):
+                raise
+            logger.warning("short %s: the pause at its end is left in (%s: %s)", clip.index, type(exc).__name__, exc)
     if style == "reel":
-        return _render_short_reel(source, audio_flac, clip, media, words, out_path, srt_path, work_dir, font,
-                                  width=width, height=height, burn_captions=burn_captions, look=look,
-                                  recording_type=recording_type, job_id=job_id, index=index, silences=silences,
-                                  card_title=card_title, card_picture=card_picture, reel_plan=reel_plan,
-                                  plain_reason=plain_reason, critic=critic)
-    if style == "new" and look is not None:
-        return _render_short_new(source, audio_flac, clip, media, words, out_path, srt_path, work_dir, font,
-                                 width=width, height=height, burn_captions=burn_captions, look=look,
-                                 recording_type=recording_type, silences=silences,
-                                 card_title=card_title, card_picture=card_picture)
+        result = _render_short_reel(source, audio_flac, clip, media, words, out_path, srt_path, work_dir, font,
+                                    width=width, height=height, burn_captions=burn_captions, look=look,
+                                    recording_type=recording_type, job_id=job_id, index=index, silences=silences,
+                                    card_title=card_title, card_picture=card_picture, reel_plan=reel_plan,
+                                    plain_reason=plain_reason, critic=critic)
+    elif style == "new" and look is not None:
+        result = _render_short_new(source, audio_flac, clip, media, words, out_path, srt_path, work_dir, font,
+                                   width=width, height=height, burn_captions=burn_captions, look=look,
+                                   recording_type=recording_type, silences=silences,
+                                   card_title=card_title, card_picture=card_picture)
+    else:
+        return _render_short_classic(source, audio_flac, clip, media, words, out_path, srt_path, work_dir, font,
+                                     width=width, height=height, burn_captions=burn_captions)
+    if clip is not whole:
+        result.clip = whole  # it is still the moment that was picked
+        result.trimmed_s = round(result.trimmed_s + (whole.end - whole.start) - (clip.end - clip.start), 3)
+    return result
+
+
+def _render_short_classic(source, audio_flac, clip, media, words, out_path, srt_path, work_dir, font, *, width, height,
+                          burn_captions) -> ShortResult:
     fps = media.fps
     s = min(max(0, to_frame(clip.start, fps)), media.total_frames - 1)
     e = min(max(s + 1, to_frame(clip.end, fps)), media.total_frames)
