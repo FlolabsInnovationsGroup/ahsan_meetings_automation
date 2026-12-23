@@ -250,19 +250,44 @@ def merge_teams(alias: str, into: str, by: audit.Who):
 # ------------------------------------------------------------------ taking back
 
 
-def undo(entry_id: str, by: audit.Who) -> str:
-    """Put back what one line of the list changed; returns what is true now, in words.
-    KeyError: there is no such line. ValueError: it can't be taken back, and why."""
+def _entry_to_undo(entry_id: str) -> dict:
     found = audit.entries()
     entry = next((e for e in found if e["id"] == entry_id), None)
     if entry is None:
         raise KeyError(entry_id)
     if entry_id in audit.undone(found):
         raise ValueError("This was taken back already.")
-    work = _UNDO.get(entry.get("kind"))
-    if work is None or "undo" not in entry:
+    if entry.get("kind") not in _UNDO or "undo" not in entry:
         raise ValueError("This can't be taken back here.")
-    return work(entry, by)
+    return entry
+
+
+def undo(entry_id: str, by: audit.Who) -> str:
+    """Put back what one line of the list changed; returns what is true now, in words.
+    KeyError: there is no such line. ValueError: it can't be taken back, and why."""
+    entry = _entry_to_undo(entry_id)
+    return _UNDO[entry["kind"]](entry, by)
+
+
+def undo_says(entry_id: str) -> tuple[str, int]:
+    """What undo() would make true, in words, and its risk: from 2 on a person has to say yes,
+    as for the same change made by hand. Raises like undo()."""
+    entry = _entry_to_undo(entry_id)
+    if entry["kind"] == "setting":
+        return publishing.undo_says(entry)
+    return _words({**entry, "old": entry.get("new"), "new": entry.get("old")}), 2 if _louder_again(entry) else 1
+
+
+def _louder_again(entry: dict) -> bool:
+    """Taking this back puts meetings on YouTube that stay off it now."""
+    if entry["kind"] == "skip":
+        return entry.get("new") == "skipped"
+    if entry["kind"] != "team" or "tier" not in entry["old"]:
+        return False
+    then, now = entry["old"]["tier"], entry["new"]["tier"]
+    if then is None:  # not decided: posted only when every team posts
+        return now != "public" and publishing.current().series_mode == "allow_all"
+    return then != "never" and now != "public"
 
 
 def _undo_setting(entry: dict, by: audit.Who) -> str:
@@ -402,7 +427,8 @@ def undoable(found: list[dict]) -> set[str]:
 
 
 def listing(limit: int = 30, before: str | None = None, q: str = "") -> dict:
-    """The newest changes first, for the page. `before`: the id of the last one shown."""
+    """The newest changes first, for the page. `before`: the id of the last one shown. A `private`
+    line names a meeting, an account or a team: it stays on the page."""
     found = audit.entries()
     gone, can = audit.undone(found), undoable(found)
     zone, words = publishing.team_zone(), q.casefold().split()
@@ -422,7 +448,7 @@ def listing(limit: int = 30, before: str | None = None, q: str = "") -> dict:
             "id": e["id"], "at": e["at"], "when": _clock(e["at"], zone), "by": by, "kind": e["kind"], "text": text,
             "before": _shown(e.get("old")) if note else None, "after": _shown(e.get("new")) if note else None,
             "reason": e.get("reason") or None, "undone": e["id"] in gone, "undo_of": e.get("undoes") or None,
-            "can_undo": e["id"] in can,
+            "can_undo": e["id"] in can, "private": bool(e.get("private")),
         })
     return {"changes": rows, "next": rows[-1]["id"] if more and rows else None}
 

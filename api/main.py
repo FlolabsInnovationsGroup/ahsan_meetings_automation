@@ -11,7 +11,6 @@ from functools import lru_cache, partial
 from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import (
     BackgroundTasks,
@@ -1200,6 +1199,12 @@ def _ask_first(more: list[str], says: str) -> JSONResponse:
         "error_code": "needs_yes", "needs_yes": more, "detail": f"{says}: " + "; ".join(more) + ". Nothing was saved yet."})
 
 
+def _refused(exc: ValueError) -> JSONResponse:
+    """400 in plain words; `key` is the setting it is about, when it is about one."""
+    key = getattr(exc, "key", None)
+    return JSONResponse(status_code=400, content={"detail": str(exc)} | ({"key": key} if key else {}))
+
+
 def _saved_settings() -> dict:
     from publish import settings as publishing_settings
 
@@ -1219,7 +1224,7 @@ def set_publishing_settings(request: Request, sent: dict = _PUBLISHING_BODY, con
             return _ask_first(more, "The AI may then cost more")
         publishing_settings.save(sent, changes.who(request))
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return _refused(exc)
     after_settings(sent)
     return _saved_settings()
 
@@ -1249,7 +1254,7 @@ def change_publishing_settings(body: SettingsPatch, request: Request, confirmed:
         return JSONResponse(status_code=409, content={
             "error_code": "changed_meanwhile", "detail": str(exc), "keys": exc.keys, **_saved_settings()})
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return _refused(exc)
     after_settings(body.changes)
     return _saved_settings()
 
@@ -1290,9 +1295,14 @@ def get_changes(limit: int = Query(30, ge=1, le=100), before: str | None = Query
 
 
 @app.post("/audit/{entry_id}/undo")
-def undo_change(entry_id: str, request: Request) -> dict:
-    """Put back exactly what one change did; 409 with the reason when that can't be done."""
+def undo_change(entry_id: str, request: Request, confirmed: bool = False):
+    """Put back exactly what one change did; 409 with the reason when that can't be done, and 409
+    `needs_yes` with what would be true then when it makes something public or may cost more,
+    until ?confirmed=true."""
     try:
+        text, risk = changes.undo_says(entry_id)
+        if risk > 1 and not confirmed:
+            return _ask_first([text], "This asks for your yes")
         said = changes.undo(entry_id, changes.who(request))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="There is no such change.") from exc
@@ -2486,12 +2496,10 @@ async def get_job(job_id: str) -> JobRecord:
 
 
 def _team_time(moment: datetime | None = None) -> str:
-    """'Nov 3, 11:16 PM' on the team's clock (settings.local_timezone)."""
-    try:
-        zone = ZoneInfo(get_settings().local_timezone)
-    except (ZoneInfoNotFoundError, ValueError):
-        zone = UTC
-    t = (moment or datetime.now(UTC)).astimezone(zone)
+    """'Nov 3, 11:16 PM' on the team's clock."""
+    from publish import settings as publishing_settings
+
+    t = (moment or datetime.now(UTC)).astimezone(publishing_settings.team_zone())
     return f"{t:%b} {t.day}, {t.hour % 12 or 12}:{t:%M} {'AM' if t.hour < 12 else 'PM'}"
 
 

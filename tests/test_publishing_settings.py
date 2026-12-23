@@ -2,6 +2,7 @@
 
 import dataclasses
 import json
+import re
 
 import pytest
 from fastapi.testclient import TestClient
@@ -40,14 +41,14 @@ def test_bad_value_is_400_with_a_message_and_saves_nothing(client):
     # one good value and one bad: neither is kept
     res = client.post("/publishing/settings", json={"max_per_day": 3, "review_hours": 500})
     assert res.status_code == 400
-    assert "review_hours" in res.json()["detail"]
+    assert res.json()["key"] == "review_hours"
     assert client.get("/publishing/settings").json()["settings"]["max_per_day"] == publishing.DEFAULTS.max_per_day
 
 
 def test_unknown_field_is_400(client):
     res = client.post("/publishing/settings", json={"post_everything": True})
     assert res.status_code == 400
-    assert "post_everything" in res.json()["detail"]
+    assert res.json()["key"] == "post_everything"
 
 
 def test_damaged_saved_value_falls_back_to_its_default(client):
@@ -141,7 +142,7 @@ def test_each_new_value_can_be_saved_and_read_back():
 def test_a_select_refuses_an_unknown_value(client, name):
     res = client.post("/publishing/settings", json={name: "sideways"})
     assert res.status_code == 400
-    assert f"({name}): one of " in res.json()["detail"]
+    assert res.json()["detail"].startswith(f"{SETTINGS[name].label}: choose one of: ")
 
 
 def test_thumbnail_design_defaults_and_checks():
@@ -149,7 +150,7 @@ def test_thumbnail_design_defaults_and_checks():
     assert publishing.DEFAULTS.thumbnail_ai is True
     for value, _ in SETTINGS["thumbnail_design"].choices:
         assert publishing.save({"thumbnail_design": value}).thumbnail_design == value
-    with pytest.raises(ValueError, match="thumbnail_ai"):
+    with pytest.raises(ValueError, match=SETTINGS["thumbnail_ai"].label):
         publishing.save({"thumbnail_ai": "yes"})
     assert publishing.save({"thumbnail_ai": False}).thumbnail_ai is False
 
@@ -162,17 +163,17 @@ def test_title_styles_stay_exported():
 def test_a_number_outside_its_range_is_refused(client, name, bad):
     res = client.post("/publishing/settings", json={name: bad})
     assert res.status_code == 400
-    assert name in res.json()["detail"]
+    assert res.json()["key"] == name and SETTINGS[name].label in res.json()["detail"]
 
 
 def test_a_number_must_be_a_number():
-    with pytest.raises(ValueError, match="shorts_caption_px"):
+    with pytest.raises(ValueError, match=re.escape(SETTINGS["shorts_caption_px"].label)):
         _save(shorts_caption_px="big")
 
 
 @pytest.mark.parametrize("bad", ["x" * 41, "go <b>", "a > b"])
 def test_end_line_too_long_or_with_angle_brackets_is_refused(bad):
-    with pytest.raises(ValueError, match="shorts_end_line"):
+    with pytest.raises(ValueError, match=re.escape(SETTINGS["shorts_end_line"].label)):
         _save(shorts_end_line=bad)
 
 
@@ -192,7 +193,7 @@ def test_translation_languages_are_normalised():
     "aa,bb,cc,dd,ee,ff,gg,hh,ii,jj,kk",
 ])
 def test_bad_translation_languages_are_refused(bad):
-    with pytest.raises(ValueError, match="translation_languages|Translations"):
+    with pytest.raises(ValueError, match=f"{re.escape(SETTINGS['translation_languages'].label)}|Translations"):
         _save(translation_languages=bad)
 
 
@@ -228,7 +229,7 @@ def test_saving_another_language_trims_the_default_translation_list():
     "<b>{series}", "{series} >", "{series}" + "x" * 101,
 ])
 def test_a_bad_playlist_template_is_refused(name, bad):
-    with pytest.raises(ValueError, match=name):
+    with pytest.raises(ValueError, match=re.escape(SETTINGS[name].label)):
         publishing.save({name: bad})
 
 

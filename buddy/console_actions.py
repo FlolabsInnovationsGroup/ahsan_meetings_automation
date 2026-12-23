@@ -19,8 +19,7 @@ from archive import ratings
 from autopilot import never_post
 from autopilot import notes as ai_notes
 from autopilot.store import store as autopilot_store
-from core.registry import SETTINGS, risk_of, say_change
-from costs import budget, db
+from costs import db
 from ledger import audit
 from ledger.uploads import get_ledger
 from publish import series
@@ -520,23 +519,16 @@ def _back_says(a: dict, _who: Who) -> Effect:
     from .console import _said
 
     e = _change(a)
+    text, risk = _do(lambda: changes.undo_says(e["id"]))
     if e["kind"] == "setting":
-        s, old, new = SETTINGS[e["key"]], e["old"], e["new"]
-        before = publishing.current()
-        cap = e["key"] in budget.CAP_KEYS
-        try:
-            looser = budget.loosened(before, publishing.checked({e["key"]: old}))
-        except ValueError as exc:
-            raise BuddyError("CONFLICT", str(exc)[:300]) from None
-        return Effect(f"{say_change(s, new, old)}.", risk=(2 if looser else 1) if cap else risk_of(s, new, old), state=new)
+        return Effect(f"{text}.", risk=risk, state=e["new"])
     if e["kind"] == "team":
-        louder = e["old"].get("tier") in ("public", "archive") and e["new"].get("tier") != "public"
+        louder = risk > 1
         held = len(changes._held_of(e["key"])) + len(e["undo"].get("meetings") or {})
         return Effect(f"Taken back: {_said(e)}." + (f" Its meetings go on YouTube again. {_count(held, 'meeting waits', 'meetings wait')} "
-                                                    "for that." if louder else ""), risk=2 if louder else 1, state=e["new"])
+                                                    "for that." if louder else ""), risk=risk, state=e["new"])
     if e["kind"] == "skip":
-        loud = e.get("new") == "skipped"
-        return Effect(f"Taken back: {_said(e)}." + (f" It is edited again, {_go_public()}." if loud else ""), risk=2 if loud else 1)
+        return Effect(f"Taken back: {_said(e)}." + (f" It is edited again, {_go_public()}." if risk > 1 else ""), risk=risk)
     return Effect(f"Taken back: {_said(e)}.", risk=1)
 
 

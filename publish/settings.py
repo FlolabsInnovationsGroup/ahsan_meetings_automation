@@ -19,7 +19,7 @@ import json
 import math
 import re
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, fields, replace
@@ -499,6 +499,15 @@ def kind_of(name: str) -> str:
     return "float" if isinstance(default, float) else "text" if s.lines else "str"
 
 
+class Refused(ValueError):
+    """A value that can't be. The text is for a person; `key` is the setting's name for a program,
+    `why` the reason alone."""
+
+    def __init__(self, key: str, why: str, label: str = "") -> None:
+        super().__init__(f"{label}: {why}" if label else why)
+        self.key, self.why = key, why
+
+
 def _number(value, s: Setting, whole: bool):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError("must be a number.")  # noqa: TRY004 - a bad value from the page, answered as 400
@@ -527,11 +536,14 @@ def _checked_value(name: str, value):
         if isinstance(value, str):
             value = value.strip()
         if value not in [v for v, _ in s.choices]:
-            raise ValueError(f"one of {', '.join(str(v) for v, _ in s.choices if v)}.")
+            raise ValueError(f"choose one of: {'; '.join(say(s, v) for v, _ in s.choices)}.")
         return value
     if kind == "str_list":
-        found, known = list(dict.fromkeys(_list_of(value))), [v for v, _ in s.choices]
-        if wrong := [str(v) for v in found if v not in known]:
+        names, known = _list_of(value), [v for v, _ in s.choices]
+        if not all(isinstance(v, str) for v in names):
+            raise ValueError("a list of names is needed.")
+        found = list(dict.fromkeys(names))
+        if wrong := [SETTINGS[v].label if v in SETTINGS else v for v in found if v not in known]:
             raise ValueError(f"{', '.join(wrong)} can't be chosen here.")
         return tuple(found)
     if kind == "int_list":
@@ -587,11 +599,11 @@ def _checked_text(name: str, s: Setting, value) -> str:
 
 
 def _check(name: str, value):
-    """The value, cleaned, or ValueError with a plain message."""
+    """The value, cleaned, or Refused with a plain message."""
     try:
         return _checked_value(name, value)
     except ValueError as exc:
-        raise ValueError(f"{SETTINGS[name].label} ({name}): {exc}") from None
+        raise Refused(name, str(exc), SETTINGS[name].label) from None
 
 
 def _cross_check(values: dict) -> None:
@@ -801,7 +813,7 @@ def checked(changes: dict) -> Publishing:
     saved. Raises ValueError with a plain message when a value is wrong."""
     unknown = sorted(set(changes) - set(SETTINGS))
     if unknown:
-        raise ValueError(f"Unknown setting: {', '.join(unknown)}.")
+        raise Refused(", ".join(unknown), "There is no such setting.")
     now = current()
     values = {f.name: getattr(now, f.name) for f in fields(Publishing)}
     for name, value in changes.items():
@@ -817,11 +829,21 @@ def checked(changes: dict) -> Publishing:
 def needs_yes(changes: dict) -> list[str]:
     """In plain words, which of these changes a person has to say yes to: they make
     something public, send something out or may cost more."""
-    before, after = current(), checked(changes)
+    return _needs_yes(changes, current(), checked(changes))
+
+
+def _needs_yes(names: Iterable[str], before: Publishing, after: Publishing) -> list[str]:
     found = budget.loosened(before, after)
-    for name in changes:
+    for name in names:
         old, new, s = getattr(before, name), getattr(after, name), SETTINGS[name]
-        if not _same(old, new) and name not in budget.CAP_KEYS and not s.hidden and risk_of(s, old, new) > 1:
+        if _same(old, new) or name in budget.CAP_KEYS:
+            continue
+        if s.hidden:  # the private words: a longer list only keeps more out
+            gone = len({w.casefold() for w in old.split("\n") if w} - {w.casefold() for w in new.split("\n")})
+            if gone:
+                found.append(f"{s.label}: {gone} of them {'is' if gone == 1 else 'are'} taken off the list and may then be in "
+                             "videos, titles and descriptions")
+        elif risk_of(s, old, new) > 1:
             found.append(say_change(s, old, new))
     return found
 
@@ -918,27 +940,44 @@ def keep(names: list[str], who: audit.Who) -> None:
     save({n: getattr(now, n) for n in names}, who)
 
 
-def undo(entry: dict, who: audit.Who) -> Publishing:
-    """Put back exactly what one entry of the log changed. ValueError when the setting was
-    changed again since, or its old value was never written down."""
-    name, extra = entry["key"], entry.get("undo") or {}
+def _put_back(entry: dict) -> tuple[Publishing, Publishing]:
+    """The choices now, and as they would be without what this entry of the log changed.
+    ValueError when the setting was changed again since, or its old value was never written down."""
+    name = entry["key"]
     s = SETTINGS.get(name)
     if s is None:
         raise ValueError("This setting does not exist any more.")
     if s.hidden:
         raise ValueError(f"{s.label}: its words are not kept in the list of changes, so this can't be undone.")
+    now = current()
+    if not _same(getattr(now, name), entry["new"]):
+        last = audit.last_change(name)
+        how = audit.when_and_by(last, team_zone()) if last else "since"
+        raise ValueError(f"{s.label} was changed again {how}, so this can't be undone.")
+    if (entry.get("undo") or {}).get("was_set", True):
+        return now, checked({name: entry["old"]})
+    # nobody had chosen it: the default is in force again (also one of .env outside our limits)
+    after = replace(now, **{name: getattr(defaults(), name)})
+    _cross_check(asdict(after))
+    return now, after
+
+
+def undo_says(entry: dict) -> tuple[str, int]:
+    """What undo() would make true, in words, and how careful that has to be (risk 1 or more)."""
+    now, after = _put_back(entry)
+    name, s = entry["key"], SETTINGS[entry["key"]]
+    old, new = getattr(now, name), getattr(after, name)
+    if ask := _needs_yes([name], now, after):
+        return ask[0], max(2, risk_of(s, old, new))
+    return say_change(s, old, new), 1
+
+
+def undo(entry: dict, who: audit.Who) -> Publishing:
+    """Put back exactly what one entry of the log changed. ValueError as in _put_back."""
+    name, extra = entry["key"], entry.get("undo") or {}
     with _change_lock:
-        now, chosen = current(), chosen_keys()
-        if not _same(getattr(now, name), entry["new"]):
-            last = audit.last_change(name)
-            how = audit.when_and_by(last, team_zone()) if last else "since"
-            raise ValueError(f"{s.label} was changed again {how}, so this can't be undone.")
-        old = entry["old"]
-        if extra.get("was_set", True):
-            after = checked({name: old})
-        else:  # nobody had chosen it: the default is in force again (also one of .env outside our limits)
-            after = replace(now, **{name: getattr(defaults(), name)})
-            _cross_check(asdict(after))
+        _, after = _put_back(entry)
+        chosen = chosen_keys()
         was_chosen = name in chosen
         if not extra.get("was_chosen", True):
             chosen.pop(name, None)
