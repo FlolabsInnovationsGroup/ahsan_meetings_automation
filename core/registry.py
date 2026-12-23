@@ -77,7 +77,7 @@ def _models(same: str) -> tuple[tuple[str, str], ...]:
 # What a finished video is posted with, and what the app does around it, is looked up when it
 # is needed; how a video is made is frozen with its job.
 LIVE_GROUPS = ("When videos go public", "Private meetings", "Teams", "Autopilot", "How long things are kept", "Upload fields",
-               "Playlists", "Caption tracks", "Translations", "Views", "YouTube quota", "Other programs", "Buddy hub")
+               "Playlists", "Caption tracks", "Translations", "Views", "YouTube quota", "Other programs", "Buddy hub", "Chat")
 
 # These start with the value in .env (core/config.py), so a server that was set up there keeps
 # what it has; a value saved on the page wins over it.
@@ -834,6 +834,49 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
            "A team set to Archive goes on YouTube unlisted. Off: its Shorts are not given to the Social buddy, which posts in "
            "public. On: they are.",
            owner_choice=True, quieter="off", aliases=("shorts of archive teams",)),
+    )),
+    ("Chat", (
+        _s("chat_enabled", 1, "Chat",
+           "On: you can ask questions and change things in words, here and in the Command Center. Off: only the pages work.",
+           aliases=("chatbot", "assistant")),
+        _s("chat_model", 2, "Chat: model",
+           "The AI model that answers. Claude Haiku 5.5 does well for looking things up and changing one setting; a dearer one "
+           "understands long questions better and uses up the limit sooner.",
+           choices=_models("")[1:], owner_choice=True, aliases=("which AI", "chat model")),
+        _s("chat_daily_cap_on", 2, "Chat: limit per day on",
+           "Off: no limit per day for the chat alone.",
+           owner_choice=True, quieter="on", aliases=("chat daily limit",)),
+        _s("chat_daily_cap_usd", 2, "Chat: limit per day",
+           "The most the chat may cost in one day. At the limit it stops until tomorrow; everything else goes on. It counts "
+           "towards the AI limits above too.",
+           low=0, high=1000000, unit="$", owner_choice=True, quieter="lower", aliases=("chat daily budget",)),
+        _s("chat_monthly_cap_on", 2, "Chat: limit per month on",
+           "Off: no limit per month for the chat alone.",
+           owner_choice=True, quieter="on", aliases=("chat monthly limit",)),
+        _s("chat_monthly_cap_usd", 2, "Chat: limit per month",
+           "The most the chat may cost in one month. At the limit it stops until the next month; everything else goes on.",
+           low=0, high=1000000, unit="$", owner_choice=True, quieter="lower", aliases=("chat monthly budget",)),
+        _s("chat_max_rounds", 1, "Chat: steps per question",
+           "1-12. How often the AI may look something up before it has to answer.",
+           low=1, high=12, unit="steps", advanced=True, aliases=("rounds",)),
+        _s("chat_max_output_tokens", 1, "Chat: length of an answer",
+           "200-4000. The longest answer in one step; 700 is about 500 words.",
+           low=200, high=4000, unit="tokens", advanced=True, aliases=("answer length",)),
+        _s("chat_history_turns", 1, "Chat: messages it remembers",
+           "0-50. How many of the last messages the AI reads again. More costs more.",
+           low=0, high=50, unit="messages", advanced=True, aliases=("chat memory",)),
+        _s("chat_max_changes_message", 2, "Chat: changes per message",
+           "1-50. The most changes one message may make. Pausing is never limited.",
+           low=1, high=50, unit="changes", advanced=True, quieter="lower", aliases=("changes in one message",)),
+        _s("chat_max_changes_hour", 2, "Chat: changes per hour",
+           "1-500. The most changes the chat may make for one person in an hour. Pausing is never limited.",
+           low=1, high=500, unit="changes", advanced=True, quieter="lower", aliases=("changes in an hour",)),
+        _s("chat_confirm_minutes", 1, "Chat: how long a question waits",
+           "1-10. After this time a yes no longer counts and you have to ask again.",
+           low=1, high=10, unit="minutes", advanced=True, aliases=("time for a yes",)),
+        _s("chat_keep_days", 1, "Chat: how long messages are kept",
+           "1-3650. Older messages are deleted from the server.",
+           low=1, high=3650, unit="days", advanced=True, aliases=("chat history",)),
     )),
 )
 
