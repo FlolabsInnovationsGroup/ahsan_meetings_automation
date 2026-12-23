@@ -44,7 +44,7 @@ def _meetings(days: int) -> tuple[list[dict], int]:
     for row in rows:
         reason = names.reason_of(row["topic"], row["meeting_id"], row["team_key"], row["title"])
         if not names.never(reason):
-            out.append({**row, "name": names.called(row["title"], reason).strip('"')})
+            out.append({**row, "name": names.called(row["title"], reason).strip('"'), "reason": reason})
     return out, len(rows) - len(out)
 
 
@@ -114,7 +114,8 @@ def quality(days: int | None, _platform: str | None) -> dict:
     for v in seen:
         if v["quality_state"] in ("warn", "hold"):
             notes = json.loads(v["quality_notes"] or "[]")
-            noted.append([v["title"] or v["meeting_row"]["name"], KINDS.get(v["kind"], v["kind"]),
+            row = v["meeting_row"]
+            noted.append([names.called(v["title"] or row["name"], row["reason"]).strip('"'), KINDS.get(v["kind"], v["kind"]),
                           "waits for a person" if v["quality_state"] == "hold" else "posted with a note", "; ".join(map(str, notes))])
     rated = ratings.overview()
     cards = [metric("Checked", len(seen)), metric("Without a fault", state["pass"]), metric("With a note", state["warn"]),
@@ -125,6 +126,11 @@ def quality(days: int | None, _platform: str | None) -> dict:
                    "No video was checked in this time.", days, cards, bool(seen), _private(hidden))
 
 
+def _limit(scope: dict) -> float | str:
+    """A limit of $0 is one too: then nothing may be spent."""
+    return "no limit" if scope["limit_usd"] is None else scope["limit_usd"]
+
+
 def ai_cost(days: int | None, _platform: str | None) -> dict:
     days = days or DAYS
     found, money = costs.report(days), budget.status()
@@ -133,7 +139,7 @@ def ai_cost(days: int | None, _platform: str | None) -> dict:
         jobs[PURPOSES.get(purpose, purpose.capitalize())] += usd
     spent, per_meeting = found["totals"]["ai_usd"], found["meetings"]["avg_usd"]
     cards = [metric("Spent", spent, "$"), metric("For one meeting", per_meeting, "$"),
-             metric("This month", money["monthly"]["spent_usd"], "$"), metric("Limit per month", money["monthly"]["limit_usd"] or "no limit", "$"),
+             metric("This month", money["monthly"]["spent_usd"], "$"), metric("Limit per month", _limit(money["monthly"]), "$"),
              table(["For what", "Dollars"], [[name, round(usd, 4)] for name, usd in jobs.most_common()]),
              chart("bar", "Day", "Dollars", {"AI cost": [(row["day"], row["usd"]) for row in found["per_day"]]})]
     note = f"No price is known for {', '.join(found['unpriced_models'])}, so its cost is missing." if found["unpriced_models"] else None
@@ -154,12 +160,12 @@ def spending(days: int) -> dict:
     for purpose, usd in _by_purpose(since):
         jobs[PURPOSES.get(purpose, purpose)] += usd
     chat = Counter({k: v for k, v in jobs.items() if k == PURPOSES["chat"]})
-    now = [f"{name} ${money[scope]['spent_usd']:.2f} of " + (f"${limit:.2f}" if (limit := money[scope]["limit_usd"]) else "no limit")
+    now = [f"{name} ${money[scope]['spent_usd']:.2f}" + ("" if (limit := money[scope]["limit_usd"]) is None else f" of ${limit:.2f}")
            for name, scope in (("This month", "monthly"), ("today", "daily"))]
     return {"sentence": f"{', '.join(now)}. In the last {_s(days, 'day')} the AI cost ${sum(jobs.values()):.2f}.",
             "days": days, "dollars": round(sum(jobs.values()), 2), "for": {k: round(v, 3) for k, v in jobs.most_common()},
             "of_that_chat": round(sum(chat.values()), 3),
-            "limits": {name: {"spent": money[scope]["spent_usd"], "limit": money[scope]["limit_usd"] or "no limit"}
+            "limits": {name: {"spent": money[scope]["spent_usd"], "limit": _limit(money[scope])}
                        for name, scope in (("today", "daily"), ("this month", "monthly"))}}
 
 

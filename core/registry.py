@@ -508,7 +508,7 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
         _s("privacy_people", 2, "Private: complaints about a person",
            "Also how well somebody works.",
            owner_choice=True, quieter="on", aliases=("complaints about people",)),
-        _s("privacy_secrets", 2, "Private: passwords and keys",
+        _s("privacy_logins", 2, "Private: passwords and keys",
            "A password, key, code or login read out loud.",
            owner_choice=True, quieter="on", aliases=("passwords", "keys")),
         _s("privacy_contacts", 2, "Private: addresses and phone numbers",

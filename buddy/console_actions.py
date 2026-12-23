@@ -16,6 +16,7 @@ from collections.abc import Callable
 
 from api import changes
 from archive import ratings
+from archive.rule import OK
 from autopilot import never_post
 from autopilot import notes as ai_notes
 from autopilot.store import store as autopilot_store
@@ -65,7 +66,22 @@ def _undo(kind: str, key: str) -> tuple[str, dict] | None:
     """The way back for what was just written on the list "What changed"."""
     found = audit.entries()
     last = next((e for e in reversed(found) if (e.get("kind"), e.get("key")) == (kind, key)), None)
-    return ("undo_change", {"id": last["id"]}) if last and last["id"] in changes.undoable(found) else None
+    if last is None or last["id"] not in changes.undoable(found) or only_page_undoes(last):
+        return None
+    return "undo_change", {"id": last["id"]}
+
+
+def _is_never(row: series.Row) -> bool:
+    return row.tier == "never" or series._never_post_hit(row) is not None
+
+
+def only_page_undoes(entry: dict) -> bool:
+    """Taking this back would post a team again that is never posted now. As with every change of such a team, that is
+    done on the page, where its name can be read."""
+    if entry["kind"] != "team" or not changes._louder_again(entry):
+        return False
+    row = series.lookup_key(entry["key"])
+    return row is None or _is_never(row)
 
 
 def _count(n: int, one: str, many: str = "") -> str:
@@ -238,7 +254,7 @@ def _team(a: dict) -> series.Row:
     """By its key or its name. One that is never posted is not found here: that is changed on the page."""
     asked = " ".join(a["team"].split())
     row = series.lookup_key(asked) or next((r for r in series.rows() if r.label.casefold() == asked.casefold()), None)
-    if row is None or row.tier == "never" or series._never_post_hit(row) is not None:
+    if row is None or _is_never(row):
         raise BuddyError("NOT_FOUND", "No team of that name can be changed here. A team that is never posted is changed only on the "
                                       "Editor's own page.")
     return row
@@ -291,7 +307,8 @@ def _archive_says(a: dict, _who: Who) -> Effect:
 def _never_says(a: dict, _who: Who) -> Effect:
     row = _team(a)
     n = len(changes._held_of(row.key))
-    back = " Its videos that are public now are made private within the next minutes." if row.tier in ("public", "archive") else ""
+    back = (" Its videos that are public now are made private within the next minutes. It is allowed again only on the Editor's own page."
+            if row.tier in ("public", "archive") else "")
     return Effect(f"No meeting of {_named(row)} is posted any more, and other programs get nothing of it."
                   + (f" {_count(n, 'waiting meeting is', 'waiting meetings are')} skipped." if n else "") + back, state=[row.tier, n])
 
@@ -328,7 +345,8 @@ def _word_says(a: dict, _who: Who) -> Effect:
     return Effect("Meetings with that in their name are never posted from now on, and other programs get nothing of them."
                   + (f" {_count(waiting, 'meeting on the list is', 'meetings on the list are')} skipped." if waiting else "")
                   + (f" {_count(public, 'video on YouTube is', 'videos on YouTube are')} made private." if public else "")
-                  + " It can be taken off the list only on the page.", state=[len(listed), waiting, public])
+                  + " It can be taken off the list only on the page.",
+                  risk=2 if waiting or public else 1, state=[len(listed), waiting, public])
 
 
 def _add_word(a: dict, who: Who) -> Done:
@@ -431,15 +449,20 @@ def _wish(a: dict) -> fix.Wish:
     return fix.Wish(**{k: v for k, v in a.items() if k != "reel_id" and v is not None})
 
 
-def _fix_plan(a: dict) -> fix.Fix:
+def _fix_plan(a: dict, who: Who) -> fix.Fix:
+    """What would be made. Its sentences and its refusals quote the reel, so one of a team nobody decided about is
+    changed only on the page."""
     try:
+        _, meeting = fix._rows(a["reel_id"])
+        if who.where != "page" and names.reason_of(meeting["topic"], meeting["meeting_id"], meeting["team_key"], meeting["title"]) != OK:
+            raise BuddyError("ACCESS_DENIED", "Nobody has decided about this team yet. Change its reel on the Editor's own page.")
         return fix.plan(a["reel_id"], _wish(a))
     except fix.CantFix as exc:
         raise BuddyError("NOT_FOUND" if str(exc) == fix.NO_SUCH else "INVALID_INPUT", str(exc)[:300]) from None
 
 
-def _fix_says(a: dict, _who: Who) -> Effect:
-    found = _fix_plan(a)
+def _fix_says(a: dict, who: Who) -> Effect:
+    found = _fix_plan(a, who)
     return Effect(f"Only {_reel_named(a['reel_id'])} is made again, without asking the AI: {', '.join(found.changes)}. The old one stays until "
                   "the new one has passed the checks, then the new one takes its place for good."
                   + (" The Short that is on YouTube already stays as it is, because YouTube can't swap a video; other programs get the new "
@@ -449,7 +472,7 @@ def _fix_says(a: dict, _who: Who) -> Effect:
 def _fix(a: dict, who: Who) -> Done:
     from api import main as app
 
-    found = _fix_plan(a)
+    found = _fix_plan(a, who)
     fix_id = _do(lambda: app.start_reel_fix(found, _by(who)))
     return Done("Started. It takes a few minutes; how it ended stands under What happened."
                 + (" The Short on YouTube stays as it is." if found.on_youtube else ""), job_id=fix_id)
@@ -516,9 +539,11 @@ def _change(a: dict) -> dict:
 
 
 def _back_says(a: dict, _who: Who) -> Effect:
-    from .console import _said
+    from .console import _said, page_url
 
     e = _change(a)
+    if only_page_undoes(e):
+        return Effect(f"This team is never posted now. That is taken back only on the Editor's own page: {page_url()}", risk=3)
     text, risk = _do(lambda: changes.undo_says(e["id"]))
     if e["kind"] == "setting":
         return Effect(f"{text}.", risk=risk, state=e["new"])

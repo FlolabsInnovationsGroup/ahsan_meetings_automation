@@ -12,7 +12,7 @@ import logging
 import re
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
@@ -56,6 +56,8 @@ SECRET = ("I don't take passwords, keys or tokens in the chat. I did not keep yo
           "enter it on the page.")
 NO_MODEL = "The AI is not set up, so I can only answer yes, no, pause, status and help. The pages work for everything."
 SWITCHED_OFF = "The chat is switched off. You can switch it on in the settings. The pages work for everything."
+TOLD_PRIVATE = ("A new team's meeting has that name, and I don't take it here. I did not keep the name and did not send it on. "
+                "Please open Needs you and decide it there.")
 BROKE = "Something went wrong. It may or may not have happened."
 PRIVATE = "a new team's meeting. Open Needs you to see which one"
 _FILLER = re.compile(r"^(?:please )+|(?: (?:please|right now|for now|now))+$")
@@ -375,13 +377,16 @@ class Chat:
         return Answer(text=SECRET, links=links, note="\n".join(f"{x['label']}: {x['url']}" for x in links))
 
     def _answer(self, run: _Run, history: list[Message], shown: str | None) -> Answer:
-        run.earlier = [m.text for m in reversed(history) if m.role == "user"]
         word = _norm(run.message)
         if run.may_change:
             if (answer := self._by_word(run, word, shown)) is not None:
                 return answer
             if (answer := self._pause(run, word)) is not None:
                 return answer
+        if named := self._hide_private(run, history):
+            run.answer.links = [{"label": m.name, "url": m.page_url} for m in named if m.page_url]
+            return self._finish(run, TOLD_PRIVATE)
+        run.earlier = [m.text for m in reversed(history) if m.role == "user"]
         if not run.config.enabled:
             run.answer.configured = False
             return self._finish(run, SWITCHED_OFF)
@@ -391,6 +396,19 @@ class Chat:
             run.answer.configured = False
             return self._finish(run, NO_MODEL)
         return self._finish(run, self._loop(run, history))
+
+    def _hide_private(self, run: _Run, history: list[Message]) -> list[Member]:
+        """Private titles are taken out of what the person wrote and of what was said before. Answers whose meeting this
+        message names. A buddy that does not say what is private does not stop the chat about the others."""
+        named = []
+        for member in self.backend.members():
+            if (private := self._private(run, member.id)) is None:
+                continue
+            if private.told(run.message):
+                named.append(member)
+                run.message = private.hide(run.message)
+            history[:] = [replace(m, text=private.hide(m.text), note=private.hide(m.note)) for m in history]
+        return named
 
     def _by_word(self, run: _Run, word: str, shown: str | None) -> Answer | None:
         """Yes and no, answered by code. None: the message is for the model, which cannot say yes to anything."""
@@ -468,8 +486,10 @@ class Chat:
         return self._finish(run, "\n".join(self._named({"buddy": m.id}, self._told_by(run, m, tell)) for m in members), told=True)
 
     def _told_by(self, run: _Run, member: Member, tell: Callable[[_Run, Member], str]) -> str:
+        """These words are kept, so no private title is among them, whatever the buddy tells about it."""
         try:
-            return tell(run, member)
+            text, private = tell(run, member), self._private(run, member.id)
+            return private.hide(text) if private else text
         except BuddyError as exc:
             return _sentence(exc.message)
         except Exception:  # noqa: BLE001 - one broken buddy must not hide the others
@@ -487,7 +507,6 @@ class Chat:
         return " ".join(said)
 
     def _waiting(self, run: _Run, member: Member) -> str:
-        """These words are kept, so a private title is not among them."""
         out = self.backend.call(member.id, "console_inbox", {"limit": LISTED}, run.who)
         if not out["items"]:
             return "Nothing waits for you."

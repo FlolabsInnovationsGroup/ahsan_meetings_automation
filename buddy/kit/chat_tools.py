@@ -309,6 +309,12 @@ class Private:
         text = _plain(text)
         return any(t in text for t in self.titles)
 
+    def hide(self, text: str) -> str:
+        """The text with our words where such a title was."""
+        for title in sorted(self.titles, key=len, reverse=True):
+            text = re.sub(r"\s+".join(map(re.escape, title.split())), PRIVATE_TITLE, text, flags=re.I)
+        return PRIVATE_TITLE if self.told(text) else text  # written in a way that the search did not find
+
 
 def private_names(backend: Backend, member: str, who: Who) -> Private:
     """What a buddy says about these may not be stored or sent on."""

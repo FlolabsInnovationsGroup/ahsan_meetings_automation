@@ -50,7 +50,7 @@ KINDS: dict[str, tuple[str, str, str]] = {
     "pay": ("privacy_pay", "what a person earns or asks for", "somebody's pay"),
     "health": ("privacy_health", "somebody's health or private life", "somebody's health or private life"),
     "person": ("privacy_people", "a complaint about a person, or how well somebody works", "a complaint about a person"),
-    "secret": ("privacy_secrets", "a password, key, code or login read out", "a password or key"),
+    "secret": ("privacy_logins", "a password, key, code or login read out", "a password or key"),
     "contact": ("privacy_contacts", "an email or home address, a phone number", "an address or phone number"),
     "asked": ("privacy_asked", "what somebody asks not to share or record", "somebody asked not to share it"),
 }

@@ -135,7 +135,16 @@ def _id(text: str) -> str:
     return hashlib.sha256(re.sub(r"\d+", "", text).encode()).hexdigest()[:16]
 
 
-def _warning(severity: str, text: str, fix: str = 'Look under "On YouTube" on the Editor\'s page.') -> dict:
+# where a person puts it right, for each kind of api/main.py _open_problems()
+_WHERE_TO_LOOK = {
+    "ai_budget": 'Raise a limit in the settings under "What the AI may cost", or wait until it starts anew.',
+    "no_zoom_accounts": 'Add them under "From Zoom" on the Editor\'s page.',
+    "refused_events": 'Look under "The server" on the Editor\'s page.',
+    "unreadable_meetings": 'Look under "The server" on the Editor\'s page.',
+}
+
+
+def _warning(severity: str, text: str, fix: str) -> dict:
     return {"id": _id(text), "severity": severity, "text": text, "fix_text": fix, "link": page_url()}
 
 
@@ -151,7 +160,7 @@ def _warnings() -> list[dict]:
         if problem["kind"] == "must_be_private":  # its text names the meeting
             continue
         if problem["kind"] != "not_carried_over":
-            found.append(_warning("warning", problem["text"]))
+            found.append(_warning("warning", problem["text"], _WHERE_TO_LOOK.get(problem["kind"], "Open the Editor's page.")))
     if count := len(pullback.open_problems()):
         found.append(_warning("urgent", f"{count} video{'s' if count != 1 else ''} of private meetings could not be made private yet.",
                               "Look at them in YouTube Studio, then let the channel be checked again."))
@@ -403,6 +412,7 @@ def _entry(id: str, at, text: str, kind: str, by: str = "self", **more) -> dict 
 def _changes() -> list[dict | None]:
     found = audit.entries()
     can = changes.undoable(found)
+    can = {e["id"] for e in found if e["id"] in can and not console_actions.only_page_undoes(e)}
     return [_entry(e["id"], e["at"], _said(e), "failed" if e["kind"] == "reel_failed" else "work" if e["kind"] == "reel_fixed" else "change",
                    _BY.get(e.get("where"), "self"), by_name=e.get("by") or None, detail=e.get("reason") or None,
                    undo={"action": "undo_change", "input": {"id": e["id"]}} if e["id"] in can else None) for e in found]

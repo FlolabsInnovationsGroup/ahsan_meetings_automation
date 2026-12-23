@@ -12,11 +12,12 @@ from fastapi.testclient import TestClient
 import api.main as api_main
 import outputs as outputs_module
 import pipeline as pipeline_module
+from buddy.kit import safety
 from core import registry
 from core.config import Settings, get_settings
 from core.models import JobStatus
 from core.registry import GROUPS, SETTINGS
-from ledger import audit, files
+from ledger import audit, files, prefs
 from publish import settings as publishing
 from tests.test_buddy import _call, client, hub, rt  # noqa: F401  (fixtures)
 from tests.test_pipeline import _make_job, _patch_common
@@ -528,3 +529,25 @@ def test_what_youtube_asks_about_every_upload_is_a_setting():
 
     status = youtube.insert_body("T", "D", "private", made_for_kids=False, altered_content=True)["status"]
     assert status["containsSyntheticMedia"] is True and status["selfDeclaredMadeForKids"] is False
+
+
+# ------------------------------------------------------------------ a setting that got another name
+
+
+def test_no_setting_sounds_like_a_secret():
+    """The shared kit gives out no value of a name like *secret* or *password*, and lets nobody change it from outside."""
+    assert [k for k in SETTINGS if k != "private_words" and (safety.never_changeable(k) or safety.is_secret_name(k))] == []
+
+
+def test_a_renamed_setting_keeps_what_was_chosen():
+    old, new = "privacy_secrets", "privacy_logins"
+    assert prefs.RENAMED[old] == new and set(prefs.RENAMED.values()) <= set(SETTINGS) and not set(prefs.RENAMED) & set(SETTINGS)
+    prefs.set_publishing({old: False, "_rules_version": publishing.RULES_VERSION}, {old: "2026-12-20T10:00:00+00:00"})
+    line = audit.write(ANN, "setting", key=old, old=True, new=False, undo={"was_set": False, "was_chosen": False})
+    assert publishing.current().privacy_logins is False and new in publishing.chosen_keys()
+    assert audit.last_change(new)["id"] == line["id"]
+    publishing.save({"hashtags_max": 3}, ANN)  # another save writes the new name down
+    kept = json.loads((files.state_dir() / prefs.FILE).read_text(encoding="utf-8"))
+    assert kept["publishing"][new] is False and old not in kept["publishing"] and list(kept["settings_chosen"]) == [new]
+    assert publishing.undo(audit.find(line["id"]), ANN).privacy_logins is True
+    assert SETTINGS[new].live  # so no job's folder keeps its value

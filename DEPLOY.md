@@ -444,7 +444,7 @@ screen can still show something private. Publishing panel, "Private things said 
 |---|---|---|
 | Lines a company would not say in public (`privacy_mode`) | `cut` | `cut`: taken out everywhere. `warn`: they stay in and are only listed. `off`: nobody looks |
 | When a line may be private, but it is not sure (`privacy_unsure`) | `hold` | `hold`: the meeting waits for your answer, and the line stays out of the highlights and Shorts. `cut`: taken out too. `keep`: let through |
-| Private: clients, money, pay, health, complaints, passwords, addresses, what somebody asks not to share (`privacy_clients`, `privacy_money`, `privacy_pay`, `privacy_health`, `privacy_people`, `privacy_secrets`, `privacy_contacts`, `privacy_asked`) | on | One switch per kind. Money means every amount, also a public price |
+| Private: clients, money, pay, health, complaints, passwords, addresses, what somebody asks not to share (`privacy_clients`, `privacy_money`, `privacy_pay`, `privacy_health`, `privacy_people`, `privacy_logins`, `privacy_contacts`, `privacy_asked`) | on | One switch per kind. Money means every amount, also a public price |
 | Your own private words (`private_words`) | empty | Names of clients and projects. Kept in `data/state`, never in git |
 | Seconds cut away around a private line (`privacy_margin_s`) | 0.3 (0-2) | The times of words are estimates; the margin makes sure no half word is left |
 
