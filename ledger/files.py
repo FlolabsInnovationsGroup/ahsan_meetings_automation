@@ -21,6 +21,7 @@ import os
 import shutil
 import threading
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -94,6 +95,18 @@ def read_jsonl(path: Path) -> list[dict]:
             _backup(path)
             return merged
         return primary
+
+
+def trim_jsonl(path: Path, keep: Callable[[dict], bool]) -> int:
+    """Drop the records `keep` says no to, from the file and its backup. Returns how many went."""
+    with _lock:
+        records = read_jsonl(path)
+        kept = [r for r in records if keep(r)]
+        if len(kept) < len(records):
+            _write_atomic(path, "".join(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n"
+                                        for r in kept).encode("utf-8"))
+            _backup(path)
+        return len(records) - len(kept)
 
 
 def _parse_jsonl(path: Path) -> list[dict]:

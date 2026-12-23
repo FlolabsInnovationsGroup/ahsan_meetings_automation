@@ -1,4 +1,5 @@
-"""The closing card of a new-style Short: "Watch the full meeting" on the
+"""The closing card of a new-style Short: "Watch the full meeting" (the setting
+end_card_headline) on the
 FloLabs navy/teal/yellow look, the meeting's title, optionally a picture of the
 meeting as a video tile with a play icon, and an arrow pointing down to the
 related video link. One PNG, drawn at 1080x1920 design pixels and scaled."""
@@ -47,9 +48,11 @@ def _picture(path: Path | None) -> Image.Image | None:
         return None
 
 
-def render_end_card(dest: Path, title: str, size: tuple[int, int] = (_W, _H), picture: Path | None = None) -> Path:
+def render_end_card(dest: Path, title: str, size: tuple[int, int] = (_W, _H), picture: Path | None = None, *,
+                    headline: str = HEADLINE, line: str = CUE) -> Path:
     """Draw the card to `dest` (a PNG of `size`). Text only when `picture` is
-    missing or unreadable."""
+    missing or unreadable; no `line` = nothing under the arrow. Words the font can't draw
+    give way to the usual ones."""
     w, h = size
     pic = _picture(picture)
     kind, stops, _accent = art.PALETTES["navy"]
@@ -59,7 +62,9 @@ def render_end_card(dest: Path, title: str, size: tuple[int, int] = (_W, _H), pi
     title = (title or "").strip()
     if not art.renderable(title):
         title = ""
-    head = _wrap(HEADLINE, 112, 900, 2)
+    headline = headline.strip() if headline.strip() and art.renderable(headline) else HEADLINE
+    line = line.strip() if art.renderable(line) else CUE
+    head = _wrap(headline, 112, 900, 2)
     tlines = _wrap(title, 52, 900, 2, bold=False) if title else []
 
     head_h = len(head) * 130
@@ -100,7 +105,8 @@ def render_end_card(dest: Path, title: str, size: tuple[int, int] = (_W, _H), pi
     ax = _W / 2
     c.line([(ax, y), (ax, y + 70)], art.rgb(art.YELLOW), 14)
     c.poly([(ax - 44, y + 52), (ax + 44, y + 52), (ax, y + 110)], fill=art.rgb(art.YELLOW))
-    c.text(_W / 2, y + 190, CUE, art.heavy(44), art.rgb(art.WHITE), anchor="ms")
+    if line:
+        c.text(_W / 2, y + 190, _wrap(line, 44, 960, 1)[0], art.heavy(44), art.rgb(art.WHITE), anchor="ms")
     art.brand(c, left=False, margin=58, bottom=120, size=34)
 
     img = c.finish()

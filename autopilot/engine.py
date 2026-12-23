@@ -27,7 +27,6 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
-from zoneinfo import ZoneInfo
 
 from core.config import get_settings
 from core.errors import PipelineError
@@ -47,8 +46,6 @@ from .store import store as default_store
 
 logger = get_logger(__name__)
 
-# waits before processing a failed meeting again (the owner's rule: about 30 min, 2 h, 6 h)
-RETRY_WAITS = (timedelta(minutes=30), timedelta(hours=2), timedelta(hours=6))
 # Zoom down or busy while starting a job: not the meeting's fault, no attempt used
 SUBMIT_TRY_AGAIN = timedelta(minutes=10)
 # a job a restart cut off starts again at once, and the first few times it uses up
@@ -478,10 +475,13 @@ class Engine:
     def _failed(self, m: Meeting, now: datetime, error: str, keep_job: str | None = None) -> None:
         """Process it again after a wait, or (out of retries) wait for a person.
         `keep_job`: the next try carries that job on instead of starting afresh."""
+        from publish import settings as publishing
+
         m.job_id, m.by_hand = keep_job, False
-        retries = get_settings().autopilot_max_retries
+        cfg = publishing.current()
+        retries, waits = cfg.autopilot_max_retries, cfg.autopilot_retry_minutes
         if m.attempts <= retries:
-            wait = RETRY_WAITS[min(max(m.attempts - 1, 0), len(RETRY_WAITS) - 1)]
+            wait = timedelta(minutes=waits[min(max(m.attempts - 1, 0), len(waits) - 1)])
             m.state, m.next_try_at = "ready", iso(now + wait)
             how = "carries on from what was already done" if keep_job else "tries again"
             m.error = explain(m, error, why=error,
@@ -503,6 +503,8 @@ class Engine:
                 self._post(m.uuid, m.job_id)
 
     def _post(self, uuid: str, job_id: str | None) -> None:
+        from publish import settings as publishing
+
         with self._posting_lock:
             if uuid in self._posting:
                 return
@@ -530,7 +532,7 @@ class Engine:
                 if tier == "archive":  # archive teams: the full video only, unlisted
                     plan = publish_run.plan_everything(job, "unlisted", by="autopilot", kinds={"full"})
                 else:
-                    plan = publish_run.plan_everything(job, get_settings().autopilot_privacy, by="autopilot")
+                    plan = publish_run.plan_everything(job, publishing.current().autopilot_privacy, by="autopilot")
                 if plan is None:
                     self._finish(uuid, job, None)
                     return
@@ -767,11 +769,13 @@ class Engine:
 
     # ------------------------------------------------------------- 3. checks
     def _check_due(self, now: datetime) -> bool:
+        from publish import settings as publishing
+
         state = self.store.read()
         if state.nudges:
             return True
         last = parse(state.last_check_at)
-        if last is None or now - last >= timedelta(minutes=get_settings().autopilot_check_minutes):
+        if last is None or now - last >= timedelta(minutes=publishing.current().autopilot_check_minutes):
             return True
         if any(not s.checked and parse(s.end_at) + AFTER_SCHEDULED_END <= now for s in state.schedule):
             return True
@@ -919,7 +923,8 @@ class Engine:
 
     def _evaluate(self, state, uuid: str, meeting: dict, now: datetime, watched: list[str],
                   start_after: datetime) -> None:
-        settings = get_settings()
+        from publish import settings as publishing
+
         m = state.meetings.get(uuid)
         if m is None:  # known only from the webhook: is it one of ours?
             host = (meeting.get("host_email") or "").strip().lower()
@@ -953,7 +958,7 @@ class Engine:
             else:
                 m.state = "waiting_recording"
             return
-        deadline = (end or now) + timedelta(hours=settings.autopilot_transcript_wait_hours)
+        deadline = (end or now) + timedelta(hours=publishing.current().autopilot_transcript_wait_hours)
         m.deadline_at = iso(deadline)
         if choice.has_transcript:
             m.state, m.transcript, m.next_try_at = "ready", "zoom", None
@@ -1310,6 +1315,31 @@ class Engine:
             m.updated_at = iso(self.clock())
             return m.model_copy()
 
+    def before_skip(self, uuids: list[str]) -> dict[str, dict]:
+        """What skipping these meetings would change on them, for put_back()."""
+        meetings = self.store.read().meetings
+        return {u: {f: getattr(meetings[u], f) for f in _SKIP_FIELDS} for u in uuids if u in meetings}
+
+    def put_back(self, before: dict[str, dict], strict: bool = True) -> None:
+        """Take a Skip back: the meetings are on the list again as before_skip() saw them. One
+        that is not skipped any more, that left the list or that is on the never-post list now
+        stays as it is, and with `strict` ValueError says so."""
+        with self.store.editing() as state:
+            for uuid, was in before.items():
+                m = state.meetings.get(uuid)
+                why = never_post.match(m.topic, m.meeting_id) if m is not None else None
+                problem = ("The autopilot doesn't follow this meeting any more." if m is None
+                           else "This meeting is not skipped any more." if m.state != "skipped"
+                           else f"This meeting can't be posted: {why}." if why is not None else "")
+                if problem and strict:
+                    raise ValueError(problem)
+                if problem:
+                    continue
+                for name in _SKIP_FIELDS:
+                    if name in was:
+                        setattr(m, name, was[name])
+                m.updated_at = iso(self.clock())
+
     def allow_series(self, key: str, tier: str = "public") -> list[Meeting]:
         """Post this team from now on, public or (tier "archive") unlisted: its
         held meetings carry on (the same way as Retry). The tier is saved before
@@ -1376,6 +1406,8 @@ class Engine:
 
 # ------------------------------------------------------------------ helpers
 
+# what a person's Skip, or a team set to Never, changes on a meeting
+_SKIP_FIELDS = ("state", "error", "next_try_at", "not_found_since", "series_hold", "series_cleared", "series_key")
 # the headline of a meeting that waits for room in the AI budget (costs/budget.py)
 BUDGET_WAIT = "Waiting: the AI budget is used up"
 # How api/main.py's Stop everything words a job it cancelled, and the headline
@@ -1484,11 +1516,9 @@ def _ready_again(m: Meeting, now: datetime) -> None:
 def _first_day(now: datetime) -> datetime:
     """The start of the autopilot: AUTOPILOT_START_AFTER, else the start of
     today in the team's time zone (the day it was switched on)."""
-    settings = get_settings()
-    try:
-        zone = ZoneInfo(settings.local_timezone)
-    except Exception:  # noqa: BLE001
-        zone = UTC
+    from publish import settings as publishing
+
+    settings, zone = get_settings(), publishing.team_zone()
     if settings.autopilot_start_after:
         try:
             day = date.fromisoformat(settings.autopilot_start_after.strip())

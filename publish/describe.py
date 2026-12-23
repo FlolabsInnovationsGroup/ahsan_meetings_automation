@@ -328,7 +328,6 @@ def _chapters_text(job: JobRecord) -> str:
         return ""
 
 
-ORG_LINE = "A real R&D team meeting from FloLabs Innovations Group."
 # Room kept free for the shorts list that run.py appends (a heading and about
 # four lines of "• title — link", each up to ~150 bytes).
 SHORTS_ROOM = 800
@@ -840,7 +839,7 @@ def _hashtags(job: JobRecord, extra: str | list[str] | tuple[str, ...] = ()) -> 
     the team's own tags, and #FloLabs always last. Each is letters and digits
     only, at most 30 characters, never #shorts, and appears once (any case).
     YouTube shows the first three above the title and ignores ALL of them when
-    a video has more than 15 (the setting's top)."""
+    a video has more than 60."""
     limit = pub_settings.current().hashtags_max
     if limit <= 0:
         return ""
@@ -941,18 +940,18 @@ def _summary_lines(job: JobRecord) -> list[str]:
     titles = [_no_times(t) for t in _chapter_entries(job)[1:] if t and not _leaks(t)]
     if titles:
         lines.append(one_line("Also in this meeting: " + ", ".join(titles[:3]), 250))
-    series = _registry_name(job) or series_of(job.title or "")
+    series, brand = _registry_name(job) or series_of(job.title or ""), pub_settings.current().brand_line
     try:
         d = date.fromisoformat(meeting_date(job))
         day = f"{d.day} {d:%B %Y}"
     except ValueError:
         day = ""
     if series and day:
-        lines.append(f"{series} team meeting, {day}. {ORG_LINE}")
+        lines.append(f"{series} team meeting, {day}. {brand}".strip())
     elif series:
-        lines.append(f"{series} team meeting. {ORG_LINE}")
-    else:
-        lines.append(ORG_LINE)
+        lines.append(f"{series} team meeting. {brand}".strip())
+    elif brand:
+        lines.append(brand)
     return lines
 
 
@@ -1116,7 +1115,9 @@ def topic_description(info: TopicInfo, job: JobRecord, full_url: str | None = No
         day = ""
     where = f"From the {team} team meeting" if team else "From the team meeting"
     hook = "" if _leaks(info.hook) else _no_times(one_line(info.hook, 300))
-    rest = [f"{where} of {day}." if day else f"{where}.", ORG_LINE]
+    rest = [f"{where} of {day}." if day else f"{where}."]
+    if cfg.brand_line:
+        rest.append(cfg.brand_line)
     if full_url:
         at = full_at_s if full_at_s is not None else info.at_s
         rest.append(f"Full meeting: {full_url}?t={at}" if at else f"Full meeting: {full_url}")

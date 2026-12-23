@@ -18,7 +18,6 @@ import threading
 from contextlib import contextmanager
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from core.config import get_settings
 from decide.pricing import PRICES
@@ -89,10 +88,9 @@ def now_iso() -> str:
 
 
 def local_zone() -> tzinfo:
-    try:
-        return ZoneInfo(get_settings().local_timezone)
-    except (ZoneInfoNotFoundError, ValueError, KeyError):
-        return UTC
+    from publish.settings import team_zone
+
+    return team_zone()
 
 
 def local_day(moment: datetime | str | None = None) -> str:

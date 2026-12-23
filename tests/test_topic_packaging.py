@@ -175,7 +175,7 @@ def test_the_description_has_the_hook_where_it_is_from_and_the_full_meeting_link
     lines = text.splitlines()
     assert lines[0] == "Why the old store kept timing out."
     assert "From the IoT team meeting of 5 October 2026." in lines
-    assert describe.ORG_LINE in lines
+    assert pub_settings.DEFAULTS.brand_line in lines
     assert "Full meeting: https://youtu.be/FULL1234567?t=100" in lines  # 60 + 40
     assert "#FloLabs" in lines[-1] and "#shorts" not in text.lower()
 

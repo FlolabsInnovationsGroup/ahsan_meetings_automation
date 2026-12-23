@@ -15,41 +15,33 @@ with the topic.
 
 from __future__ import annotations
 
+import json
 import math
 import re
-from dataclasses import asdict, dataclass, fields
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import asdict, dataclass, fields, replace
+from datetime import UTC, tzinfo
+from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from decide.pricing import MODELS
-from ledger import prefs
+from core.config import Settings, get_settings
+from core.logging import get_logger
+from core.registry import FROM_ENV, SETTINGS, Setting, risk_of, say, say_change
+from costs import budget
+from ledger import audit, files, prefs
 
-# Every choice setting: name -> the values it accepts.
-_CHOICES: dict[str, tuple[str, ...]] = {
-    "title_style": ("topic_first", "meeting_date"),
-    "shorts_style": ("classic", "new", "reel", "alternate"),
-    "shorts_top_text": ("title", "none"),
-    "shorts_layout": ("auto", "fit"),
-    "shorts_screen_zoom": ("whole_slide", "zoom"),
-    "shorts_speaker_layout": ("full", "panel"),
-    "thumbnail_mode": ("off", "test", "custom"),
-    "thumbnail_design": ("smart", "frame_only", "card_only"),
-    "series_mode": ("allow_list", "allow_all"),
-    "series_archive_privacy": ("unlisted", "skip"),
-    "shorts_link_target": ("topic", "full"),
-    "reel_no_plan": ("skip", "plain"),
-    "reel_low_camera": ("warn", "hold"),
-    "privacy_mode": ("off", "warn", "cut"),
-    "privacy_unsure": ("hold", "cut", "keep"),
-    "critic_mode": ("off", "advise", "decide"),
-    "check_failed_short": ("drop", "next", "hold", "warn"),
-    "check_failed_long": ("hold", "warn"),
-    # "" = the model the server was set up with (ANTHROPIC_MODEL), or for the other
-    # three the one that cuts the meetings
-    "ai_model": ("", *MODELS),
-    "reel_model": ("", *MODELS),
-    "critic_model": ("", *MODELS),
-    "texts_model": ("", *MODELS),
-}
-TITLE_STYLES = _CHOICES["title_style"]
+logger = get_logger(__name__)
+
+TITLE_STYLES = tuple(v for v, _ in SETTINGS["title_style"].choices)
+
+
+def _env(name: str):
+    """The starting value of a setting that .env can set too (core/config.py)."""
+    value = Settings.model_fields[name].default
+    return tuple(value) if isinstance(value, list) else value
 
 
 @dataclass(frozen=True)
@@ -123,6 +115,34 @@ class Publishing:
     # starts it, so the owner can add notes for the AI (0 = no wait). A person
     # starting it by hand skips the wait.
     notes_hold_hours: float = 2.0
+    # Fewer words than this in the whole transcript = an empty room: kept, never cut or posted.
+    content_min_words: int = _env("content_min_words")
+    # A Short is at least and at most this long, its end card included.
+    shorts_min_s: float = _env("shorts_min_s")
+    shorts_max_s: float = _env("shorts_max_s")
+
+    # --- what the AI looks for (decide/prompts.py) -------------------------
+    highlights_criteria: str = _env("highlights_criteria")
+    shorts_criteria: str = _env("shorts_criteria")
+    shorts_categories: tuple[str, ...] = _env("shorts_categories")
+
+    # --- the highlights at the start of the full video (edl/highlights.py) --
+    highlights_target_s: float = _env("highlights_target_s")
+    highlights_max_fraction: float = _env("highlights_max_fraction")
+    highlights_min_s: float = _env("highlights_min_s")
+    highlights_min_score: float = _env("highlights_min_score")
+    highlights_max_funny_share: float = _env("highlights_max_funny_share")
+    highlights_file_enabled: bool = _env("highlights_file_enabled")
+
+    # --- the autopilot (autopilot/engine.py) --------------------------------
+    autopilot_privacy: str = _env("autopilot_privacy")
+    autopilot_check_minutes: float = _env("autopilot_check_minutes")
+    autopilot_transcript_wait_hours: float = _env("autopilot_transcript_wait_hours")
+    autopilot_max_retries: int = _env("autopilot_max_retries")
+    # Waits before a failed meeting is processed again (the owner's rule: about 30 min,
+    # 2 h, 6 h); the last one counts for every further try.
+    autopilot_retry_minutes: tuple[int, ...] = (30, 120, 360)
+    local_timezone: str = _env("local_timezone")
 
     # --- how long things are kept (api/main.py, autopilot/store.py) -------
     # The videos of a meeting (or Short) that waits for a person are kept this
@@ -141,6 +161,11 @@ class Publishing:
     # The page warns when the last backup that left the server is older than this
     # many hours (api/health.py); 0 = never.
     backup_warn_hours: int = 30
+    # Finished jobs nobody touched for this many hours are deleted; 0 = never. Kept under a
+    # name of its own in prefs.json, as ledger/prefs.py always did.
+    job_retention_hours: float = _env("job_retention_hours")
+    # Who changed what, and when (ledger/audit.py), is kept this long.
+    audit_keep_days: int = 730
 
     # --- private things said aloud (decide/privacy.py) ---------------------
     # What happens to a line a company would not say in public: "cut" takes it
@@ -192,6 +217,9 @@ class Publishing:
     # A word whose time the measurement is less sure of than this (0-1) is not cut at:
     # the cut goes to the end of its sentence.
     reel_cut_min_confidence: float = 0.3
+    # Pauses of at least this long are shortened in the full video (slice/silence.py).
+    silence_cut_enabled: bool = _env("silence_cut_enabled")
+    silence_min_s: float = _env("silence_min_s")
 
     # --- the checks of every finished video (quality/) ---------------------
     checks_on: bool = True
@@ -262,19 +290,24 @@ class Publishing:
     # A few hashtags at the end of each description.
     hashtags: bool = True
     # The most hashtags on one video (0 = none). YouTube shows the first 3 above
-    # the title and ignores ALL of them when a video has more than 15.
+    # the title and ignores ALL of them when a video has more than 60.
     hashtags_max: int = 10
     # Let the AI write the body of each description (one call per video, cached):
     # what the video covers, bullet points, takeaways. Off = the short template summary.
     ai_descriptions: bool = True
     # Added at the end of every full video's description (website, socials).
     links_text: str = ""
+    # Who makes these videos: one sentence in the descriptions of full and topic videos.
+    brand_line: str = "A real R&D team meeting from FloLabs Innovations Group."
 
     # --- upload fields (publish/youtube.py) -------------------------------
     # YouTube category: 28 Science & Technology, 27 Education, 22 People & Blogs.
     category_id: str = "28"
     # Language of the titles and of the speech.
     language: str = "en"
+    # What YouTube asks about every upload (status.containsSyntheticMedia, selfDeclaredMadeForKids).
+    altered_content: bool = False
+    made_for_kids: bool = False
 
     # --- Shorts look (render/shorts look; "new style" fields only matter when
     # a Short is made in the new style) --------------------------------------
@@ -302,6 +335,8 @@ class Publishing:
     shorts_long_max_seconds: float = 180.0
     shorts_end_card: bool = True
     shorts_end_card_seconds: float = 4.5
+    end_card_headline: str = "Watch the full meeting"
+    end_card_line: str = "Link in the related video below"
 
     # --- sound ---------------------------------------------------------------
     shorts_loudness: bool = True
@@ -312,6 +347,11 @@ class Publishing:
     # --- full video look -------------------------------------------------------
     full_hd: bool = False
     full_hook_overlay: bool = False
+    intro_outro_enabled: bool = _env("intro_outro_enabled")
+    chapters_enabled: bool = _env("chapters_enabled")
+    title_card_s: float = _env("title_card_s")
+    transitions_enabled: bool = _env("transitions_enabled")
+    transition_target_s: float = _env("transition_target_s")
 
     # --- thumbnails ------------------------------------------------------------
     # "custom": every full and topic video gets our thumbnail (owner,
@@ -344,6 +384,8 @@ class Publishing:
     playlist_full_template: str = "FloLabs {series}: team meetings"
     playlist_shorts_template: str = "FloLabs {series}: Shorts"
     playlist_cuts_template: str = "FloLabs {series}: topics"
+    # What a playlist the app makes says about itself.
+    playlist_description: str = "Real R&D team meetings from FloLabs Innovations Group."
 
     # --- teams -----------------------------------------------------------------
     series_mode: str = "allow_list"
@@ -404,177 +446,136 @@ class Publishing:
     # How often the hub is told what the AI cost since the last time.
     buddy_usage_minutes: int = 10
 
+    # --- other programs that may change something (buddy/routes.py) -------------
+    # The settings another program may change by itself (only those core/registry.py marks
+    # `outside`); everything else it can only propose to a person.
+    outside_allowed_keys: tuple[str, ...] = (
+        "title_style", "shorts_style", "shorts_hook_seconds", "thumbnail_mode", "hashtags_max", "topic_min_score",
+        "shorts_min_own_score")
+    # Whether another program may run a test: half of the next videos one way, half another.
+    outside_tests: bool = False
 
+
+# The defaults of the code. defaults() has those of this server (.env).
 DEFAULTS = Publishing()
 
-# name: (low, high) for the numbers
-_RANGES: dict[str, tuple[float, float]] = {
-    "review_hours": (0, 72),
-    "min_gap_hours": (0, 24),
-    "max_per_day": (1, 24),
-    "shorts_per_day": (0, 24),
-    "full_per_day": (0, 24),
-    "topic_per_day": (0, 24),
-    "window_start_hour": (0, 23),
-    "window_end_hour": (1, 24),
-    "shorts_after_full_hours": (0, 168),
-    "max_days_ahead": (1, 30),
-    "shorts_per_meeting": (0, 10),
-    "shorts_min_own_score": (0, 10),
-    "second_reel_min_own_score": (0, 10),
-    "second_reel_max_gap": (0, 10),
-    "reel_max_tries": (1, 6),
-    "reel_min_face_px": (60, 640),
-    "reel_min_on_camera_pct": (0, 100),
-    "hold_over_removed_pct": (0, 100),
-    "hold_over_minutes": (0, 24 * 60),
-    "hold_under_minutes": (0, 24 * 60),
-    "notes_hold_hours": (0, 48),
-    "held_keep_days": (0, 90),
-    "autopilot_history_days": (14, 365),
-    "reel_keep_days": (1, 120),
-    "reel_shelf_gb": (1, 40),
-    "backup_warn_hours": (0, 336),
-    "pull_back_days": (0, 3650),
-    "privacy_margin_s": (0, 2),
-    "critic_pass_pct": (0, 100),
-    "critic_min_part": (0, 4),
-    "critic_weight_opening": (0, 100),
-    "critic_weight_alone": (0, 100),
-    "critic_weight_payoff": (0, 100),
-    "critic_weight_takeaway": (0, 100),
-    "critic_weight_concrete": (0, 100),
-    "critic_max_calls": (0, 1000),
-    "cut_search_s": (0, 1),
-    "cut_lead_in_s": (0, 0.4),
-    "reel_cut_search_s": (0, 0.3),
-    "reel_cut_min_confidence": (0, 1),
-    "check_black_s": (0.1, 30),
-    "check_full_black_s": (1, 600),
-    "check_frozen_s": (1, 60),
-    "check_gap_s": (0.5, 30),
-    "check_loudness_lu": (0.5, 10),
-    "check_loudness_long_lu": (0.5, 20),
-    "check_peak_db": (-6, 3),
-    "check_caption_min_s": (0.1, 2),
-    "check_caption_cps": (10, 60),
-    "check_caption_pct": (0, 100),
-    "check_split_words_pct": (0, 100),
-    "ratings_examples": (0, 10),
-    "ratings_for_critic": (5, 500),
-    "ratings_agree_pct": (50, 100),
-    # the owner's money: no ceiling of ours, only a check against a slip of the finger
-    "ai_meeting_cap_usd": (0, 1_000_000),
-    "ai_daily_cap_usd": (0, 1_000_000),
-    "ai_monthly_cap_usd": (0, 1_000_000),
-    "ai_near_cap_pct": (0, 100),
-    "shorts_hook_seconds": (0, 5),
-    "shorts_caption_px": (56, 110),
-    "shorts_caption_max_chars": (16, 40),
-    "shorts_max_pause_s": (0.3, 2.0),
-    "shorts_end_card_seconds": (0, 6),
-    "shorts_long_max_seconds": (61, 180),
-    "loudness_target_lufs": (-23, -10),
-    "topic_cuts_per_meeting": (0, 3),
-    "topic_min_minutes": (2, 30),
-    "topic_max_minutes": (5, 40),
-    "topic_min_score": (0, 10),
-    "quota_daily_units": (1000, 1000000),
-    "quota_reserve_units": (0, 9000),
-    "extras_retry_days": (1, 30),
-    "hashtags_max": (0, 15),
-    "buddy_link_minutes": (1, 60),
-    "buddy_excerpt_chars": (100, 1500),
-    "buddy_list_limit": (1, 100),
-    "buddy_register_minutes": (1, 120),
-    "buddy_rejoin_minutes": (5, 1440),
-    "buddy_events_seconds": (1, 300),
-    "buddy_notes_max": (1, 100),
-    "buddy_stats_days": (1, 365),
-    "buddy_stats_limit": (1, 500),
-    "buddy_meeting_topics": (1, 30),
-    "buddy_usage_minutes": (1, 1440),
-}
-END_LINE_LIMIT = 40  # characters
-PLAYLIST_LIMIT = 150  # characters, with a 50-character series filled in
+_PLAYLIST_LIMIT = 150  # characters, with a 50-character series filled in
 _PLAYLIST_TEMPLATES = ("playlist_full_template", "playlist_shorts_template", "playlist_cuts_template")
-_CATEGORIES = {"1", "2", "10", "15", "17", "19", "20", "22", "23", "24", "25", "26", "27", "28"}
-LINKS_LIMIT = 1000  # characters
-PRIVATE_WORDS_LIMIT = 5000  # characters
 
 
-def _check(name: str, value):
-    """The value, cleaned, or ValueError with a plain message."""
-    default = getattr(DEFAULTS, name)
+def defaults() -> Publishing:
+    """What a setting is when nobody chose it: the value in .env where there is one, else DEFAULTS."""
+    env = get_settings()
+    return replace(DEFAULTS, **{k: tuple(v) if isinstance(v := getattr(env, k), list) else v for k in FROM_ENV})
+
+
+def kind_of(name: str) -> str:
+    """bool, int, float, choice, str_list, int_list, text (several lines) or str."""
+    default, s = getattr(DEFAULTS, name), SETTINGS[name]
+    if isinstance(default, tuple):
+        return "int_list" if isinstance(default[0], int) else "str_list"
+    if s.choices:
+        return "choice"
     if isinstance(default, bool):
+        return "bool"
+    if isinstance(default, int):
+        return "int"
+    return "float" if isinstance(default, float) else "text" if s.lines else "str"
+
+
+def _number(value, s: Setting, whole: bool):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("must be a number.")  # noqa: TRY004 - a bad value from the page, answered as 400
+    if not s.low <= value <= s.high:
+        raise ValueError(f"choose between {s.low:g} and {s.high:g}.")
+    return int(value) if whole else float(value)
+
+
+def _list_of(value) -> list:
+    if isinstance(value, str):
+        value = [v.strip() for v in value.split(",") if v.strip()]
+    if not isinstance(value, (list, tuple)):
+        raise ValueError("a list is needed.")  # noqa: TRY004
+    return list(value)
+
+
+def _checked_value(name: str, value):
+    s, kind = SETTINGS[name], kind_of(name)
+    if kind == "bool":
         if not isinstance(value, bool):
-            raise ValueError(f"{name}: choose on or off.")  # noqa: TRY004 - a bad value from the page, answered as 400
+            raise ValueError("choose on or off.")
         return value
-    if isinstance(default, (int, float)):
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise ValueError(f"{name}: must be a number.")  # noqa: TRY004 - a bad value from the page, answered as 400
-        low, high = _RANGES[name]
-        if not low <= value <= high:
-            raise ValueError(f"{name}: choose between {low:g} and {high:g}.")
-        return int(value) if isinstance(default, int) else float(value)
-    if name in _CHOICES:
-        if value not in _CHOICES[name]:
-            raise ValueError(f"{name}: one of {', '.join(_CHOICES[name])}.")
+    if kind in ("int", "float"):
+        return _number(value, s, kind == "int")
+    if kind == "choice":
+        if isinstance(value, str):
+            value = value.strip()
+        if value not in [v for v, _ in s.choices]:
+            raise ValueError(f"one of {', '.join(str(v) for v, _ in s.choices if v)}.")
         return value
-    if name == "shorts_end_line":
-        value = str(value).strip()
-        if len(value) > END_LINE_LIMIT:
-            raise ValueError(f"shorts_end_line: at most {END_LINE_LIMIT} characters.")
-        if "<" in value or ">" in value:
-            raise ValueError("shorts_end_line: no < or > signs.")
-        return value
-    if name == "translation_languages":
-        codes = [c.strip() for c in str(value).split(",")]
-        if not 1 <= len(codes) <= 10:
-            raise ValueError("translation_languages: between 1 and 10 language codes.")
-        for c in codes:
-            if not (2 <= len(c) <= 8 and all(ch.isascii() and (ch.isalnum() or ch == "-") for ch in c)):
-                raise ValueError(f"translation_languages: '{c}' is not a language code such as es or pt-BR.")
-        if len({c.lower() for c in codes}) != len(codes):
-            raise ValueError("translation_languages: each language only once.")
-        return ",".join(codes)
-    if name in _PLAYLIST_TEMPLATES:
-        value = str(value).strip()
-        if value.count("{series}") != 1 or value.replace("{series}", "").count("{") or value.replace("{series}", "").count("}"):
-            raise ValueError(f"{name}: use {{series}} exactly once and no other braces.")
-        if "<" in value or ">" in value:
-            raise ValueError(f"{name}: no < or > signs.")
-        if len(value.replace("{series}", "x" * 50)) > PLAYLIST_LIMIT:
-            raise ValueError(f"{name}: too long (a playlist name is at most {PLAYLIST_LIMIT} characters).")
-        return value
-    if name == "category_id":
-        value = str(value).strip()
-        if value not in _CATEGORIES:
-            raise ValueError("category_id: not a YouTube category number.")
-        return value
-    if name == "language":
-        value = str(value).strip()
-        if not (2 <= len(value) <= 8 and all(c.isalnum() or c == "-" for c in value)):
-            raise ValueError("language: a language code such as en or en-GB.")
-        return value
+    if kind == "str_list":
+        found, known = list(dict.fromkeys(_list_of(value))), [v for v, _ in s.choices]
+        if wrong := [str(v) for v in found if v not in known]:
+            raise ValueError(f"{', '.join(wrong)} can't be chosen here.")
+        return tuple(found)
+    if kind == "int_list":
+        try:
+            found = [_number(int(v) if isinstance(v, str) else v, s, True) for v in _list_of(value)]
+        except ValueError as exc:
+            raise ValueError(str(exc) if "between" in str(exc) else "numbers separated by commas.") from exc
+        if not 1 <= len(found) <= s.most:
+            raise ValueError(f"between 1 and {s.most} numbers.")
+        return tuple(found)
+    return _checked_text(name, s, value)
+
+
+def _checked_text(name: str, s: Setting, value) -> str:
     if name == "private_words":
         words = [" ".join(w.split()) for w in re.split(r"[,\n]", str(value))]
         words = list(dict.fromkeys(w for w in words if w))
         for word in words:
             if len(re.sub(r"\W", "", word)) < 2:
-                raise ValueError(f"private_words: '{word}' is too short; at least two letters.")
+                raise ValueError(f"'{word}' is too short; at least two letters.")
         value = "\n".join(words)
-        if len(value) > PRIVATE_WORDS_LIMIT:
-            raise ValueError(f"private_words: at most {PRIVATE_WORDS_LIMIT} characters.")
-        return value
-    if name == "links_text":
-        value = str(value).replace("\r\n", "\n").strip()
-        if len(value) > LINKS_LIMIT:
-            raise ValueError(f"links_text: at most {LINKS_LIMIT} characters.")
-        if "<" in value or ">" in value:
-            raise ValueError("links_text: YouTube doesn't allow < or > in a description.")
-        return value
-    raise ValueError(f"Unknown setting: {name}.")
+    value = str(value).replace("\r\n", "\n").strip()
+    if s.needed and not value:
+        raise ValueError("it can't be empty.")
+    if s.longest and len(value) > s.longest:
+        raise ValueError(f"at most {s.longest} characters.")
+    if s.plain and ("<" in value or ">" in value):
+        raise ValueError("no < or > signs (YouTube doesn't allow them).")
+    if name == "translation_languages":
+        codes = [c.strip() for c in value.split(",")]
+        if not 1 <= len(codes) <= 10:
+            raise ValueError("between 1 and 10 language codes.")
+        for c in codes:
+            if not (2 <= len(c) <= 8 and all(ch.isascii() and (ch.isalnum() or ch == "-") for ch in c)):
+                raise ValueError(f"'{c}' is not a language code such as es or pt-BR.")
+        if len({c.lower() for c in codes}) != len(codes):
+            raise ValueError("each language only once.")
+        return ",".join(codes)
+    if name in _PLAYLIST_TEMPLATES:
+        rest = value.replace("{series}", "")
+        if value.count("{series}") != 1 or "{" in rest or "}" in rest:
+            raise ValueError("use {series} exactly once and no other braces.")
+        if len(value.replace("{series}", "x" * 50)) > _PLAYLIST_LIMIT:
+            raise ValueError(f"too long (a playlist name is at most {_PLAYLIST_LIMIT} characters).")
+    if name == "language" and not (2 <= len(value) <= 8 and all(c.isalnum() or c == "-" for c in value)):
+        raise ValueError("a language code such as en or en-GB.")
+    if name == "local_timezone":
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
+            raise ValueError("a time zone such as Asia/Karachi.") from exc
+    return value
+
+
+def _check(name: str, value):
+    """The value, cleaned, or ValueError with a plain message."""
+    try:
+        return _checked_value(name, value)
+    except ValueError as exc:
+        raise ValueError(f"{SETTINGS[name].label} ({name}): {exc}") from None
 
 
 def _cross_check(values: dict) -> None:
@@ -587,6 +588,8 @@ def _cross_check(values: dict) -> None:
             raise ValueError(f"{label} per day can't be more than videos per day.")
     if values["topic_min_minutes"] >= values["topic_max_minutes"]:
         raise ValueError("A topic cut's shortest length must be less than its longest.")
+    if values["shorts_min_s"] >= values["shorts_max_s"]:
+        raise ValueError("The shortest Short must be shorter than the longest.")
     if values["quota_reserve_units"] >= values["quota_daily_units"]:
         raise ValueError("The quota kept in reserve must be less than the daily quota.")
     if sum(values[f"critic_weight_{part}"] for part in ("opening", "alone", "payoff", "takeaway", "concrete")) <= 0:
@@ -670,19 +673,17 @@ _RESET_AT = {**dict.fromkeys(RELEASE_FIELDS, 3), "thumbnail_mode": 4, "hashtags_
              "shorts_style": 7, "shorts_per_meeting": 7}
 
 
-def _saved() -> dict:
+def _without_old(saved: dict) -> dict:
     """The saved choices, without values saved before the rules version that reset them."""
-    saved = prefs.publishing()
     version = saved.get(_RULES_KEY)
     if not isinstance(version, int) or isinstance(version, bool):
         version = 0
     return {k: v for k, v in saved.items() if version >= _RESET_AT.get(k, 0)}
 
 
-def current() -> Publishing:
-    """The choices in force: saved ones that pass the checks, else defaults."""
-    saved = _saved()
-    values = asdict(DEFAULTS)
+def _from(saved: dict) -> Publishing:
+    base = defaults()
+    values = {f.name: getattr(base, f.name) for f in fields(Publishing)}
     for name in values:
         if name in saved:
             try:
@@ -693,18 +694,99 @@ def current() -> Publishing:
     try:
         _cross_check(values)
     except ValueError:
-        return DEFAULTS
+        return base
     return Publishing(**values)
+
+
+# What the running job was started with (for_job), in the thread that runs it.
+_frozen: ContextVar[dict | None] = ContextVar("frozen settings", default=None)
+
+
+def current() -> Publishing:
+    """The choices in force: saved ones that pass the checks, else defaults. While a job
+    runs, its thread gets the values the job started with (all but the `live` ones)."""
+    now = _from(_without_old(prefs.publishing()))
+    frozen = _frozen.get()
+    return replace(now, **frozen) if frozen else now
+
+
+JOB_FILE = "settings.json"
+
+
+@contextmanager
+def for_job(job_dir: Path) -> Iterator[None]:
+    """Everything made in here uses the settings as they were when this job first started,
+    so a change on the page never affects half a video. They are kept in the job's folder: a
+    job that a restart cut off, or whose videos are made again, goes on with the same ones."""
+    if _frozen.get() is not None:
+        yield
+        return
+    path = job_dir / JOB_FILE
+    now = current()
+    values = {f.name: getattr(now, f.name) for f in fields(Publishing) if not SETTINGS[f.name].live}
+    try:
+        kept = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    except (OSError, ValueError):
+        logger.warning("%s can't be read; the job goes on with today's settings", path)
+        kept = {}
+    for name in values:
+        if name in kept:
+            try:
+                values[name] = _check(name, kept[name])
+            except ValueError:
+                pass  # its rules changed since
+    if not kept:
+        job_dir.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(values, ensure_ascii=False, indent=2), encoding="utf-8")
+    token = _frozen.set(values)
+    try:
+        yield
+    finally:
+        _frozen.reset(token)
+
+
+def forget_job(job_dir: Path) -> None:
+    """The next start of this job takes the settings of that moment."""
+    (job_dir / JOB_FILE).unlink(missing_ok=True)
+
+
+def effective(base: Settings | None = None) -> Settings:
+    """core.config's settings with the choices of the page in place of what .env says."""
+    base = base or get_settings()
+    cfg, env = current(), get_settings()
+    changed = {}
+    for name in FROM_ENV:
+        value, before = getattr(cfg, name), getattr(env, name)
+        value = list(value) if isinstance(value, tuple) else value
+        if value != before:
+            changed[name] = value
+    return base.model_copy(update=changed) if changed else base
+
+
+# ------------------------------------------------------------------ changing them
+
+
+class Stale(ValueError):
+    """Somebody else changed the setting since the page was loaded."""
+
+    def __init__(self, text: str, keys: list[str]) -> None:
+        super().__init__(text)
+        self.keys = keys
+
+
+def _same(a, b) -> bool:
+    as_list = [list(x) if isinstance(x, tuple) else x for x in (a, b)]
+    return as_list[0] == as_list[1] and isinstance(a, bool) == isinstance(b, bool)
 
 
 def checked(changes: dict) -> Publishing:
     """What the choices would be with `changes` (any subset of the fields); nothing is
     saved. Raises ValueError with a plain message when a value is wrong."""
-    names = {f.name for f in fields(Publishing)}
-    unknown = sorted(set(changes) - names)
+    unknown = sorted(set(changes) - set(SETTINGS))
     if unknown:
         raise ValueError(f"Unknown setting: {', '.join(unknown)}.")
-    values = asdict(current())
+    now = current()
+    values = {f.name: getattr(now, f.name) for f in fields(Publishing)}
     for name, value in changes.items():
         values[name] = _check(name, value)
     if "translation_languages" not in changes:
@@ -713,18 +795,174 @@ def checked(changes: dict) -> Publishing:
     return Publishing(**values)
 
 
-def save(changes: dict) -> Publishing:
-    """Check and save `changes`, as checked() does."""
-    values = asdict(checked(changes))
-    defaults = asdict(DEFAULTS)
-    stored = {k: v for k, v in values.items() if v != defaults[k]}
+def needs_yes(changes: dict) -> list[str]:
+    """In plain words, which of these changes a person has to say yes to: they make
+    something public, send something out or may cost more."""
+    before, after = current(), checked(changes)
+    found = budget.loosened(before, after)
+    for name in changes:
+        old, new, s = getattr(before, name), getattr(after, name), SETTINGS[name]
+        if not _same(old, new) and "_cap_" not in name and not s.hidden and risk_of(s, old, new) > 1:
+            found.append(say_change(s, old, new))
+    return found
+
+
+# one change at a time, from reading the old values to writing the new ones and the log
+_change_lock = threading.RLock()
+
+
+def save(changes: dict, who: audit.Who = audit.APP, expected: dict | None = None, reason: str = "") -> Publishing:
+    """Check and save `changes`, as checked() does, and write each one down (ledger/audit.py).
+    `expected`: the values the person saw. When one of them is no longer true nothing is
+    saved and Stale says who changed it. A person's save makes the choice (see chosen_keys)."""
+    with _change_lock:
+        before = current()
+        if expected:
+            _refuse_stale(before, changes, expected)
+        after = checked(changes)
+        chosen = chosen_keys()
+        new_chosen = dict(chosen)
+        if who.person:
+            for name in changes:
+                if SETTINGS[name].owner_choice and name not in chosen:
+                    new_chosen[name] = files.now_iso()
+        stored = _write(after, new_chosen)
+        for name in fields_of(before, after):
+            s = SETTINGS[name]
+            old, new = getattr(before, name), getattr(after, name)
+            audit.write(who, "setting", key=name, old=None if s.hidden else old, new=None if s.hidden else new,
+                        reason=reason, undo={"was_set": name in stored, "was_chosen": name in chosen})
+        for name in new_chosen:
+            if name not in chosen and _same(getattr(before, name), getattr(after, name)):
+                value = None if SETTINGS[name].hidden else getattr(after, name)
+                audit.write(who, "choice", key=name, old=value, new=value, reason=reason)
+        return after
+
+
+def fields_of(before: Publishing, after: Publishing) -> list[str]:
+    """The settings that differ."""
+    return [f.name for f in fields(Publishing) if not _same(getattr(before, f.name), getattr(after, f.name))]
+
+
+def _refuse_stale(before: Publishing, changes: dict, expected: dict) -> None:
+    lines, keys = [], []
+    for name, seen in expected.items():
+        if name not in SETTINGS or name not in changes:
+            continue
+        now = getattr(before, name)
+        try:
+            seen, wanted = _check(name, seen), _check(name, changes[name])
+        except ValueError:
+            wanted = changes[name]
+        if _same(seen, now) or _same(wanted, now):
+            continue
+        last = audit.last_change(name)
+        how = audit.when_and_by(last, team_zone()) if last else "meanwhile"
+        is_now = "" if SETTINGS[name].hidden else f" It is now: {say(SETTINGS[name], now)}."
+        lines.append(f"{SETTINGS[name].label}: this was changed {how}.{is_now}")
+        keys.append(name)
+    if lines:
+        raise Stale(" ".join([*lines, "Nothing was saved."]), keys)
+
+
+def _write(p: Publishing, chosen: dict) -> dict:
+    """Save what differs from the defaults, and what the owner chose although it is the
+    default (a later release may have another one). Returns what was saved before."""
+    base = defaults()
+    values = {f.name: getattr(p, f.name) for f in fields(Publishing)}
+    stored = {k: v for k, v in values.items() if k in chosen or not _same(v, getattr(base, k))}
     stored[_RULES_KEY] = RULES_VERSION
-    prefs.set_publishing(stored)
-    return Publishing(**values)
+    before = _without_old(prefs.publishing())
+    prefs.set_publishing(stored, chosen)
+    return before
+
+
+def chosen_keys() -> dict[str, str]:
+    """The owner_choice settings that a person made, and when. What an older version saved
+    counts: somebody chose it."""
+    known = prefs.settings_chosen()
+    if known is None:
+        base = defaults()
+        now = current()
+        saved = _without_old(prefs.publishing())
+        known = {k: "" for k in saved if k in SETTINGS and not _same(getattr(now, k), getattr(base, k))}
+    return {k: v for k, v in known.items() if k in SETTINGS and SETTINGS[k].owner_choice}
+
+
+def keep(names: list[str], who: audit.Who) -> None:
+    """"Keep this": the owner looked at these choices and leaves them as they are."""
+    if unknown := sorted(n for n in names if n not in SETTINGS or not SETTINGS[n].owner_choice):
+        raise ValueError(f"Not one of your choices: {', '.join(unknown)}.")
+    now = current()
+    save({n: getattr(now, n) for n in names}, who)
+
+
+def undo(entry: dict, who: audit.Who) -> Publishing:
+    """Put back exactly what one entry of the log changed. ValueError when the setting was
+    changed again since, or its old value was never written down."""
+    name, extra = entry["key"], entry.get("undo") or {}
+    s = SETTINGS.get(name)
+    if s is None:
+        raise ValueError("This setting does not exist any more.")
+    if s.hidden:
+        raise ValueError(f"{s.label}: its words are not kept in the list of changes, so this can't be undone.")
+    with _change_lock:
+        now, chosen = current(), chosen_keys()
+        if not _same(getattr(now, name), entry["new"]):
+            last = audit.last_change(name)
+            how = audit.when_and_by(last, team_zone()) if last else "since"
+            raise ValueError(f"{s.label} was changed again {how}, so this can't be undone.")
+        old = entry["old"]
+        if extra.get("was_set", True):
+            after = checked({name: old})
+        else:  # nobody had chosen it: the default is in force again (also one of .env outside our limits)
+            after = replace(now, **{name: getattr(defaults(), name)})
+            _cross_check(asdict(after))
+        was_chosen = name in chosen
+        if not extra.get("was_chosen", True):
+            chosen.pop(name, None)
+        _write(after, chosen)
+        audit.write(who, "setting", key=name, old=entry["new"], new=getattr(after, name), undoes=entry["id"],
+                    undo={"was_set": True, "was_chosen": was_chosen})
+        return after
 
 
 def as_dict(p: Publishing | None = None) -> dict:
-    return asdict(p or current())
+    values = asdict(p or current())
+    return {k: list(v) if isinstance(v, tuple) else v for k, v in values.items()}
+
+
+def views() -> list[dict]:
+    """Every setting with what a person reads about it and its value now, in the order of the
+    page. For the page itself: another program gets it without what is `hidden`."""
+    now, base, chosen, last = current(), defaults(), chosen_keys(), audit.last_changes()
+
+    def plain(value):
+        return list(value) if isinstance(value, tuple) else value
+
+    out = []
+    for name, s in SETTINGS.items():
+        change = last.get(name)
+        out.append({
+            "key": name, "label": s.label, "help": s.help, "group": s.group, "type": kind_of(name),
+            "value": plain(getattr(now, name)), "default": plain(getattr(base, name)),
+            "choices": [{"value": v, "label": label} for v, label in s.choices] or None,
+            "suggested": [{"value": v, "label": label} for v, label in s.suggested] or None,
+            "min": s.low, "max": s.high, "unit": s.unit, "max_length": s.longest, "advanced": s.advanced,
+            "aliases": list(s.aliases), "risk": s.risk, "quieter": s.quieter, "outside": s.outside,
+            "testable": s.testable, "test_values": list(s.test_values) or None, "owner_choice": s.owner_choice,
+            "chosen": name in chosen, "own_words": s.own_words, "hidden": s.hidden, "live": s.live, "env": s.env,
+            "changed": {"at": change["at"], "by": audit.by(change), "old": change.get("old")} if change else None,
+        })
+    return out
+
+
+def team_zone() -> tzinfo:
+    """The team's time zone (local_timezone), else UTC."""
+    try:
+        return ZoneInfo(current().local_timezone)
+    except (ZoneInfoNotFoundError, ValueError, OSError):  # only .env can still say something else
+        return UTC
 
 
 @dataclass(frozen=True)
@@ -748,6 +986,8 @@ class ShortsLook:
     end_card: bool = False
     end_card_seconds: float = 4.5
     min_face_px: int = 180  # the smallest camera box a reel shows
+    card_headline: str = "Watch the full meeting"
+    card_line: str = "Link in the related video below"
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -786,7 +1026,7 @@ def looks(p: Publishing | None = None) -> Looks:
             loudness=p.shorts_loudness, target_lufs=p.loudness_target_lufs, denoise=p.audio_denoise,
             trim_pauses=p.shorts_trim_pauses, max_pause_s=p.shorts_max_pause_s,
             end_card=p.shorts_end_card, end_card_seconds=p.shorts_end_card_seconds,
-            min_face_px=p.reel_min_face_px),
+            min_face_px=p.reel_min_face_px, card_headline=p.end_card_headline, card_line=p.end_card_line),
         full=FullLook(loudness=p.full_loudness, target_lufs=p.loudness_target_lufs, hd=p.full_hd,
                       hook_overlay=p.full_hook_overlay),
     )

@@ -117,7 +117,7 @@ def test_a_never_post_word_in_a_typed_title_or_description_no_longer_refuses_a_p
 
 def test_the_apps_own_team_line_and_the_owners_links_are_not_looked_at():
     pub_settings.save({"links_text": "Our private beta: https://flolabs.example/join"})
-    assert publish_run.listed_words("Moving to Redis", f"Notes.\n{describe.ORG_LINE}\nOur private beta: https://flolabs.example/join") is None
+    assert publish_run.listed_words("Moving to Redis", f"Notes.\n{pub_settings.DEFAULTS.brand_line}\nOur private beta: https://flolabs.example/join") is None
     assert publish_run.listed_words("Moving to Redis", "Notes about the private beta") is None  # only the meeting's title decides never-post (owner, 2026-12-08)
 
 

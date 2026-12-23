@@ -7,8 +7,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 import api.main as api_main
+from core.registry import SETTINGS
 from ledger import files
 from publish import settings as publishing
+
+CHOICES = sorted(name for name in SETTINGS if publishing.kind_of(name) == "choice")
 
 
 @pytest.fixture
@@ -18,8 +21,8 @@ def client():
 
 def test_get_returns_settings_and_defaults(client):
     body = client.get("/publishing/settings").json()
-    assert body["settings"] == publishing.as_dict(publishing.DEFAULTS)
-    assert body["defaults"] == publishing.as_dict(publishing.DEFAULTS)
+    assert body["settings"] == publishing.as_dict(publishing.defaults())
+    assert body["defaults"] == publishing.as_dict(publishing.defaults())
 
 
 def test_post_saves_and_get_returns_the_new_values(client):
@@ -134,17 +137,17 @@ def test_each_new_value_can_be_saved_and_read_back():
     assert got.shorts_hook_seconds == 0.0
 
 
-@pytest.mark.parametrize("name", sorted(publishing._CHOICES))
+@pytest.mark.parametrize("name", CHOICES)
 def test_a_select_refuses_an_unknown_value(client, name):
     res = client.post("/publishing/settings", json={name: "sideways"})
     assert res.status_code == 400
-    assert f"{name}: one of " in res.json()["detail"]
+    assert f"({name}): one of " in res.json()["detail"]
 
 
 def test_thumbnail_design_defaults_and_checks():
     assert publishing.DEFAULTS.thumbnail_design == "smart"
     assert publishing.DEFAULTS.thumbnail_ai is True
-    for value in publishing._CHOICES["thumbnail_design"]:
+    for value, _ in SETTINGS["thumbnail_design"].choices:
         assert publishing.save({"thumbnail_design": value}).thumbnail_design == value
     with pytest.raises(ValueError, match="thumbnail_ai"):
         publishing.save({"thumbnail_ai": "yes"})
@@ -286,7 +289,8 @@ def test_looks_are_frozen_snapshots_that_match_current():
                   "hd": p.shorts_hd, "loudness": p.shorts_loudness, "target_lufs": p.loudness_target_lufs,
                   "denoise": p.audio_denoise, "trim_pauses": p.shorts_trim_pauses,
                   "max_pause_s": p.shorts_max_pause_s, "end_card": p.shorts_end_card,
-                  "end_card_seconds": p.shorts_end_card_seconds, "min_face_px": p.reel_min_face_px}
+                  "end_card_seconds": p.shorts_end_card_seconds, "min_face_px": p.reel_min_face_px,
+                  "card_headline": p.end_card_headline, "card_line": p.end_card_line}
     assert lk.full.as_dict() == {"loudness": p.full_loudness, "target_lufs": p.loudness_target_lufs,
                                  "hd": p.full_hd, "hook_overlay": p.full_hook_overlay}
     assert lk.as_dict() == {"shorts": sd, "full": lk.full.as_dict()}
@@ -336,15 +340,6 @@ def test_capacity_warning_says_when_the_release_hours_cannot_hold_the_videos():
     assert publishing.capacity_warning(dataclasses.replace(p, min_gap_hours=0)) is None
     assert publishing.capacity_warning(dataclasses.replace(p, scheduled=False)) is None
     assert publishing.capacity_warning(dataclasses.replace(p, min_gap_hours=2.0)) is None  # 7 fit
-
-
-def test_every_setting_is_on_the_page_with_a_label_and_help():
-    import re
-    from pathlib import Path
-
-    page = (Path(__file__).resolve().parent.parent / "web" / "app.html").read_text(encoding="utf-8")
-    for field in dataclasses.fields(publishing.Publishing):
-        assert re.search(rf'\["{field.name}", "(?:check|number|text|area|select)", "[^"]+", "[^"]', page), field.name
 
 
 def test_how_long_things_are_kept_can_be_changed_within_limits(client):

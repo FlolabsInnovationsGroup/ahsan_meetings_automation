@@ -100,16 +100,35 @@ def set_never_post(entries: list[str], taken_off: Callable[[list[str]], list[str
 
 
 def publishing() -> dict:
-    """The side panel's publishing choices as saved (publish/settings.py checks
-    each value and fills in the defaults); {} when nobody changed any."""
-    value = _read().get("publishing")
-    return value if isinstance(value, dict) else {}
+    """The settings as saved (publish/settings.py checks each value and fills in the
+    defaults); {} when nobody changed any. The hours finished jobs are kept have had a place
+    of their own since before the others."""
+    data = _read()
+    value = data.get("publishing")
+    found = value if isinstance(value, dict) else {}
+    if "job_retention_hours" in data:
+        found = {**found, "job_retention_hours": data["job_retention_hours"]}
+    return found
 
 
-def set_publishing(values: dict) -> None:
+def settings_chosen() -> dict[str, str] | None:
+    """The settings a person decided on, and when (publish/settings.py chosen_keys); None when
+    the file is from before that was written down."""
+    value = _read().get("settings_chosen")
+    return {k: str(v) for k, v in value.items()} if isinstance(value, dict) else None
+
+
+def set_publishing(values: dict, chosen: dict[str, str] | None = None) -> None:
+    values = dict(values)
     with _write_lock:
         data = _read()
+        if "job_retention_hours" in values:
+            data["job_retention_hours"] = values.pop("job_retention_hours")
+        else:
+            data.pop("job_retention_hours", None)
         data["publishing"] = values
+        if chosen is not None:
+            data["settings_chosen"] = chosen
         files.write_json(_path(), data)
 
 

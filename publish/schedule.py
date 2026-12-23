@@ -34,9 +34,7 @@ import threading
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Literal
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from core.config import get_settings
 from core.logging import get_logger
 from ledger import files
 
@@ -81,14 +79,8 @@ class Booking:
 
 
 def team_zone() -> tzinfo:
-    """The team's time zone (settings.local_timezone), else UTC."""
-    name = get_settings().local_timezone
-    if name:
-        try:
-            return ZoneInfo(str(name))
-        except (ZoneInfoNotFoundError, ValueError):
-            logger.warning("unknown time zone %r; release slots use UTC", name)
-    return UTC
+    """The team's time zone (the setting local_timezone), else UTC."""
+    return pub_settings.team_zone()
 
 
 def team_zone_name() -> str:

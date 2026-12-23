@@ -26,6 +26,7 @@ from decide.chapters import ChapterResult
 from decide.gemini_client import RerankResult
 from ingest import zoom as zoom_module
 from ingest.validate import VideoInfo
+from publish import settings as pub_settings
 from slice.profile import MediaInfo, StreamHeader
 from slice.silence import SilenceMap, SilenceParams
 
@@ -1150,6 +1151,7 @@ def test_silence_cutting_can_be_switched_off_per_job_or_for_the_server(monkeypat
 
     monkeypatch.setenv("SILENCE_CUT_ENABLED", "false")
     get_settings.cache_clear()
+    pub_settings.forget_job(Path(job.edl_path).parent)  # another meeting, not this one made again
     _, detect_calls = _silent_meeting(monkeypatch, [(47.0, 53.0)])
     assert detect_calls == []
     _, detect_calls = _silent_meeting(monkeypatch, [(47.0, 53.0)], options=JobOptions(cut_silence=True))

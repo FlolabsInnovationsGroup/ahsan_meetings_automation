@@ -32,7 +32,7 @@ def _slow_plan():
 
 
 def _shipped_defaults():
-    pub_settings.save(asdict(pub_settings.DEFAULTS))
+    pub_settings.save(asdict(pub_settings.defaults()))
 
 
 def zone(name: str, monkeypatch) -> None:

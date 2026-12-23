@@ -164,7 +164,7 @@ def short_name(index: int) -> str:
 
 
 def render_outputs(inp: RenderInputs, *, set_status: StatusFn, on_progress: ProgressFn | None = None) -> RenderOutputs:
-    settings = get_settings()
+    settings = publish_settings.effective()
     media = inp.media
     job_dir = inp.job_dir
     # everything temporary lives under tmp/, which startup reconciliation
@@ -627,7 +627,7 @@ def render_topic_cut(
     meeting's is long gone by now)."""
     from edl.builder import slice_edl
 
-    settings = get_settings()
+    settings = publish_settings.effective()
     media = inp.media
     work_dir = Path(work_dir)
     notes: list[str] = []

@@ -3,6 +3,7 @@ import hashlib
 import json
 import time
 from contextlib import contextmanager
+from functools import wraps
 from pathlib import Path
 
 from core import ai_notes, disk
@@ -54,6 +55,8 @@ from ingest.store import title_from_filename
 from ingest.validate import AVSyncError, check_length, validate_video
 from ingest.youtube import download_youtube
 from outputs import RenderInputs
+from publish.settings import effective as effective_settings
+from publish.settings import for_job as settings_for_job
 from slice.intro_outro import find_intro_outro
 from slice.profile import MediaInfo, probe_media
 from slice.silence import (
@@ -94,6 +97,18 @@ def check_disk(min_free: int | None = None) -> None:
         )
 
 
+def _frozen(run):
+    """The whole run uses the settings the job first started with (publish/settings.py for_job)."""
+
+    @wraps(run)
+    def wrapped(job: JobRecord, *args, **kw):
+        with settings_for_job(get_settings().jobs_dir / job.job_id):
+            return run(job, *args, **kw)
+
+    return wrapped
+
+
+@_frozen
 def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
     """End-to-end pipeline: transcribe -> one AI pass (keep/remove + highlight
     score per sentence) -> re-rank the best moments -> EDL on the source frame
@@ -107,7 +122,7 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
     the re-rank and the transcript are saved as they are produced, so running
     the same job again (e.g. rendering a decide_only job) reuses them.
     """
-    settings = get_settings()
+    settings = effective_settings()
     opts = job.options
     source_path = Path(job.source_path)
     job_dir = settings.jobs_dir / job.job_id
@@ -195,7 +210,7 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
             judgments = judge_segments(
                 segments,
                 caller=caller,
-                highlights_criteria=opts.highlights_criteria,
+                highlights_criteria=opts.highlights_criteria or settings.highlights_criteria,
                 on_progress=_progress_updater(job, update),
                 persist_path=job_dir / "decisions.json",
                 notes=opts.ai_notes,
@@ -917,6 +932,7 @@ def _progress_updater(job: JobRecord, update: "callable[[JobRecord], None]") -> 
     return on_progress
 
 
+@_frozen
 def run_youtube_pipeline(job: JobRecord, update: "callable[[JobRecord], None]", url: str) -> None:
     """Download a YouTube URL first, then run the normal pipeline against the local file."""
     if not job.source_path or not Path(job.source_path).exists():
@@ -941,6 +957,7 @@ def run_youtube_pipeline(job: JobRecord, update: "callable[[JobRecord], None]", 
     run_pipeline(job, update)
 
 
+@_frozen
 def run_zoom_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
     """Fetch a Zoom cloud recording (MP4 + Zoom's own transcript) into the job
     folder as source.mp4/source.vtt, then run the normal pipeline on it. A

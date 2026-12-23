@@ -253,8 +253,9 @@ def private_stop(job: JobRecord) -> str | None:
 def listed_words(title: str, description: str) -> str | None:
     """A never-post word in the words that would go up, or None. What the app
     puts in every description (the team line, the owner's links) is left out."""
-    text = description.replace(describe.ORG_LINE, " ")
-    for line in pub_settings.current().links_text.splitlines():
+    cfg = pub_settings.current()
+    text = description
+    for line in (cfg.brand_line, *cfg.links_text.splitlines()):
         if line.strip():
             text = text.replace(line.strip(), " ")
     return never_post.match_words(f"{title} . {text}")

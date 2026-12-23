@@ -547,7 +547,8 @@ def render_reel(
         card_frames = max(1, round(look.end_card_seconds * float(fps))) if look.end_card and look.end_card_seconds else 0
         card = None
         if card_frames:
-            png = render_end_card(work_dir / "end_card.png", card_title or clip.title, (W, H), card_picture)
+            png = render_end_card(work_dir / "end_card.png", card_title or clip.title, (W, H), card_picture,
+                                  headline=look.card_headline, line=look.card_line)
             card = cv2.cvtColor(cv2.resize(cv2.imread(str(png)), (W, H)), cv2.COLOR_BGR2RGBA)
         total = tl.frames + card_frames
         samples = sum(samples_at_frame(e, fps) - samples_at_frame(s, fps) for s, e in tl.spans)

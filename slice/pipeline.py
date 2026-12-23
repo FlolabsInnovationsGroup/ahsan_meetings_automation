@@ -54,6 +54,7 @@ from core.timeline import (
     samples_at_frame,
     to_frame,
 )
+from publish.settings import effective as effective_settings
 
 from . import layout as layout_mod
 from .align import align_clip
@@ -980,7 +981,7 @@ def _render_short_reel(source, audio_flac, clip, media, words, out_path, srt_pat
         if reel_plan is None:
             raise _NoReel("no AI available for the plan")
         card_s = look.end_card_seconds if getattr(look, "end_card", False) else 0.0
-        max_s = max(REEL_MIN_S, get_settings().shorts_max_s - card_s)
+        max_s = max(REEL_MIN_S, effective_settings().shorts_max_s - card_s)
         word_times = _aligned_times(audio_flac, words, clip.start, clip.end)
         plain, storyboard = plain_reason, None
         try:
@@ -1171,7 +1172,7 @@ def _render_short_new(
         if card_frames:
             try:
                 card_png = render_end_card(work_dir / "end_card.png", card_title or clip.title, (width, height),
-                                           card_picture)
+                                           card_picture, headline=look.card_headline, line=look.card_line)
             except Exception as exc:
                 if is_fatal(exc):
                     raise

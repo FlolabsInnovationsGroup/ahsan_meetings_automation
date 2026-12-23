@@ -23,7 +23,6 @@ import unicodedata
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from core.config import get_settings
 from core.models import JobRecord
 
 FINAL_KEY = "final.mp4"  # the artifact's key in job.artifacts: the API, n8n and the UI use it
@@ -189,14 +188,15 @@ def _to_date(g: dict, default_year: int | None) -> date | None:
 
 def _zone(name: str | None = None) -> tzinfo:
     """The zone a meeting's day is counted in: the meeting's own (Zoom sends
-    one), else settings.local_timezone (the team's), else UTC."""
-    for candidate in (name, get_settings().local_timezone):
-        if candidate:
-            try:
-                return ZoneInfo(str(candidate))
-            except (ZoneInfoNotFoundError, ValueError):
-                continue
-    return UTC
+    one), else the team's (the setting local_timezone), else UTC."""
+    if name:
+        try:
+            return ZoneInfo(str(name))
+        except (ZoneInfoNotFoundError, ValueError):
+            pass
+    from publish.settings import team_zone
+
+    return team_zone()
 
 
 def _local_day(moment: datetime, zone: tzinfo) -> date:

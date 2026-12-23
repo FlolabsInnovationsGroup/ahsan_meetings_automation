@@ -29,7 +29,6 @@ from publish import settings as publishing_settings
 logger = get_logger(__name__)
 
 FEATURE = "playlists"
-DESCRIPTION = "Real R&D team meetings from FloLabs Innovations Group."
 PLAYLIST_BACKFILL_PER_DAY = 60  # about 3000 quota units, so uploads keep theirs
 SHORT_MAX_SECONDS = 180
 AFTER_PUBLISH = timedelta(minutes=15)
@@ -77,7 +76,7 @@ def ensure(series_key: str, which: str, cfg=None) -> optional.Outcome:
     if not playlist_id:
         made = optional.call(
             FEATURE, youtube_extra.UNITS_INSERT,
-            lambda: youtube_extra.create_playlist(title, DESCRIPTION, privacy="public"))
+            lambda: youtube_extra.create_playlist(title, publishing_settings.current().playlist_description, privacy="public"))
         if made.status != optional.DONE:
             return made
         playlist_id = made.value

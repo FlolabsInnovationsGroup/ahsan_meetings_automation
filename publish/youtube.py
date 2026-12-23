@@ -368,12 +368,16 @@ def upload_video(
     from googleapiclient.errors import HttpError
     from googleapiclient.http import MediaFileUpload
 
+    from publish import settings as pub_settings
+
+    cfg = pub_settings.current()
     creds = _load_credentials()
     service = build("youtube", "v3", credentials=creds, cache_discovery=False)
     def make_request(with_localizations: dict | None):
         body = insert_body(
             title, description, privacy, tags=tags, publish_at=publish_at, category_id=category_id,
             language=language, recording_date=recording_date, localizations=with_localizations,
+            made_for_kids=cfg.made_for_kids, altered_content=cfg.altered_content,
         )
         parts = ["snippet", "status"]
         if "recordingDetails" in body:
@@ -437,6 +441,8 @@ def insert_body(
     language: str | None = None,
     recording_date: str | None = None,
     localizations: dict | None = None,
+    made_for_kids: bool = False,
+    altered_content: bool = False,
 ) -> dict:
     """The videos.insert request body. A scheduled video (`publish_at`) is
     always private: YouTube only schedules a private video that was never
@@ -451,8 +457,8 @@ def insert_body(
         snippet["defaultAudioLanguage"] = language
     status: dict = {
         "privacyStatus": "private" if publish_at is not None else privacy,
-        "selfDeclaredMadeForKids": False,
-        "containsSyntheticMedia": False,
+        "selfDeclaredMadeForKids": made_for_kids,
+        "containsSyntheticMedia": altered_content,
     }
     if publish_at is not None:
         status["publishAt"] = publish_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")

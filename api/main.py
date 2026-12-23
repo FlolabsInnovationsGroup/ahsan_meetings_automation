@@ -859,20 +859,21 @@ def get_autopilot() -> dict:
     from publish import pullback
     from publish import settings as publishing
 
+    cfg = publishing.current()
     no_shorts = archive_keep.no_short_reasons([f"zoom:{m.uuid}" for m in open_rows + done_rows])
     return {
         "enabled": state.enabled,
         "paused": state.paused,
-        "privacy": settings.autopilot_privacy,
-        "wait_hours": settings.autopilot_transcript_wait_hours,
-        "check_minutes": settings.autopilot_check_minutes,
+        "privacy": cfg.autopilot_privacy,
+        "wait_hours": cfg.autopilot_transcript_wait_hours,
+        "check_minutes": cfg.autopilot_check_minutes,
         "start_after": state.start_after,
         "watching": zoom_emails.autopilot_emails(),
         "webhook": bool(settings.zoom_webhook_secret_token),
         "busy": job_queue.is_busy(),
         "last_check_at": state.last_check_at,
         "last_check_error": state.last_check_error,
-        "next_check_at": (last + timedelta(minutes=settings.autopilot_check_minutes)).isoformat()
+        "next_check_at": (last + timedelta(minutes=cfg.autopilot_check_minutes)).isoformat()
         if last else None,
         "schedule": [s.model_dump() for s in state.schedule if not s.checked][:5],
         "schedule_error": state.schedule_error,
@@ -882,7 +883,7 @@ def get_autopilot() -> dict:
         "problems": _open_problems(),
         # what the app itself made private (publish/pullback.py), and how far back it goes (0 = no limit)
         "taken_down": pullback.taken_down(),
-        "pull_back_days": publishing.current().pull_back_days,
+        "pull_back_days": cfg.pull_back_days,
         "meetings": [
             {**m.model_dump(), "label": _STATE_LABELS.get(m.state, m.state),
              "job_exists": bool(m.job_id and _safe_get_job(m.job_id)),
@@ -1152,7 +1153,7 @@ def get_publishing_settings() -> dict:
     from publish import settings as publishing_settings
 
     return {"settings": publishing_settings.as_dict(),
-            "defaults": publishing_settings.as_dict(publishing_settings.DEFAULTS),
+            "defaults": publishing_settings.as_dict(publishing_settings.defaults()),
             "warning": publishing_settings.capacity_warning()}
 
 
