@@ -22,7 +22,7 @@ from .usage import _purpose
 DAYS = 28
 KINDS = {"full": "Full video", "topic": "Topic video", "short": "Reel"}
 PURPOSES = {"editing": "Editing the meetings", "reel": "Planning the reels", "critic": "The second opinion", "chat": "The chat",
-            "translate": "Translations", "description": "Descriptions", "thumbnail": "Thumbnail cards"}
+            "translate": "Translations", "description": "Descriptions", "thumbnail": "Thumbnail cards", "chapters": "Chapters"}
 
 
 def _s(n: int, one: str) -> str:

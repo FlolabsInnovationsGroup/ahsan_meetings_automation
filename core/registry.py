@@ -625,7 +625,7 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
            "0-100. At this share the second opinion stops; the other extras follow one by one until the limit.",
            low=0, high=100, unit="%", advanced=True, live=True, aliases=("extras stop",)),
         _s("ai_model", 2, "AI model that cuts the meetings",
-           "It decides what is kept, scores the moments and writes the chapters. By far the most of the cost.",
+           "It decides what is kept, finds what is private and chooses the moments. More than half of the cost.",
            choices=_models("As set up on the server"), owner_choice=True,
            aliases=("anthropic_model", "Claude model", "main model")),
         _s("reel_model", 2, "AI model that plans the reels",
@@ -634,8 +634,9 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
         _s("critic_model", 2, "AI model for the second opinion",
            "Another model than the one that chose sees other things.",
            choices=_models("The same as the one that cuts"), owner_choice=True, aliases=("second opinion model",)),
-        _s("texts_model", 2, "AI model for descriptions, cards and translations",
-           "Used for what a video is uploaded with. Code checks every line of it, so a cheap model is enough here.",
+        _s("texts_model", 2, "AI model for chapters, descriptions, cards and translations",
+           "Used for the words a video is uploaded with, about a third of the cost. Code checks every line of them, so a "
+           "cheap model is enough here.",
            choices=_models("The same as the one that cuts"), owner_choice=True, aliases=("description model",)),
     )),
     ("Autopilot", (

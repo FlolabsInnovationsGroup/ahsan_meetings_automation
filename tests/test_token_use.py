@@ -116,7 +116,7 @@ def judged(contents: str) -> str:
 
 
 def chaptered(contents: str) -> str:
-    lines = [int(n) for n in re.findall(r"^\[(\d+) [\d:]+\]", contents, re.MULTILINE)]
+    lines = [int(n) for n in re.findall(r"^(\d+) ", contents.partition("</transcript>")[0], re.MULTILINE)]
     return "\n".join(f"{n}|Chapter {k} on caching" for k, n in enumerate(lines[:: max(1, len(lines) // 9)][:9]))
 
 
@@ -235,7 +235,7 @@ def test_the_long_description_reads_the_meeting_the_chapters_have_just_sent(api,
     chapters, text = api.bodies
     assert begins(chapters) == begins(text) and "".join(marked(text)) == found.ready
     assert len(found.ready) / 3.5 > 10_000 and tokens(text) - len(found.ready) / 3.5 < 900  # what it reads at the full price
-    assert tokens(chapters) < 15_500
+    assert chapters["model"] == text["model"] and tokens(chapters) < 14_500
     question = text["messages"][0]["content"][1]["text"]
     assert "6 to 12" in question and "How a cache makes a page fast" in question and "Not in the reel" not in question
     # and the publish panel finds it made
@@ -255,12 +255,25 @@ def test_the_transcript_is_only_marked_when_the_description_really_follows(api, 
     api.answer = chaptered
     generate_chapters(clean_words(), clean_words()[-1].end, caller=caller)
     assert marked(api.bodies[0]) == []
-    for change in ({"ai_descriptions": False}, {"texts_model": "claude-haiku-5-5"}):
-        pub_settings.save(change)
-        assert not pipeline._description_follows(job, caller)
-        pub_settings.save({"ai_descriptions": True, "texts_model": ""})
+    pub_settings.save({"ai_descriptions": False})
+    assert not pipeline._description_follows(job, caller)
+    pub_settings.save({"ai_descriptions": True})
     assert not pipeline._description_follows(a_job(zoom_meeting={"topic": "Operations weekly"}), caller)
     assert pipeline._description_follows(job, caller)
+
+
+def test_the_chapters_are_written_by_the_model_for_the_texts(api, monkeypatch):
+    """The long description reads the transcript they have sent, which only the same model can."""
+    settings, caller = get_settings(), gemini_client.LazyCaller()
+    assert pipeline._texts_caller(caller, settings) == (caller, False)  # as long as nobody chose another one
+    assert caller.model == gemini_client.make_texts_caller().model
+    pub_settings.save({"texts_model": "claude-haiku-5-5"})
+    texts, separate = pipeline._texts_caller(caller, settings)
+    assert separate and texts.model == gemini_client.make_texts_caller().model == "claude-haiku-5-5"
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    get_settings.cache_clear()
+    caller = gemini_client.LazyCaller()
+    assert pipeline._texts_caller(caller, get_settings()) == (caller, False)  # the texts are the other provider's too
 
 
 def test_deliver_asks_for_the_description_right_after_the_chapters(monkeypatch, tmp_path):

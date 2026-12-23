@@ -1,7 +1,7 @@
 """YouTube chapters (plan D10).
 
 1. `generate_chapters`: the LLM picks the sentence that introduces each topic
-   from the CLEANED transcript (numbered lines with their cleaned time).
+   from the CLEANED transcript (numbered lines, the cleaned time once a minute).
    Sentence-level picks put a chapter exactly where the new topic starts; the
    first version used ~50 s blocks and started 5 of 12 chapters 20-40 s early.
 2. `finalize_chapters`: map them onto the final video — shift by what plays
@@ -85,7 +85,15 @@ def _clock(seconds: float, hours: bool = False) -> str:
 
 
 def chapter_lines(clean_words: list[Word]) -> str:
-    return "\n".join(f"[{i} {_clock(w.start)}] {w.word[:LINE_TEXT_LIMIT]}" for i, w in enumerate(clean_words))
+    """One line a sentence, with its number. The time stands on a line of its own, and only when
+    another minute has begun: at every sentence it was an eighth of all that was sent."""
+    lines, minute = [], -1
+    for i, w in enumerate(clean_words):
+        if int(w.start // 60) > minute:
+            minute = int(w.start // 60)
+            lines.append(f"({_clock(w.start)})")
+        lines.append(f"{i} {w.word[:LINE_TEXT_LIMIT]}")
+    return "\n".join(lines)
 
 
 def generate_chapters(

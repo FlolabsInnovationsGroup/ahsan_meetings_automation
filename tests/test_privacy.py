@@ -289,7 +289,7 @@ def studio(monkeypatch):
 
     monkeypatch.setattr(pipeline_module, "rerank_moments", rerank)
 
-    def chapters(clean_words, duration, caller=None, notes=""):
+    def chapters(clean_words, duration, **asked):
         seen["texts"].append(" ".join(w.word for w in clean_words))
         return ChapterResult([Chapter(start=0, title="The cache"), Chapter(start=duration / 2, title="More of the cache")], True, [])
 
