@@ -99,7 +99,8 @@ def definitions(members: Sequence[Member], extra: Sequence[ExtraTool] = ()) -> l
         tool("run_action", "Do something: an id from find_actions with its input.", ["buddy", "action"], action=text,
              input={"type": "object"}),
         tool("inbox", "What waits for the person, with the actions that answer each item. A long list has only the "
-             "beginning of each text: narrow it with kind or platform.", kind=text, platform=text),
+             "beginning of each text (narrow it with kind or platform), and there `input` goes with any of `actions`.",
+             kind=text, platform=text),
         tool("activity", "What happened, newest first. since: a time with its offset, like 2027-01-04T00:00:00+00:00.",
              since={"type": "string", "format": "date-time"}, platform=text),
         tool("numbers", "Reports with numbers. Without `report`: the list of reports.", ["buddy"], report=text,
@@ -118,8 +119,12 @@ def definitions(members: Sequence[Member], extra: Sequence[ExtraTool] = ()) -> l
 
 
 # ---- the size of a result
+def _text(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
 def _size(value: Any) -> int:
-    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str))
+    return len(_text(value))
 
 
 def _strings(value: Any, longest: int) -> Any:
@@ -133,18 +138,36 @@ def _strings(value: Any, longest: int) -> Any:
 
 
 def _lists(value: Any, name: str = "") -> list[tuple[list, str]]:
-    out = [(value, name)] if isinstance(value, list) else []
-    for key, part in (value.items() if isinstance(value, dict) else ((name, v) for v in value)
-                      if isinstance(value, list) else ()):
-        out += _lists(part, key)
-    return out
+    """Every list that may lose rows, and what it is called. A table loses whole rows, never one of its cells."""
+    if isinstance(value, list):
+        return [(value, name), *(x for part in value for x in _lists(part, name))]
+    if not isinstance(value, dict):
+        return []
+    if "columns" in value and isinstance(value.get("rows"), list):
+        return [(value["rows"], "rows" if "type" in value else name)]  # a card of a report, or one of ours
+    return [x for key, part in value.items() for x in _lists(part, key)]
+
+
+def _table(rows: list) -> Any:
+    """More than a few rows of one kind as a small table: the names stand there once, and so does what is the same in
+    every row. What only few rows have stays with its name, in a last cell."""
+    if len(rows) <= FEW or not all(isinstance(r, dict) for r in rows):
+        return rows
+    names = dict.fromkeys(name for r in rows for name in r)
+    same = {n: rows[0][n] for n in names if all(n in r and _text(r[n]) == _text(rows[0][n]) for r in rows)}
+    often = [n for n in names if n not in same and sum(n in r for r in rows) * 2 >= len(rows)]
+    seldom = [n for n in names if n not in same and n not in often]
+    cells = [[*(r.get(n) for n in often), *([{n: r[n] for n in seldom if n in r}] if any(n in r for n in seldom) else [])]
+             for r in rows]
+    out = ({"same_in_every_row": same} if same else {}) | {"columns": [*often, *(["also"] if seldom else [])], "rows": cells}
+    return out if _size(out) < _size(rows) else rows
 
 
 def fit(value: dict, *, total: Mapping[str, int | None] | None = None, max_rows: int = MAX_ROWS,
         max_chars: int = MAX_CHARS) -> str:
-    """A result as text for the model: at most `max_rows` rows a list and about 2,000 tokens. Whole rows are left out, never half
-    of one, and the text ends with how many: "12 more settings: narrow the search". `total`: how many there are in all;
-    None when there are more and nobody counted them."""
+    """A result as text for the model: at most `max_rows` rows a list and about 2,000 tokens. A list of more than a few
+    rows is told as a table. Whole rows are left out, never half of one, and the text ends with how many: "12 more settings:
+    narrow the search". `total`: how many there are in all; None when there are more and nobody counted them."""
     value = _strings(json.loads(json.dumps(value, default=str)), LONG_TEXT)
     left: dict[str, int] = {}
 
@@ -158,6 +181,7 @@ def fit(value: dict, *, total: Mapping[str, int | None] | None = None, max_rows:
     for rows, name in _lists(value):
         if len(rows) > max_rows:
             drop(rows, name, max_rows)
+    value = {name: _table(part) if isinstance(part, list) else part for name, part in value.items()}
     longest = LONG_TEXT
     while (size := _size(value)) > max_chars:
         rows, name = max(((r, n) for r, n in _lists(value) if len(r) > 1), key=lambda x: _size(x[0]), default=(None, ""))
@@ -171,7 +195,7 @@ def fit(value: dict, *, total: Mapping[str, int | None] | None = None, max_rows:
             drop(rows, name, max(1, len(rows) // 2))
         else:
             return json.dumps(value, ensure_ascii=False, default=str)[:max_chars] + "\n(cut: ask for less at once)"
-    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+    text = _text(value)
     uncounted = [name for name, count in (total or {}).items() if count is None]
     more = [f"{'' if name in uncounted else f'{n} '}more {re.sub('[_-]', ' ', name) or 'rows'}"
             for name, n in (dict.fromkeys(uncounted, 1) | left).items() if n > 0]
@@ -234,7 +258,13 @@ def _item(row: Mapping) -> dict:
 
 
 def _item_in_a_list(row: Mapping) -> dict:
-    return {k: _strings(v, SHORT_TEXT) if k in ("why", "text", "before", "after") else v for k, v in row.items()}
+    """The beginning of each text; and buttons that all send the same are told by their actions and that one input."""
+    out = {k: _strings(v, SHORT_TEXT) if k in ("why", "text", "before", "after") else v for k, v in row.items()}
+    choices = out.get("choices") or []
+    if len({_text(c["input"]) for c in choices}) == 1:
+        del out["choices"]
+        out |= {"actions": [c["action"] for c in choices], "input": choices[0]["input"]}
+    return out
 
 
 def every_setting(backend: Backend, member: str, input: dict, who: Who) -> list[dict]:

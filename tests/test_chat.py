@@ -213,7 +213,9 @@ def test_long_lists_are_cut_and_say_so(house, talk):
         for n in range(30):
             state.meetings[f"x{n}"] = house.meeting(f"x{n}", "Garden Robots Meeting", "ready")
     talk.say("all meetings", [("find_meetings", {})])
-    assert talk.claude.results.count('"meeting":') == chatbot.MOST and "13 more: use other words" in talk.claude.results
+    told = json.loads(talk.claude.results.split("\n")[1])
+    assert len(told["meetings"]["rows"]) == chatbot.MOST and "13 more: use other words" in told["more"]
+    assert told["meetings"]["same_in_every_row"]["name"] == "Garden Robots Meeting"  # said once, not twenty times
 
 
 # ------------------------------------------------------------------ when the model does not answer
