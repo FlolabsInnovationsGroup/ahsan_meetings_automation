@@ -69,7 +69,7 @@ def test_undo_puts_back_exactly_the_old_value(web):
 def test_an_undo_can_be_undone_and_nothing_is_undone_twice(web):
     publishing.save({"hashtags_max": 3}, CHAT)
     row = _changes(web)[0]
-    assert _undo(web, row).json()["detail"] == "Most hashtags per video is 10 hashtags again."
+    assert _undo(web, row).json()["detail"] == "Taken back. Most hashtags per video: 10 hashtags."
     assert _undo(web, row).status_code == 409
     back, first = _changes(web)[:2]
     assert back["undo_of"] == first["id"] and first["undone"] and not first["can_undo"] and back["can_undo"]

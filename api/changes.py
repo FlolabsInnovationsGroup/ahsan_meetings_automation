@@ -230,7 +230,8 @@ def undo(entry_id: str, by: audit.Who) -> str:
 
 def _undo_setting(entry: dict, by: audit.Who) -> str:
     after = publishing.undo(entry, by)
-    return f"{SETTINGS[entry['key']].label} is {say(SETTINGS[entry['key']], getattr(after, entry['key']))} again."
+    s = SETTINGS[entry["key"]]
+    return f"Taken back. {s.label}: {say(s, getattr(after, s.key))}."
 
 
 _AGAIN = "It was changed again since, so this can't be taken back."

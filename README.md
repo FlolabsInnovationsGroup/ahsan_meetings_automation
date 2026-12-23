@@ -205,7 +205,8 @@ n8n (or any orchestrator) calls this API over HTTP per section 6 of the spec
   (no one speaking)" but not put in `removed.mp4` (nothing to see or hear); a
   pause cut next to a removed sentence is part of that sentence's cut and
   label. Off for every job:
-  `SILENCE_CUT_ENABLED=false`; per job: the "Cut silences" box
+  "Shorten long pauses in the full video" (Publishing panel, or
+  `SILENCE_CUT_ENABLED=false`); per job: the "Cut silences" box
   (`options.cut_silence`, or the `cut_silence` form field for uploads).
 
 ### What a finished job delivers (M4)
@@ -265,6 +266,32 @@ uses it. Off for every job: `INTRO_OUTRO_ENABLED=false`; per job: the "Add
 intro & outro" box (`options.intro_outro`, or the `intro_outro` form field
 for uploads). `INTRO_OUTRO_DIR`, `INTRO_FILE` and `OUTRO_FILE` point
 elsewhere (relative paths are inside the project folder).
+
+### Settings
+
+Every choice of the app is described once, in `core/registry.py`: its name, help, group,
+limits, choices, how careful a change has to be (`risk` 1 to 3), whether it is one of the
+owner's decisions, and whether another program may be allowed to change it. Its type and
+starting value stand in `publish/settings.py` (class `Publishing`). The page, the hub and
+other programs read that list; the page holds no setting names of its own.
+
+- **Where a value comes from:** the page's choice (`data/state/prefs.json`), else the value
+  in `.env` for the settings that have one there, else the default in the code.
+- **A job keeps its settings.** How a video is made is written into the job's
+  `settings.json` when it first starts; a restart, or making its videos again, goes on with
+  the same values. When and how videos are posted, the AI limits and the private words are
+  looked up at the moment they are needed.
+- **A new setting** needs a field in `Publishing`, an entry in the registry and a row in
+  [DEPLOY.md](DEPLOY.md); `tests/test_registry.py` says what is missing.
+
+| Route | What it does |
+|---|---|
+| `GET /settings/registry` | every setting with its words, limits, value, default and last change; `to_decide` = how many decisions wait for the owner |
+| `PATCH /publishing/settings` | `{"changes": {name: value}, "expected": {name: value it had}}` saves only these. `409 changed_meanwhile` when somebody else changed one since (nothing is saved, the answer says who and when); `409 needs_yes` for what makes something public or may cost more, until `?confirmed=true` |
+| `GET`, `POST /publishing/settings` | all values; POST saves `{name: value}` whatever they are now (for scripts) |
+| `POST /settings/keep` | `{"keys": [...]}`: the owner looked at these decisions and leaves them as they are |
+| `GET /audit?q=&before=&limit=` | what was changed, by whom and when, newest first |
+| `POST /audit/{id}/undo` | puts back exactly what that change did (settings, teams, notes, skipped meetings); `409` with the reason when it was changed again since |
 
 ### Publishing to YouTube (the final video and its shorts)
 

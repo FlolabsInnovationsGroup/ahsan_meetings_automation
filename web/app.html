@@ -3490,7 +3490,15 @@ async function loadChoices(said) {
   showChoices(body, said);
 }
 
+// the boxes of the upload form start as the settings are; what a person ticked there stays
+let startBoxes = [];
+[[cutSilenceEl, "silence_cut_enabled"], [introOutroEl, "intro_outro_enabled"]].forEach(([el, key]) => {
+  startBoxes.push([el, key]);
+  el.addEventListener("change", () => { startBoxes = startBoxes.filter(([box]) => box !== el); });
+});
+
 function showChoices(body, said) {
+  startBoxes.forEach(([el, key]) => { el.checked = !!body.settings.find((s) => s.key === key).value; });
   document.getElementById("choicesCount").textContent = body.to_decide ? `· ${body.to_decide} to decide` : "";
   choicesNote.textContent = said || (body.to_decide ? "" : "You have made all of them. You can change each one at any time.");
   choicesList.textContent = "";

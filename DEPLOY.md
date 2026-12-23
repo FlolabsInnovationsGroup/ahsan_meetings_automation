@@ -292,12 +292,68 @@ yet, the panel says so, with the reason, until it is done. The panel also lists
 what the app made private; such a video stays private when the meeting is
 allowed again.
 
+**Settings.** Everything below is changed on the page, in the side panel under
+"Publishing" ("Find a setting" looks through all of them; "All settings" also shows the
+technical ones). Pressing Save sends only what you changed. When somebody else, the chat or
+another program changed the same setting since you opened the page, nothing is saved and
+the page says who and when. "Your choices" lists the decisions that are yours, the ones you
+have not looked at first; until you choose, the recommended value counts. "What changed"
+lists every change with who made it, and takes back settings, teams, notes and skipped
+meetings with Undo. A meeting that is being edited keeps the settings it started with.
+
+These used to be lines in `.env`. What stands there is still the starting value, so nothing
+changes with the update; a value saved on the page wins over it:
+
+| Setting | Default | `.env` | What it does |
+|---|---|---|---|
+| What is worth showing (`highlights_criteria`) | see the page | `HIGHLIGHTS_CRITERIA` | In your own words, for the AI that scores each moment |
+| What makes a good Short (`shorts_criteria`) | see the page | `SHORTS_CRITERIA` | The same for Shorts |
+| Kinds of moments Shorts are taken from first (`shorts_categories`) | concept, architecture, feature, insight | `SHORTS_CATEGORIES` | Others need a higher score |
+| Shortest and longest Short (`shorts_min_s`, `shorts_max_s`) | 20 s (5-60), 60 s (15-180) | `SHORTS_MIN_S`, `SHORTS_MAX_S` | The end card counts |
+| Length of the highlights (`highlights_target_s`) | 300 s (0-900) | `HIGHLIGHTS_TARGET_S` | The best moments at the start of the full video |
+| Most of the meeting they may take (`highlights_max_fraction`) | 0.3 (0.05-1) | `HIGHLIGHTS_MAX_FRACTION` | |
+| Fewest highlights (`highlights_min_s`) | 60 s (0-900) | `HIGHLIGHTS_MIN_S` | With less there are none |
+| Lowest place a moment may have (`highlights_min_score`) | 5 (0-10) | `HIGHLIGHTS_MIN_SCORE` | By rank in its own meeting |
+| Most of the highlights that may be funny (`highlights_max_funny_share`) | 0.34 (0-1) | `HIGHLIGHTS_MAX_FUNNY_SHARE` | |
+| Also make the highlights as a file of their own (`highlights_file_enabled`) | on | `HIGHLIGHTS_FILE_ENABLED` | |
+| Intro and outro clips (`intro_outro_enabled`) | on | `INTRO_OUTRO_ENABLED` | The box on the upload form starts the same |
+| Chapters (`chapters_enabled`) | on | `CHAPTERS_ENABLED` | |
+| Title card after the highlights (`title_card_s`) | 2 s (0-10) | `TITLE_CARD_S` | 0 = none |
+| Soft dissolves, and their length (`transitions_enabled`, `transition_target_s`) | on, 0.5 s (0.1-1.5) | `TRANSITIONS_ENABLED`, `TRANSITION_TARGET_S` | Off = hard cuts |
+| Shorten long pauses, and from when (`silence_cut_enabled`, `silence_min_s`) | on, 1 s (0.6-10) | `SILENCE_CUT_ENABLED`, `SILENCE_MIN_S` | |
+| Fewest words that make a meeting (`content_min_words`) | 200 (0-5000) | `CONTENT_MIN_WORDS` | Fewer = an empty room, never posted |
+| How the autopilot posts (`autopilot_privacy`) | `public` | `AUTOPILOT_PRIVACY` | `public`, `unlisted` or `private`, for new uploads only |
+| Look for new recordings every (`autopilot_check_minutes`) | 30 minutes (5-1440) | `AUTOPILOT_CHECK_MINUTES` | |
+| Wait for Zoom's transcript (`autopilot_transcript_wait_hours`) | 10 hours (0-72) | `AUTOPILOT_TRANSCRIPT_WAIT_HOURS` | Then the server writes it itself |
+| Try a failed meeting again (`autopilot_max_retries`) | 3 times (0-10) | `AUTOPILOT_MAX_RETRIES` | |
+| Time zone of the team (`local_timezone`) | Asia/Karachi | `LOCAL_TIMEZONE` | Release hours, days and dates in names |
+| Delete finished jobs after (`job_retention_hours`) | 30 hours (0-8760) | `JOB_RETENTION_HOURS` | 0 = never |
+
+The AI model stays `ANTHROPIC_MODEL` as long as "AI model that cuts the meetings"
+(`ai_model`) says "As set up on the server". Keys, folders, disk limits and the time limits
+of the programs stay in `.env`.
+
+These were fixed in the program:
+
+| Setting | Default | What it does |
+|---|---|---|
+| Waits between the tries (`autopilot_retry_minutes`) | 30, 120, 360 minutes | The last one counts for every further try |
+| Sentence about the company in every description (`brand_line`) | "A real R&D team meeting from ..." | Empty = none |
+| Description of new playlists (`playlist_description`) | "Real R&D team meetings from ..." | Playlists that exist keep theirs |
+| Headline on the end card (`end_card_headline`) | Watch the full meeting | |
+| Line under the arrow on the end card (`end_card_line`) | Link in the related video below | Empty = none |
+| Tell YouTube that videos hold altered or synthetic content (`altered_content`) | off | On: YouTube labels every new video |
+| Videos are made for children (`made_for_kids`) | off | |
+| Settings another program may change (`outside_allowed_keys`) | 7 of them: title style, Shorts style, hook card, thumbnails, hashtags, two score bars | Everything else it can only propose. Privacy, costs, models, teams, visibility and the checks can never be put on this list |
+| Let other programs run tests (`outside_tests`) | off | |
+| Keep the list of changes (`audit_keep_days`) | 730 days (30-3650) | `data/state/audit.jsonl`. Your private words are never written into it |
+
 What is kept on the server, and how long (side panel):
 
 | Setting | Default | What it does |
 |---|---|---|
 | Take down videos posted in the last (days) (`pull_back_days`) | 30 days | How far back a video of a private meeting is made private by itself; older ones are listed for you. 0 = no limit |
-| Delete finished jobs after | `JOB_RETENTION_HOURS` | The one rule for finished jobs; 0 = never. `deploy/cleanup.sh` deletes no jobs |
+| Delete finished jobs after (`job_retention_hours`) | `JOB_RETENTION_HOURS` | The one rule for finished jobs; 0 = never. `deploy/cleanup.sh` deletes no jobs |
 | Keep the videos of a meeting that waits for you (`held_keep_days`) | 14 days | Meetings that need attention and Shorts kept back for a person stay this long. Only a full disk removes them sooner, after everything else |
 | Days a finished meeting stays on the autopilot's list (`autopilot_history_days`) | 60 days | Then it moves to `data/state/autopilot.history.jsonl` |
 | Keep every Short for other apps (`reel_keep_days`) | 30 days (1-120) | Each Short, its captions and its version without the YouTube card stay in `data/reels/` this long after the edit, also when the job's own files are deleted |
