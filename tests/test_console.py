@@ -437,7 +437,7 @@ def test_the_page_calls_only_routes_that_exist():
     page = (ROOT / "web" / "app.html").read_text(encoding="utf-8")
     for id in ("strip", "stripNeeds", "chatSheet", "chatForm", "choicesSection"):
         assert f'id="{id}"' in page, id
-    paths = {route.path for route in api_main.app.routes}
+    paths = {getattr(route, "path", "") for route in api_main.app.routes}
     for asked, path in (("/overview", "/overview"), ("/console/${tool}", "/console/{tool}"), ("/chat", "/chat"), ("/chat/click", "/chat/click"),
                         ("/reels/fix/$", "/reels/fix/{fix_id}"), ("/text`", "/reels/{reel_id}/text")):
         assert asked in page and path in paths, path
