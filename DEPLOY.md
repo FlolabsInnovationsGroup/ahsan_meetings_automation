@@ -418,7 +418,7 @@ results are in the job's `quality.json` (its `state` is `pass`, `warn`, `hold`, 
 | Setting | Default | What it does |
 |---|---|---|
 | Check every finished video (`checks_on`) | on | |
-| When a Short is faulty twice (`check_failed_short`) | `drop` | `drop`: thrown away, with the reason. `hold`: it waits for a person. `warn`: posted, with a note |
+| When a Short is faulty twice (`check_failed_short`) | `drop` | `drop`: thrown away, with the reason. `next`: the same, and the next best moment is tried (reels only; `reel_max_tries` at most). `hold`: it waits for a person. `warn`: posted, with a note |
 | When a full or topic video is faulty (`check_failed_long`) | `hold` | `hold`: it waits for a person. `warn`: posted, with a note |
 | Longest black picture (`check_black_s`; in a full video `check_full_black_s`) | 0.5 s (0.1-30); 10 s (1-600) | |
 | Longest picture that does not move (`check_frozen_s`) | 3 s (1-60) | Only a note |

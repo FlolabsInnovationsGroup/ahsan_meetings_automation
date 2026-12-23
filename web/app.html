@@ -2095,7 +2095,11 @@ function ratingButtons(reel, reasons, send) {
     const why = reasons.find((r) => r.key === reel.reason);
     box.appendChild(sideEl("span", "state " + (reel.rating === "good" ? "done" : "failed"),
       reel.rating === "good" ? "You said: good" : `You said: not good${why ? `, ${why.label}` : ""}`));
-    sideButton(box, "Change", () => box.replaceWith(ratingButtons({ ...reel, rating: null, was: true }, reasons, send)));
+    sideButton(box, "Change", () => {
+      const open = ratingButtons({ ...reel, rating: null, was: true }, reasons, send);
+      box.replaceWith(open);
+      focusRating(open);
+    });
     return box;
   }
   sideButton(box, "Good", () => send(reel, { rating: "good" }));
@@ -2113,6 +2117,12 @@ function ratingButtons(reel, reasons, send) {
   bad.setAttribute("aria-expanded", "false");
   if (reel.was) sideButton(box, "Take it back", () => send(reel, { rating: null }));
   return box;
+}
+
+// The buttons are drawn anew after an answer: the keyboard focus goes to the first new one of the same reel.
+function focusRating(box) {
+  const button = box && box.querySelector("button");
+  if (button) button.focus();
 }
 
 async function sendRating(reel, answer, oneJob) {
@@ -2134,6 +2144,7 @@ async function loadShortRatings(jobId) {
       const box = ratingButtons(reel, body.reasons, async (which, answer) => {
         try {
           show(await sendRating(which, answer, true));
+          focusRating(fig.querySelector(".rating"));
           if (window.refreshRatings) window.refreshRatings();
         } catch (e) {
           fig.querySelector(".rating").appendChild(sideEl("div", "err", e.message));
@@ -3319,7 +3330,7 @@ const PUB_GROUPS = [
   ["Checks", [
     ["checks_on", "check", "Check every finished video", "It is looked at and listened to by the program before it can go out: black or still picture, missing sound, loudness, captions, cuts through a word, the kind of file."],
     ["check_failed_short", "select", "When a Short is faulty", "Black picture, empty first frame, missing sound, or (where pauses are shortened) a pause between two words over the limit below. It is always made once more in the new look first; this is what happens when that is faulty too.",
-      [["drop", "Throw it away and say so (recommended)"], ["hold", "Keep it back for me"], ["warn", "Post it, with a note"]]],
+      [["drop", "Throw it away and say so (recommended)"], ["next", "Throw it away and try the next best moment (reels only)"], ["hold", "Keep it back for me"], ["warn", "Post it, with a note"]]],
     ["check_failed_long", "select", "When a full or topic video is faulty", "Black picture or missing sound that the recording itself does not have, or a wrong kind of file. Anything smaller is only a note and never stops a video.",
       [["hold", "Hold it for me (recommended)"], ["warn", "Post it, with a note"]]],
     ["check_black_s", "number", "Longest black picture (seconds)", "0.1-30. In a Short or topic video."],
@@ -3602,6 +3613,7 @@ if (pubSection.open) loadPublishing();
     if (!body.reels.length) list.appendChild(sideEl("p", "side-empty", "No reels yet."));
     body.reels.forEach((reel) => {
       const row = sideEl("div", "side-row");
+      row.dataset.reel = reel.reel_id;
       row.appendChild(sideEl("div", "what", reel.title));
       row.appendChild(sideEl("div", "when", [reel.meeting, reel.date].filter(Boolean).join(" · ")));
       if (reel.url && /^https:\/\//.test(reel.url)) {
@@ -3610,7 +3622,12 @@ if (pubSection.open) loadPublishing();
         row.appendChild(a);
       }
       row.appendChild(ratingButtons(reel, body.reasons, async (which, answer) => {
-        try { show(await sendRating(which, answer, false)); note.textContent = ""; } catch (e) { note.textContent = e.message; }
+        try {
+          show(await sendRating(which, answer, false));
+          note.textContent = "";
+          const again = [...list.children].find((r) => r.dataset.reel === which.reel_id);
+          focusRating(again && again.querySelector(".rating"));
+        } catch (e) { note.textContent = e.message; }
       }));
       list.appendChild(row);
     });

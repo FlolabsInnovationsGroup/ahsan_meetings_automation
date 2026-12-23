@@ -40,7 +40,7 @@ _CHOICES: dict[str, tuple[str, ...]] = {
     "privacy_mode": ("off", "warn", "cut"),
     "privacy_unsure": ("hold", "cut", "keep"),
     "critic_mode": ("off", "advise", "decide"),
-    "check_failed_short": ("drop", "hold", "warn"),
+    "check_failed_short": ("drop", "next", "hold", "warn"),
     "check_failed_long": ("hold", "warn"),
     # "" = the model the server was set up with (ANTHROPIC_MODEL), or for the other
     # three the one that cuts the meetings
@@ -197,8 +197,8 @@ class Publishing:
     checks_on: bool = True
     # A Short with a black picture, an empty first frame, missing sound or a pause over the
     # limit between two words (where pauses are shortened) is made once more in the "new"
-    # look. When that fails too: "drop" it, "hold" it for a person, or let it go out with a
-    # note ("warn").
+    # look. When that fails too: "drop" it, drop it and try the "next" best moment (reels
+    # only, reel_max_tries), "hold" it for a person, or let it go out with a note ("warn").
     check_failed_short: str = "drop"
     # The same faults in a full or topic video: "hold" it for a person, or only note it.
     check_failed_long: str = "hold"

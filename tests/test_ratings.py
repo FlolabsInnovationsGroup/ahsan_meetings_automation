@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+import api.main as api_main
 import pipeline as pipeline_module
 from api.jobs import job_store
 from api.queue import delete_job_files
@@ -124,6 +125,24 @@ def test_nothing_of_a_private_meeting_or_with_a_private_word_is_an_example(clien
     assert "number 4" not in ratings.examples() and "Good number 1" in ratings.examples()  # the next one takes its place
     list_only(["Gadget Lab"])
     assert ratings.examples() == ""
+
+
+def test_a_reel_with_a_line_marked_private_or_thrown_away_is_no_example(client, monkeypatch):
+    _five_of_each(client)
+    folder = get_settings().jobs_dir / "pub-4"
+    monkeypatch.setattr(api_main.private_lines, "load", lambda f: {"lines": [{"id": "x"}] if f == folder else []})
+    monkeypatch.setattr(api_main, "_private_view", lambda job: {
+        "open": 0, "lines": [{"id": "x", "answer": "private", "action": "warn"}]})
+    assert "number 4" in ratings.examples()
+    assert client.post("/jobs/pub-4/private", json={"lines": ["x"], "answer": "private"}).status_code == 200
+    assert "number 4" not in ratings.examples() and "part 4" not in ratings.examples()
+    keep.catch_up()
+    with db.connect() as con:
+        assert db.get(con, "video", "pub-4", "short", 1)["first_line"] is None
+    delete_job_files(job_store, "pub-4")  # nor when the job, which knew of the line, is gone
+    assert "number 4" not in ratings.examples() and "Good number 3" in ratings.examples()
+    keep.withdraw("pub-3")
+    assert "number 3" not in ratings.examples() and "Good number 2" in ratings.examples()
 
 
 def test_a_team_that_was_not_decided_yet_gives_no_example(client):

@@ -1518,6 +1518,10 @@ def answer_private_lines(job_id: str, body: PrivateAnswer) -> dict:
     if job.status == JobStatus.DONE and (job.private_open, job.private_in_shorts) != (view["open"], in_shorts):
         job.private_open, job.private_in_shorts = view["open"], in_shorts
         job_store.update(job)
+        try:  # at once: a line marked private leaves the archive too
+            archive_keep.keep(job)
+        except Exception:
+            logger.exception("job %s: the answer is not in the archive yet", job_id)
     return view
 
 

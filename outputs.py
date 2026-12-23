@@ -378,7 +378,8 @@ def render_outputs(inp: RenderInputs, *, set_status: StatusFn, on_progress: Prog
 def _render_shorts(inp: RenderInputs, out: RenderOutputs, look, flac: Path, work: Path, font: Path | None,
                    soft_fail: Callable, on_progress: ProgressFn | None) -> None:
     """The Shorts, best moment first. With the reel style the plan may say that a
-    moment is no reel: the next best one that fits takes its place, and after
+    moment is no reel, and one whose video is faulty may give way (check_failed_short
+    "next"): the next best one that fits takes its place, and after
     `reel_max_tries` of them there is none, which is a normal result with a
     reason (or, when the owner chose that, a reel of the best one without
     drawings)."""
@@ -387,6 +388,7 @@ def _render_shorts(inp: RenderInputs, out: RenderOutputs, look, flac: Path, work
     silences = load_job_silences(inp.job_dir)  # for trimming long pauses (new-style Shorts)
     taken: list[ShortClip] = []
     refused: list[tuple[ShortClip, str]] = []
+    faulty: set[int] = set()  # the moments whose videos the checks threw away
 
     def make(clip: ShortClip, plain_reason: str = "") -> None:
         name = short_name(clip.index)
@@ -416,24 +418,32 @@ def _render_shorts(inp: RenderInputs, out: RenderOutputs, look, flac: Path, work
                             **({"plain_reason": plain_reason} if plain_reason else {}),
                             **({"critic": inp.critic} if inp.critic is not None and not plain_reason else {}))
             found = check(result)
-            if found.failed:  # once more, in the look that has the least that can go wrong
+            if found.failed:
                 why = found.faults()
-                logger.warning("short %d: %s: made once more in the new look", clip.index, why)
-                try:
-                    again = render("new")
-                except Exception:
-                    _throw_away(result)
-                    raise
-                result = _made_again(result, again, why)
-                found = check(result)
-                if found.failed and cfg.check_failed_short == "drop":
+                told, short_told = f"A check found a fault: {why}", f"was made, and {why}"
+                # once more, in the look that has the least that can go wrong. Not when the second opinion
+                # cut a part off: that look shows the whole moment
+                if not result.critic.get("decided"):
+                    logger.warning("short %d: %s: made once more in the new look", clip.index, why)
+                    try:
+                        again = render("new")
+                    except Exception:
+                        _throw_away(result)
+                        raise
+                    result = _made_again(result, again, why)
+                    found = check(result)
+                    told = f"It was made twice, and both times a check found a fault. First: {why}. Then: {found.faults()}"
+                    short_told = f"was made twice, and both times {found.faults()}"
+                if found.failed and cfg.check_failed_short in ("drop", "next"):
                     _throw_away(result)
                     checks.decided(inp.job_dir, name, found, "dropped")
                     out.artifacts[name] = ArtifactInfo(path=name, status="failed",
-                                                       reason=f"a check found a fault, twice: {found.faults()}"[:300])
-                    out.warnings.append(f"short {clip.index} was thrown away. It was made twice, and both times a check "
-                                        f"found a fault. First: {why}. Then: {found.faults()}")
-                    out.no_short_reason = f"No Short: it was made twice, and both times {found.faults()}."
+                                                       reason=f"a check found a fault: {found.faults()}"[:300])
+                    out.warnings.append(f"short {clip.index} was thrown away. {told}")
+                    if cfg.check_failed_short == "next" and not plain_reason:
+                        faulty.add(clip.moment_id)
+                        raise NotForReel(short_told)
+                    out.no_short_reason = f"No Short: it {short_told}."
                     taken.append(clip)
                     return
             _low_camera(result, cfg)
@@ -474,7 +484,8 @@ def _render_shorts(inp: RenderInputs, out: RenderOutputs, look, flac: Path, work
     if taken or not refused:
         return
     _, why = refused[0]
-    fit = next(((c, w) for c, w in refused if w != GIVES_AWAY), None)  # that one is not made in any look
+    # one that gives something away is not made in any look, and a faulty one was made in two
+    fit = next(((c, w) for c, w in refused if w != GIVES_AWAY and c.moment_id not in faulty), None)
     if cfg.reel_no_plan == "plain" and fit is not None:
         make(fit[0].model_copy(update={"index": 1}), plain_reason=fit[1])
         return
@@ -483,12 +494,13 @@ def _render_shorts(inp: RenderInputs, out: RenderOutputs, look, flac: Path, work
 
 
 def _made_again(first: ShortResult, second: ShortResult, why: str) -> ShortResult:
-    """The second try, with what is still true of the first: what the critic said about
-    its words (all of them are in this one too)."""
+    """The second try, with what is still true of the first. What the critic said stays as a
+    note; it is no verdict on this one, which also has the words the plan had cut out."""
     second.fell_back = why
     second.notes.append(f"made again in the standard look, because of the first: {why}")
     second.render_s = round(first.render_s + second.render_s, 2)
-    second.critic = first.critic
+    if first.critic:
+        second.critic = {"state": "not_checked", "reason": "it was made again with the whole moment in it"}
     if first.quality_state == "warn" and first.critic.get("state") in ("fix", "drop"):
         second.quality_state = "warn"
         second.quality_notes = [*first.quality_notes, *second.quality_notes]

@@ -27,8 +27,8 @@ VARIANTS = (YOUTUBE, CLEAN)
 WITHDRAWN, EXPIRED, UNKNOWN = "withdrawn", "expired", "unknown"
 _SQL = (
     "SELECT reel.*, meeting.topic, meeting.title AS meeting_title, meeting.meeting_id, meeting.team_key, meeting.team, "
-    "video.url, video.publish_at, video.posted_at, video.public, video.description, video.layout, video.own_score, "
-    "video.quality_state, video.quality_notes, video.experiment_id, video.arm "
+    "meeting.private_in_shorts, video.url, video.publish_at, video.posted_at, video.public, video.description, "
+    "video.layout, video.own_score, video.quality_state, video.quality_notes, video.experiment_id, video.arm "
     "FROM reel JOIN meeting ON meeting.job_id=reel.job_id "
     "LEFT JOIN video ON video.job_id=reel.job_id AND video.kind='short' AND video.idx=reel.idx ")
 
@@ -65,7 +65,7 @@ def state_of(row: dict, known: dict | None = None) -> str:
     if row["quality_state"] == "hold" and not row["url"]:  # a person has not looked at it yet
         return UNDECIDED
     job = _job(row)
-    if job is not None and job.private_in_shorts:  # the owner called a line in it private: only a new edit may go out
+    if (row if job is None else vars(job))["private_in_shorts"]:  # the owner called a line in it private: only a new edit may go out
         return UNDECIDED
     return OK if available(row) else EXPIRED
 

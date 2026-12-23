@@ -239,6 +239,17 @@ def test_the_verdict_goes_on_the_reel(monkeypatch, tmp_path):
     assert rig.render(critic=Asked(WEAK), plain_reason="is only news about who did what").critic == {}
 
 
+def test_what_the_critic_cut_off_is_not_shown_when_the_reel_can_not_be_made(monkeypatch, tmp_path):
+    """The standard look would have the whole moment again."""
+    rig = Rig(monkeypatch, tmp_path)
+    verdict = judge(said(verdict="fix", start=1, end=16, opening=1), cfg())
+    verdict.decided = True
+    asked = SimpleNamespace(reel=lambda clip, storyboard, *a, **k: (storyboard, verdict))
+    rig.reel_error = RuntimeError("no picture")
+    with pytest.raises(NotForReel, match="opens too slowly"):
+        rig.render(critic=asked)
+
+
 def test_a_reel_the_critic_drops_gives_way_to_the_spare_and_without_one_there_is_none(shorts, monkeypatch):  # noqa: F811
     """`decide`: what the critic raises is handled like the plan's own no."""
     pub_settings.save({"shorts_per_meeting": 1, "critic_mode": "decide"})

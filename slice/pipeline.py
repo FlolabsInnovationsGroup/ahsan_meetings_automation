@@ -973,6 +973,7 @@ def _render_short_reel(source, audio_flac, clip, media, words, out_path, srt_pat
     unfit is not made at all, unless `plain_reason` is given."""
     from reel.storyboard import NotForReel
 
+    verdict = None
     try:
         if look is None:
             raise _NoReel("no look settings")
@@ -981,7 +982,7 @@ def _render_short_reel(source, audio_flac, clip, media, words, out_path, srt_pat
         card_s = look.end_card_seconds if getattr(look, "end_card", False) else 0.0
         max_s = max(REEL_MIN_S, get_settings().shorts_max_s - card_s)
         word_times = _aligned_times(audio_flac, words, clip.start, clip.end)
-        plain, storyboard, verdict = plain_reason, None, None
+        plain, storyboard = plain_reason, None
         try:
             if not plain_reason:
                 storyboard = _reel_storyboard(clip, words, word_times, reel_plan, out_path, max_s)
@@ -1023,6 +1024,8 @@ def _render_short_reel(source, audio_flac, clip, media, words, out_path, srt_pat
             logger.warning("short %s: reel look not possible (%s): standard look used", clip.index, reason)
         else:  # the whole story in the job log, so the cause can be found
             logger.exception("short %s: reel look not possible (%s): standard look used", clip.index, reason)
+        if verdict is not None and verdict.decided:  # the standard look would show what the critic cut off
+            raise NotForReel(verdict.reason) from exc
         shutil.rmtree(work_dir, ignore_errors=True)
         result = render_short_clip(
             source, audio_flac, clip, media, words, out_path, srt_path, work_dir, font, width=width, height=height,

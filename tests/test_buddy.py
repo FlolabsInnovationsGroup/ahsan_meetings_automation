@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi.testclient import TestClient
 
 import api.main as api_main
+from buddy import reels as buddy_reels
 from buddy import runtime as buddy_runtime
 from buddy import signing
 from buddy.config import BuddySettings
@@ -308,7 +309,7 @@ def test_never_post_is_refused_for_the_reel_and_for_a_link_already_given(client,
     assert client.get(f"{PREFIX}/files/{token}").status_code == 404  # re-checked on every download
 
 
-def test_a_reel_with_a_line_marked_private_waits_for_a_new_edit(client, hub, rt):
+def test_a_reel_with_a_line_marked_private_waits_for_a_new_edit(client, hub, rt, monkeypatch):
     job = _job("pub-1")
     assert _call(client, hub, "check_reel", {"reel_id": "pub-1:short_01"}).json()["result"]["allowed"] is True
     token, _ = signing.sign(rt.file_key, "pub-1", 1, "mp4", ttl_s=600)
@@ -318,6 +319,10 @@ def test_a_reel_with_a_line_marked_private_waits_for_a_new_edit(client, hub, rt)
     assert got["allowed"] is False and got["reason_code"] == "undecided"
     assert _call(client, hub, "list_reels").json()["result"]["reels"] == []
     assert client.get(f"{PREFIX}/files/{token}").status_code == 404
+    api_main.archive_keep.catch_up()
+    monkeypatch.setattr(buddy_reels.job_store, "get", lambda job_id: None)  # also when the job is long gone
+    got = _call(client, hub, "check_reel", {"reel_id": "pub-1:short_01"}).json()["result"]
+    assert got["allowed"] is False and got["reason_code"] == "undecided"
 
 
 def test_get_reel_bad_ids(client, hub):

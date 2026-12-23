@@ -24,7 +24,7 @@ REASONS = {  # why a reel is not good -> in words
 }
 LISTED = 30  # how many reels the page lists
 _SQL = ("SELECT reel.*, meeting.topic, meeting.title AS meeting_title, meeting.meeting_id, meeting.team_key, meeting.team, "
-        "meeting.date, meeting.text_left_out, video.url, video.critic, video.first_line "
+        "meeting.date, meeting.text_left_out, meeting.private_open, meeting.private_in_shorts, video.url, video.critic, video.first_line "
         "FROM reel JOIN meeting ON meeting.job_id=reel.job_id "
         "LEFT JOIN video ON video.job_id=reel.job_id AND video.kind='short' AND video.idx=reel.idx ")
 
@@ -94,11 +94,14 @@ def examples() -> str:
     if not cfg.use_ratings or cfg.ratings_examples <= 0:
         return ""
     with db.connect() as con:
-        rows = db.rows(con, f"{_SQL} WHERE reel.rating IS NOT NULL ORDER BY reel.rated_at DESC")
+        rows = db.rows(con, f"{_SQL} WHERE reel.rating IS NOT NULL AND reel.withdrawn_at IS NULL "
+                            "ORDER BY reel.rated_at DESC")
     known: dict = {}
     lines, left = [], {GOOD: cfg.ratings_examples, BAD: cfg.ratings_examples}
     for row in rows:
-        if not left[row["rating"]] or row["text_left_out"] or not watch.verdict_of(row, in_public=False, known=known).ok:
+        if not left[row["rating"]] or row["text_left_out"] or row["private_open"] or row["private_in_shorts"]:
+            continue
+        if not watch.verdict_of(row, in_public=False, known=known).ok:
             continue
         if privacy.named(f"{row['title'] or ''} {row['first_line'] or ''}"):  # the owner's private words, also new ones
             continue

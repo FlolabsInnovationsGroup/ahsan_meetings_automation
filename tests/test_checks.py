@@ -464,3 +464,63 @@ def test_the_results_say_what_was_decided(shorts, monkeypatch, choice, state):  
     job = _run()
     data = json.loads((get_settings().jobs_dir / job.job_id / report.FILE).read_text(encoding="utf-8"))
     assert data["shorts/short_01.mp4"]["state"] == state and data["final.mp4"]["state"] == "hold"
+
+
+BLACK = ("the picture is black for 1.0 s", "the picture is black for 2.0 s")
+
+
+def test_the_owner_can_have_the_next_best_moment_tried(shorts, monkeypatch):  # noqa: F811
+    pub_settings.save({"check_failed_short": "next"})
+    _rerank(monkeypatch, [9, 8, 3, 3, 3])
+    Bench(monkeypatch, *BLACK, "")
+    job = _run()
+    (row,) = _manifest(job)["shorts"]
+    assert (row["title"], row["file"], row["quality_state"]) == ("m1", "shorts/short_01.mp4", "pass")
+    assert job.artifacts["shorts/short_01.mp4"].status == "ok" and job.no_short_reason == ""
+    assert any("thrown away" in w for w in job.warnings)
+    assert [r["title"] for r in _manifest(job)["shorts_refused"]] == ["m0"]
+
+
+def test_the_tries_for_another_moment_end(shorts, monkeypatch):  # noqa: F811
+    pub_settings.save({"check_failed_short": "next", "reel_max_tries": 2, "reel_no_plan": "plain"})
+    _rerank(monkeypatch, [9, 9, 9, 9, 9])
+    Bench(monkeypatch, *BLACK, *BLACK)
+    job = _run()  # a faulty one is not made a third time without drawings either
+    assert _manifest(job)["shorts"] == [] and not shorts.plain
+    assert job.no_short_reason == ("No reel: 2 moments were tried. The best one was made twice, and both times the picture is "
+                                   "black for 2.0 s.")
+
+
+def _with_critic(monkeypatch, **critic):
+    real = outputs_module.render_short_clip
+
+    def render(*a, style="", **k):
+        result = real(*a, style=style, **k)
+        if style == "reel":
+            result.critic = {"percent": 80, "reason": "opens too slowly for a stranger", "decided": False, **critic}
+        return result
+    monkeypatch.setattr(outputs_module, "render_short_clip", render)
+
+
+def test_the_second_try_does_not_carry_a_verdict_on_other_words(shorts, monkeypatch):  # noqa: F811
+    """The new look has the whole moment, also what the reel's plan had cut out."""
+    _rerank(monkeypatch, [9, 3, 3, 3, 3])
+    bench = Bench(monkeypatch, BLACK[0], "")
+    _with_critic(monkeypatch, state="pass")
+    (row,) = _manifest(_run())["shorts"]
+    assert bench.styles == ["reel", "new"] and row["critic"]["state"] == "not_checked"
+
+
+@pytest.mark.parametrize("choice", ["drop", "hold", "warn"])
+def test_what_the_second_opinion_cut_off_does_not_come_back(shorts, monkeypatch, choice):  # noqa: F811
+    pub_settings.save({"check_failed_short": choice, "critic_mode": "decide"})
+    _rerank(monkeypatch, [9, 3, 3, 3, 3])
+    bench = Bench(monkeypatch, BLACK[0])
+    _with_critic(monkeypatch, state="fix", decided=True)
+    job = _run()
+    assert bench.styles == ["reel"]
+    if choice == "drop":
+        assert _manifest(job)["shorts"] == [] and job.no_short_reason == f"No Short: it was made, and {BLACK[0]}."
+    else:
+        (row,) = _manifest(job)["shorts"]
+        assert (row["quality_state"], row["critic"]["state"]) == (choice, "fix")

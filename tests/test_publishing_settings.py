@@ -378,7 +378,7 @@ def test_the_checks_the_cuts_and_the_ratings_start_with_the_recommended_values_a
     assert (d.check_caption_min_s, d.check_caption_cps) == (0.7, 20)
     assert (d.cut_search_s, d.cut_lead_in_s, d.reel_cut_search_s) == (0.4, 0.12, 0.12)
     assert (d.use_ratings, d.ratings_examples, d.ratings_for_critic, d.ratings_agree_pct) == (True, 3, 30, 75)
-    changes = {"checks_on": False, "check_failed_short": "hold", "check_failed_long": "warn", "check_black_s": 1,
+    changes = {"checks_on": False, "check_failed_short": "next", "check_failed_long": "warn", "check_black_s": 1,
                "check_full_black_s": 20, "check_frozen_s": 5, "check_gap_s": 2, "check_loudness_lu": 2, "check_loudness_long_lu": 4,
                "check_peak_db": 0, "check_caption_min_s": 0.5, "check_caption_cps": 25, "check_caption_pct": 0,
                "check_split_words_pct": 0, "cut_search_s": 0, "cut_lead_in_s": 0.2, "reel_cut_search_s": 0,

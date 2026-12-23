@@ -175,7 +175,7 @@ def _keep(job: JobRecord, old: bool) -> None:
                 final_s=final.duration_s if final else None,
                 no_short_reason=job.no_short_reason or None,
                 topics=_dump(_topics(job)) if tell else None, chapters=_dump(_chapters(job)) if tell else None,
-                text_left_out=int(private),
+                text_left_out=int(private), private_open=job.private_open, private_in_shorts=job.private_in_shorts,
                 speaker_count=len(names) or None,
                 speakers=_dump(names) if publishing.current().buddy_share_speaker_names else None,
                 files=_dump({name: {"bytes": a.bytes, "duration_s": a.duration_s, "sha256": a.sha256}
@@ -195,7 +195,9 @@ def _keep(job: JobRecord, old: bool) -> None:
         if isinstance(manifest, dict) and isinstance(manifest.get("final"), dict):
             rows["final.mp4"] = manifest["final"]
         versions = manifest.get("prompt_versions") if isinstance(manifest, dict) else None
-        _keep_videos(con, job, rendered, rows, old, now, private=private, versions=versions)
+        _keep_videos(con, job, rendered, rows, old, now, private=private or job.private_in_shorts > 0, versions=versions)
+        if job.private_in_shorts:  # also when the files are gone
+            con.execute("UPDATE video SET first_line=NULL WHERE job_id=?", (job.job_id,))
         if verdict.reason == NEVER_POST:
             _drop_text(con, job.job_id)
 
