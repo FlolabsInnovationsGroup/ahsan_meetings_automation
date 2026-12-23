@@ -67,6 +67,10 @@ def _isolated_settings(tmp_path, monkeypatch):
     from publish import extras as follow_ups
 
     monkeypatch.setattr(follow_ups, "_daily", [])
+    # a test that started the app as an updated server must not hold back the autopilot of the next one
+    from autopilot import carry_over
+
+    monkeypatch.setattr(carry_over, "_failed", False)
     # a test that started and stopped the whole app leaves the archive's rounds switched off
     from archive import upkeep
 

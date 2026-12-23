@@ -85,10 +85,12 @@ def test_a_release_that_does_not_build_changes_nothing(server):
 def test_a_front_door_that_is_not_valid_never_replaces_the_running_one(server):
     live(server)
     old = server.commit()
-    server.release("two", deploy__Caddyfile="BROKEN {\n")
+    new = server.release("two", deploy__Caddyfile="BROKEN {\n")
+    server.other_services(report_result="")
     done = server.run("auto-update.sh")
     assert done.returncode == 1 and server.commit() == old
     assert "Caddyfile) are not valid" in done.stdout
+    assert f"report-result deploy-editor rolled_back reason=caddyfile not valid version={new[:12]}" in "\n".join(server.calls())
     recreated = [i for i, c in enumerate(server.calls()) if "--force-recreate" in c]
     back = [i for i, c in enumerate(server.calls()) if c == "docker tag image-old highlight-cutter:latest"]
     assert back and all(i > back[0] for i in recreated)  # only with the old file in place again
@@ -146,6 +148,29 @@ def test_nothing_is_deployed_while_deploys_are_on_hold(server):
     done = server.run("auto-update.sh")
     assert done.returncode == 1 and server.commit() == old
     assert "on hold" in done.stdout and "private reason" not in done.stdout  # the output is public
+
+
+@pytest.mark.parametrize("shut", ["the lock", "the folder"])
+def test_a_lock_that_cannot_be_used_stops_the_update(server, shut):
+    live(server)
+    old = server.commit()
+    server.release("two")
+    server.other_services(report_result="")
+    if shut == "the lock":
+        (server.lock_dir / "lock").mkdir()  # nobody can write to it, on any computer
+    elif os.name == "nt" or os.geteuid() == 0:
+        pytest.skip("a folder can't be shut to this user")
+    else:
+        (server.lock_dir / "hold").write_text("restoring")
+        server.lock_dir.chmod(0)
+    try:
+        done = server.run("auto-update.sh")
+    finally:
+        server.lock_dir.chmod(0o755)
+    assert done.returncode == 1 and server.commit() == old
+    assert "cannot be used by" in done.stdout and "Nothing was changed" in done.stdout
+    assert "report-result deploy-editor failed reason=deploy lock cannot be used" in server.calls()
+    assert not any(c.startswith("docker compose build") for c in server.calls())
 
 
 # ------------------------------------------------------------------ busy.sh
@@ -297,3 +322,21 @@ def test_a_database_that_cannot_be_copied_is_an_error_but_one_set_aside_is_not(t
     (state / "costs.sqlite").write_bytes(b"this is no database either" * 100)
     assert safe_copy.main([str(tmp_path / "out")]) == 1
     assert "costs.sqlite" in capsys.readouterr().err and not (tmp_path / "out" / "costs.sqlite").exists()
+
+
+def test_the_copy_never_goes_over_the_databases_themselves(tmp_path, monkeypatch, capsys):
+    from ledger import safe_copy
+
+    state = tmp_path / "state"
+    state.mkdir()
+    monkeypatch.setenv("STORAGE_DIR", str(tmp_path))
+    con = sqlite3.connect(state / "costs.sqlite")
+    con.execute("CREATE TABLE t (x)")
+    con.close()
+    before = (state / "costs.sqlite").stat()
+    for same in (state, tmp_path / "state" / ".." / "state"):
+        assert safe_copy.main([str(same)]) == 2
+    assert "another folder" in capsys.readouterr().err
+    after = (state / "costs.sqlite").stat()
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+    assert [f.name for f in state.iterdir()] == ["costs.sqlite"]

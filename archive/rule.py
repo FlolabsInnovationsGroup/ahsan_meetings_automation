@@ -33,8 +33,13 @@ def allowed(topic: str | None, zoom_id: object = None, team: str | None = None, 
     no team in them. `in_public`: the other program posts it for everyone to see,
     so a team set to Archive counts as off, unless the owner shares those too.
     An error means no."""
+    from autopilot import carry_over
+
     try:
-        return Verdict(_reason(topic, zoom_id, team, title, in_public))
+        reason = _reason(topic, zoom_id, team, title, in_public)
+        if reason == OK and carry_over.waiting():  # the list lacks the IDs that would say no
+            return Verdict(UNDECIDED, certain=False)
+        return Verdict(reason)
     except Exception:
         logger.exception("could not check whether a meeting may be shared: it is not")
         return Verdict(UNDECIDED, certain=False)

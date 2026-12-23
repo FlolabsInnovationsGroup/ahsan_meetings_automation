@@ -271,6 +271,14 @@ The IDs and the Zoom accounts are this server's own settings, never in the code:
 repo is public. A server that was updated from a release that still had them takes them
 over at its first start (from its own copy of the repo's history, `autopilot/carry_over.py`),
 and the page says so if that did not work. `NEVER_POST_ZOOM_IDS` in `.env` adds more fixed ones.
+Until it worked the autopilot starts and posts nothing and other programs get nothing, because
+a renamed meeting could not be recognised. That ends when the IDs are in `NEVER_POST_ZOOM_IDS`
+(then restart the app), when a later start finds them, or when a person presses "The list is
+complete" on the page.
+
+**Before the repo's public history is cleaned** (rewritten, or cloned afresh or shallow on the
+server): let the server start once with this release and see that the page shows no "could not
+take over" problem, or put `NEVER_POST_ZOOM_IDS` and `ZOOM_DEFAULT_EMAIL` into `.env` first.
 
 **What must not be on the channel comes down again.** Every five minutes the app
 looks at the videos it posted. One whose meeting is now on the never-post list,
@@ -512,7 +520,8 @@ GitHub); the app's own lines are on the server in `auto-update.app.log`.
 
 **One deploy at a time.** The other services on the server deploy by themselves; both
 take the lock `/var/lib/flobrain-deploy/lock` first. While the file `hold` lies beside it
-nobody deploys.
+nobody deploys. The user who runs the script must be able to write in that folder, or the
+update stops and says so.
 
 **The same files everywhere.** The image and the tests install exactly what
 `requirements.lock` and `requirements-ci.lock` list, with checksums. After a change of

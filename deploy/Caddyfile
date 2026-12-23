@@ -76,6 +76,9 @@
 
 	# no password, so no name goes along
 	handle /hub/healthz {
+		request_body {
+			max_size 1MB
+		}
 		reverse_proxy hub:8000 {
 			header_up -X-Forwarded-User
 			header_up -X-Front-Door
@@ -92,7 +95,10 @@
 		request_body {
 			max_size 256KB
 		}
-		reverse_proxy app:8000
+		reverse_proxy app:8000 {
+			header_up -X-Forwarded-User
+			header_up -X-Front-Door
+		}
 	}
 
 	handle {

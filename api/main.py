@@ -829,7 +829,8 @@ def _open_problems() -> list[dict]:
     def not_carried_over():
         why = carry_over.problem()
         if why:
-            yield {"kind": "not_carried_over", "since": None, "url": None, "text": why}
+            # the page puts "The list is complete" beside the first kind
+            yield {"kind": "not_carried_over" if carry_over.waiting() else "no_zoom_accounts", "since": None, "url": None, "text": why}
 
     found = []
     for source in (not_carried_over, taken_back, unreadable, refused_events, ai_budget):
@@ -958,6 +959,17 @@ def set_never_post(body: NeverPostRequest, request: Request) -> dict:
             "error_code": "core_entries", "detail": str(exc), "entries": exc.entries})
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    autopilot_loop.wake()
+    return get_autopilot()
+
+
+@app.post("/autopilot/never-post/complete")
+def never_post_is_complete(request: Request) -> dict:
+    """After an update that could not take over the Zoom IDs (autopilot/carry_over.py): a
+    person on the page says that the list is complete, and the autopilot goes on."""
+    if not _from_our_page(request):
+        raise HTTPException(status_code=403, detail="Only a person on the page can say that the list is complete.")
+    carry_over.confirm()
     autopilot_loop.wake()
     return get_autopilot()
 
@@ -2116,6 +2128,9 @@ def _pull_forward() -> None:
     second one return at once). Never raises and never holds the loop."""
     try:
         from publish import repack
+
+        if carry_over.waiting():  # nothing goes public sooner while the never-post list may lack IDs
+            return
 
         threading.Thread(target=repack.pull_forward, name="pull-forward", daemon=True).start()
     except Exception:

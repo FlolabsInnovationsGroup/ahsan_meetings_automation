@@ -8,8 +8,11 @@ its history (mounted read-only, docker-compose.yml) still has the release that r
 before, and the values are read from there. Nothing is asked and nobody has to type
 them. A new server has nothing to take over.
 
-When it can't be done it is tried again at the next start, and the page says what to
-add by hand (problem()).
+When it can't be done it is tried again at the next start. Until then nobody knows which
+renamed meeting is one of those, so the answer is no: the autopilot starts and posts
+nothing and no other program gets anything (waiting()), and the page says what to do
+(problem()). NEVER_POST_ZOOM_IDS in .env ends that too, and so does a person who says on
+the page that the list is complete (confirm()).
 """
 
 from __future__ import annotations
@@ -42,14 +45,21 @@ def _git(history: Path, *args: str) -> str:
 
 
 def _newest(history: Path, path: str, find):
-    """What `find` sees in the newest release of `path` in which it sees something."""
-    for commit in _git(history, "rev-list", "HEAD", "--", path).split():
-        try:
-            found = find(_git(history, "show", f"{commit}:{path}"))
-        except subprocess.CalledProcessError:  # the file was deleted in that one
-            continue
-        if found:
-            return found
+    """What `find` sees in the newest release of `path` in which it sees something. When the
+    history was rewritten since, the release is on no branch any more, but this server's own
+    reflog still names every release that ran here."""
+    seen = set()
+    for where in (["HEAD"], ["--all", "--reflog"]):
+        for commit in _git(history, "rev-list", *where, "--", path).split():
+            if commit in seen:
+                continue
+            seen.add(commit)
+            try:
+                found = find(_git(history, "show", f"{commit}:{path}"))
+            except subprocess.CalledProcessError:  # the file was deleted in that one
+                continue
+            if found:
+                return found
     return None
 
 
@@ -82,6 +92,8 @@ def run() -> bool:
         settings = get_settings()
         found = _from_history(settings.release_history)
         if found is None:
+            if _all_by_hand():  # .env says it all; not written down, so it is missed again when it goes from there
+                return True
             _failed = True
             logger.error("carry over: the Zoom IDs and accounts of the release before were not found; see the page")
             return False
@@ -97,14 +109,34 @@ def run() -> bool:
         return False
 
 
+def _ids_in_env() -> bool:
+    return any(never_post._as_zoom_id(entry) for entry in get_settings().never_post_zoom_ids)
+
+
+def _all_by_hand() -> bool:
+    return _ids_in_env() and bool(emails.list_emails())
+
+
+def waiting() -> bool:
+    """This server may not know every meeting that must never be posted: nothing goes out."""
+    return _failed and not prefs.carried_over() and not _ids_in_env()
+
+
+def confirm() -> None:
+    """A person says that "Never post" and the accounts are complete as they are now."""
+    if waiting():
+        prefs.set_carried_over([])
+        logger.warning("carry over: a person said on the page that the never-post list is complete")
+
+
 def problem() -> str | None:
-    """What a person has to add because it could not be taken over, in one or two sentences."""
-    if not _failed:
+    """What a person has to do because it could not be taken over, in a few sentences."""
+    if not _failed or prefs.carried_over() or _all_by_hand():
         return None
-    missing = []
-    if not any(never_post._as_zoom_id(entry) for entry in never_post.entries()):
-        missing.append("the Zoom meeting IDs of the Operations, Project Management and Legal meetings to \"Never post\" "
-                       "(until then only their names keep them off the channel)")
-    if not emails.list_emails():
-        missing.append("the Zoom accounts under \"From Zoom\"")
-    return f"After the update this server no longer knows everything. Add {' and '.join(missing)}." if missing else None
+    if not waiting():
+        return ("After the update this server no longer knows its Zoom accounts. Add them under \"From Zoom\", or the "
+                "autopilot watches nobody.")
+    return ("After the update this server could not take over the Zoom meeting IDs of the Operations, Project Management "
+            "and Legal meetings, nor its Zoom accounts. A renamed one of these meetings would not be recognised, so the "
+            "autopilot starts and posts nothing for now. Check that the Zoom meeting ID of each of these meetings is "
+            "under \"Never post\" and that the accounts are under \"From Zoom\". Then press \"The list is complete\".")

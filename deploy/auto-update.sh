@@ -50,6 +50,7 @@ main() {
   exec > >(tee -a "$log") 2>&1
   echo "=== $(date -u +%FT%TZ) update requested"
   started=$SECONDS
+  check_lock_folder
   stop_when_on_hold
 
   # While this file is there the autopilot starts no new job or upload (it
@@ -117,10 +118,10 @@ main() {
     exit 1
   fi
   if ! caddyfile_is_valid; then
-    go_back "the front door's settings (deploy/Caddyfile) are not valid"
+    go_back "caddyfile not valid" "the front door's settings (deploy/Caddyfile) are not valid"
   fi
   if ! docker compose up -d --no-build --remove-orphans; then
-    go_back "the containers could not be started"
+    go_back "containers did not start" "the containers could not be started"
   fi
 
   echo "==> Waiting for the app to be healthy"
@@ -130,10 +131,10 @@ main() {
     docker compose logs --no-color --tail 200 app > "$repo_dir/auto-update.app.log" 2>&1 || true
     chmod 600 "$repo_dir/auto-update.app.log" || true
     echo "Its log lines are on the server, in auto-update.app.log."
-    go_back "the app didn't become healthy ($(exit_reason))"
+    go_back "not healthy" "the app didn't become healthy ($(exit_reason))"
   fi
   if ! renew_caddy; then
-    go_back "the front door didn't start"
+    go_back "front door did not start" "the front door didn't start"
   fi
 
   # The previous image stays, to go back to; older ones of this app go, and so do
@@ -167,10 +168,21 @@ lower_flag() { # only the one this run wrote
   if [[ "$(cat "$deploy_flag" 2>/dev/null || true)" == "$flag_mark" ]]; then rm -f "$deploy_flag"; fi
 }
 
+# A folder that is there but shut to this user hides both the lock and "hold": then
+# another service may be building or a restore running, so nothing starts.
+check_lock_folder() {
+  if [[ -e "$LOCK_DIR" ]] && ! { : >> "$LOCK_DIR/lock"; } 2>/dev/null; then
+    echo "The deploy lock in $LOCK_DIR cannot be used by $(id -un). Nothing was changed."
+    report failed "reason=deploy lock cannot be used"
+    exit 1
+  fi
+}
+
 take_shared_lock() {
-  if [[ ! -d "$LOCK_DIR" || ! -w "$LOCK_DIR" ]]; then
+  if [[ ! -e "$LOCK_DIR" ]]; then
     return 0 # a server without the other services: this script's own lock is enough
   fi
+  check_lock_folder
   exec 9>>"$LOCK_DIR/lock"
   if ! flock -w "${LOCK_WAIT_S:-1800}" 9; then
     echo "Another service is still being deployed after $(( ${LOCK_WAIT_S:-1800} / 60 )) min. Not updating."
@@ -232,13 +244,15 @@ keep_running_image() { # what runs now is what to go back to, when it runs well
   fi
 }
 
-go_back() { # go_back <why>: the image and the commit that ran before, without building; never returns
-  local bad previous
-  echo "Not updated: $1."
+# go_back <why, for the Command Center> <why, in a sentence>: the image and the commit
+# that ran before, without building; never returns
+go_back() {
+  local bad previous why="$1"
+  echo "Not updated: $2."
   previous="$(image_id "$IMAGE:previous")"
   if [[ -z "$previous" ]]; then
     echo "There is no earlier image to go back to."
-    report failed "reason=not healthy, nothing to go back to" "version=${after:0:12}" "seconds=$((SECONDS - started))"
+    report failed "reason=$why, nothing to go back to" "version=${after:0:12}" "seconds=$((SECONDS - started))"
     exit 1
   fi
   echo "==> Going back to ${good_commit:0:7}"
@@ -248,10 +262,10 @@ go_back() { # go_back <why>: the image and the commit that ran before, without b
   if docker compose up -d --no-build --remove-orphans && wait_healthy && renew_caddy; then
     if [[ -n "$bad" && "$bad" != "$previous" ]]; then docker image rm "$bad" >/dev/null 2>&1 || true; fi
     echo "Back on ${good_commit:0:7}. ${after:0:7} is not live."
-    report rolled_back "reason=not healthy" "version=${after:0:12}" "before=${good_commit:0:12}" "seconds=$((SECONDS - started))"
+    report rolled_back "reason=$why" "version=${after:0:12}" "before=${good_commit:0:12}" "seconds=$((SECONDS - started))"
   else
     echo "The earlier version isn't healthy either: $(exit_reason). Someone has to look at the server."
-    report failed "reason=the earlier version is not healthy either" "version=${after:0:12}" "seconds=$((SECONDS - started))"
+    report failed "reason=$why, the earlier version is not healthy either" "version=${after:0:12}" "seconds=$((SECONDS - started))"
   fi
   exit 1
 }

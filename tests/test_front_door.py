@@ -131,6 +131,9 @@ def test_the_editor_gets_no_name_and_never_the_secret(front_door):
 def test_the_open_paths_and_no_others(front_door):
     seen = front_door.get("/hub/healthz", headers={"X-Forwarded-User": "the-owner"}).json()
     assert "x-forwarded-user" not in seen["headers"] and "x-front-door" not in seen["headers"]
+    assert refused(front_door, "/hub/healthz", b"x" * 2_000_000)  # anybody can reach it
+    seen = front_door.post("/zoom/webhook", content=b"{}", headers={"X-Forwarded-User": "the-owner", "X-Front-Door": SECRET})
+    assert "x-forwarded-user" not in seen.json()["headers"] and "x-front-door" not in seen.json()["headers"]
     for path in ("/privacy", "/zoom/webhook", "/api/v1/meetings"):
         assert front_door.get(path).status_code == 200, path
     for path in ("/", "/app", "/jobs", "/hub/", "/hub/healthz/x", "/hub/healthz/../ui/", "/social/healthz"):

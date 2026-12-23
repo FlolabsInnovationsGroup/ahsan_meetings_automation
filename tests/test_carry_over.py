@@ -5,16 +5,20 @@ import json
 import os
 import re
 import subprocess
+from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
 
 import api.main as api_main
+from archive.rule import allowed
 from autopilot import carry_over, emails, never_post
 from core.config import get_settings
 from ledger import files, prefs
 from tests.conftest import TEAM_IDS
+from tests.never_post_list import FROM_THE_PAGE
 from tests.server_stand_in import ROOT
+from tests.test_autopilot import PM, T0, World, _meeting
 
 IDS = TEAM_IDS
 TEAM, BUDDY = "team@example.com", "second@example.com"
@@ -147,6 +151,93 @@ def test_a_history_that_cannot_be_read_is_said_and_tried_again(server, monkeypat
     monkeypatch.setenv("RELEASE_HISTORY", str(server / ".git"))
     get_settings.cache_clear()
     assert carry_over.run() and set(IDS) <= set(never_post.entries()) and carry_over.problem() is None
+
+
+def held_meeting(monkeypatch) -> World:
+    """A meeting of one of the groups that somebody renamed, made and ready to go up."""
+    world = World(monkeypatch)
+    world.zoom.meetings["m1"] = _meeting("m1", T0 - timedelta(hours=2), topic="Weekly sync", mid=int(IDS[0]))
+    world.step()
+    world.finish(world.meeting("m1").job_id, "m1")
+    return world
+
+
+def without_history(server, monkeypatch) -> None:
+    monkeypatch.setenv("RELEASE_HISTORY", str(server / "gone"))
+    monkeypatch.setenv("ZOOM_DEFAULT_EMAIL", PM)
+    get_settings.cache_clear()
+
+
+def test_nothing_goes_up_until_the_ids_are_here_and_the_page_says_so(server, monkeypatch):
+    """Another ID on the saved list, and an account, must not make it look as if all were well."""
+    without_history(server, monkeypatch)
+    world = held_meeting(monkeypatch)
+    never_post.set_entries([*never_post.DEFAULT_ENTRIES, "board", "81111100099"])
+    assert not carry_over.run()
+    assert never_post.match("Weekly sync", IDS[0]) is None  # the list alone would let it through
+    said = carry_over.problem()
+    assert all(word in said for word in ("Operations", "Project Management", "Legal", "accounts", "posts nothing"))
+
+    world.zoom.meetings["m2"] = _meeting("m2", T0 - timedelta(hours=1), topic="Space Team meeting", mid=5)
+    world.step(minutes=31)
+    assert world.channel.videos == {} and world.meeting("m1").state == "posting"  # it waits, nothing is lost
+    assert world.submitted == [("m1", False)]
+    verdict = allowed("Weekly sync", IDS[0])  # and no other program gets anything, but nothing is taken back
+    assert not verdict.ok and not verdict.certain
+    assert allowed("Legal review").reason == "never_post"
+
+    # the next start finds the history: the meeting is known by its ID and never goes up
+    monkeypatch.setenv("RELEASE_HISTORY", str(server / ".git"))
+    get_settings.cache_clear()
+    assert carry_over.run() and carry_over.problem() is None
+    world.step(minutes=31)
+    assert world.channel.videos == {} and world.meeting("m1").state == "skipped"
+    assert allowed("Weekly sync", 5).certain
+
+
+def test_a_person_can_say_that_the_list_is_complete(server, monkeypatch):
+    without_history(server, monkeypatch)
+    world = held_meeting(monkeypatch)
+    assert not carry_over.run()
+    client = TestClient(api_main.app)
+    assert client.post("/autopilot/never-post/complete").status_code == 403  # no program can say it
+    assert carry_over.waiting()
+    body = client.post("/autopilot/never-post/complete", headers=FROM_THE_PAGE).json()
+    assert not [p for p in body["problems"] if p["kind"] == "not_carried_over"]
+    assert prefs.carried_over() and not carry_over.waiting() and carry_over.run()
+    world.step(minutes=31)
+    assert world.meeting("m1").state == "posted"
+
+
+def test_the_ids_in_env_are_enough(server, monkeypatch):
+    without_history(server, monkeypatch)
+    saved("autopilot.json", {"enabled": True})
+    monkeypatch.setenv("NEVER_POST_ZOOM_IDS", json.dumps(IDS))
+    get_settings.cache_clear()
+    assert carry_over.run() and not carry_over.waiting() and carry_over.problem() is None
+    assert not prefs.carried_over()  # taken out of .env again, they are missed again
+    monkeypatch.setenv("ZOOM_DEFAULT_EMAIL", "")
+    get_settings.cache_clear()
+    assert not carry_over.run() and not carry_over.waiting()
+    assert "accounts" in carry_over.problem() and "Legal" not in carry_over.problem()
+    kinds = [p["kind"] for p in TestClient(api_main.app).get("/autopilot").json()["problems"]]
+    assert kinds == ["no_zoom_accounts"]
+
+
+def test_a_history_that_was_cleaned_is_still_carried_over(server):
+    """The public history was rewritten: no branch holds the old release, but this server ran it."""
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.com", *args], cwd=server, check=True,
+                              capture_output=True, text=True, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull}).stdout
+
+    git("checkout", "-q", "--orphan", "cleaned")
+    git("commit", "-q", "-m", "x")
+    git("branch", "-D", "main")
+    git("branch", "-m", "main")
+    assert len(git("rev-list", "--all").split()) == 1
+    saved("prefs.json", {})
+    assert carry_over.run()
+    assert set(IDS) <= set(never_post.entries()) and emails.default_email() == TEAM
 
 
 def test_ids_can_be_set_in_env(monkeypatch):

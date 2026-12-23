@@ -3619,6 +3619,17 @@ function renderAutopilot(ap) {
     const row = sideEl("div", "side-row ap-problem");
     row.appendChild(sideEl("div", "what", p.text));
     if (p.url) sideLink(row, p.url, "Open the video");
+    if (p.kind === "not_carried_over") {
+      const done = sideEl("button", "small-btn", "The list is complete");
+      done.type = "button";
+      done.addEventListener("click", () => {
+        const ids = (ap.never_post || []).filter((e) => /^\d{9,12}$/.test(e.replace(/[\s-]/g, ""))).length;
+        if (window.confirm(`"Never post" holds ${ids} Zoom meeting ID${ids === 1 ? "" : "s"} now. Are the Operations, Project `
+          + "Management and Legal meetings all among them? A renamed one that is missing can go public. "
+          + "After OK the autopilot starts posting again.")) sideAction("/autopilot/never-post/complete");
+      });
+      row.appendChild(done);
+    }
     apStatus.appendChild(row);
   });
   const down = ap.taken_down || [];

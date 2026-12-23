@@ -5,7 +5,8 @@
 The databases (costs, views, archive) are SQLite files in WAL mode. Copied as plain
 files in the middle of a write they can come out broken; SQLite's own backup call gives
 the state between two writes, and the writers carry on meanwhile. FOLDER is made when
-it is missing and gets one file per database, under the same name.
+it is missing and gets one file per database, under the same name; it can't be the state
+folder itself (the copies would replace the files the app has open).
 
 Ends with 0 only when every database was copied and each copy opened again. The backup
 scripts call this (deploy/backup-state.sh, and the hub's); so it needs nothing but
@@ -65,6 +66,8 @@ def copy_one(source: Path, target: Path) -> None:
 def copy_all(target: Path, state: Path | None = None) -> tuple[list[str], dict[str, str]]:
     """(the databases copied, {the ones that weren't: why})."""
     state = state_dir() if state is None else state
+    if state.exists() and target.exists() and target.samefile(state):
+        raise ValueError("the copy must go to another folder")
     target.mkdir(parents=True, exist_ok=True)
     copied, failed = [], {}
     for source in sorted(state.glob("*.sqlite")):
@@ -106,7 +109,11 @@ def main(args: list[str]) -> int:
     if len(args) != 1 or args[0].startswith("-"):
         print("usage: python -m ledger.safe_copy FOLDER   (or --away, or --failed REASON)", file=sys.stderr)
         return 2
-    copied, failed = copy_all(Path(args[0]))
+    try:
+        copied, failed = copy_all(Path(args[0]))
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
     for name, why in failed.items():
         print(f"NOT copied: {name} ({why})", file=sys.stderr)
     print(f"{len(copied)} database(s) copied" + (f", {len(failed)} not" if failed else ""))
