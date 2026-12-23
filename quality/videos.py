@@ -63,8 +63,8 @@ def full(out, inp, look, cfg) -> Report:
     end = out.final_duration_s
     parts = [(out.cleaned, out.final_offset_s)]
     if out.highlights is not None:
-        parts.append((out.highlights, out.intro_s))
-    cards = [(0.0, out.intro_s), (out.final_offset_s - out.card_s, out.final_offset_s), (end - out.outro_s, end)]
+        parts.append((out.highlights, out.opening_at_s))
+    cards = [(out.intro_at_s, out.intro_at_s + out.intro_s), (out.final_offset_s - out.card_s, out.final_offset_s), (end - out.outro_s, end)]
     return _done(inp.job_dir, "final.mp4", check_full(out.final_path, Expect(
         seconds=float(Fraction(out.final_frames) / inp.media.fps), size=(inp.media.even_width, inp.media.even_height),
         cards=[(a, b) for a, b in cards if b > a], first_frame=False,

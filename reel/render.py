@@ -31,8 +31,10 @@ from core.models import ShortClip, Word
 from core.timeline import AUDIO_RATE, rate_str, samples_at_frame, to_frame
 from reel import draw, speaker
 from reel.model import Board, Storyboard
+from reel.space import THEMES, space_of
 from slice import layout as layout_mod
-from slice.captions import Cue, caption_cues, srt_text
+from slice.align import sure_words
+from slice.captions import Cue, srt_text, timed_words
 from slice.endcard import render_end_card
 from slice.ffmpeg_wrapper import ffmpeg_bin, gain_to_target, measure_lufs
 from slice.profile import (
@@ -47,19 +49,18 @@ from slice.profile import (
 logger = get_logger(__name__)
 
 W, H = draw.W, draw.H
-DESK = 700  # the speaker stands behind a line drawn here
-CAPTION_Y, HEADING_Y = DESK + 100, DESK + 245
-BOX_TOP, BOX_TOP_PLAIN = DESK + 325, DESK + 215  # with and without a heading line
-FULL_CAPTION_Y = 1425
-
 LOOK_EVERY_S = 4.0  # how often the camera boxes are looked up
 LOOK_FINE_S = 0.35  # ...and how closely a change of layout is tracked down
 MIN_TURN_S = 0.8  # a shorter interjection doesn't move the picture to someone else
 MAX_SLOWNESS = 45.0  # give up when a second of reel takes longer than this to make
-TAKEAWAY_S = 2.4
+CLOSE_ENOUGH = 3.0  # a camera box enlarged more than this is not enlarged further at a cut
+WINDOW_S = 10.0  # reel_max_cuts_per_10s counts in here
 FOLLOW_S = 1.2  # how slowly the picture follows the head
-CAPTION_CHARS = 34
-JOINED_CHARS = 52  # two short captions as one: still two rows of the picture
+JOINED = 1.5  # two short captions as one may be this much longer: still two rows of the picture
+FEW_WORDS, FEW_CHARS, FEW_JOINED_CHARS = 3, 18, 24  # the style "few_words": one row
+SHORTEST_S = 0.7  # a caption is on the screen at least this long
+KEPT_PAUSE_S = 0.2  # what slice.pipeline.kept_spans leaves of a pause
+PAUSE_MARGIN_S = 0.1
 SHORT_BY = 3  # the last frames of a file that may be missing
 HIDDEN = 0.55  # the cut-out found less than this much of the person it usually finds
 
@@ -125,7 +126,10 @@ def join(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
     return out
 
 
-def timeline(board: Storyboard, audio_flac: Path, media: MediaInfo, silences, look) -> Timeline:
+def timeline(board: Storyboard, audio_flac: Path, media: MediaInfo, silences, look, words: list[Word] = (), *,
+             private=(), most_s: float = math.inf) -> Timeline:
+    """What the reel keeps, with its pauses shortened and no more cuts than the owner wants (`words`,
+    `private` and `most_s`: see fewer_cuts)."""
     from slice.pipeline import _pause_spans  # late: that module imports this one
 
     spans: list[tuple[int, int]] = []
@@ -141,7 +145,42 @@ def timeline(board: Storyboard, audio_flac: Path, media: MediaInfo, silences, lo
                     raise
                 logger.warning("reel: pauses left in (%s: %s)", type(exc).__name__, exc)
         spans += piece
-    return Timeline(join(spans), media.fps)
+    return Timeline(fewer_cuts(join(spans), media.fps, look.max_cuts_per_10s, words, private=private, most_s=most_s),
+                    media.fps)
+
+
+def fewer_cuts(spans: list[tuple[int, int]], fps: Fraction, most: int, words: list[Word] = (), *, private=(),
+               most_s: float = math.inf, longest_pause_s: float | None = None) -> list[tuple[int, int]]:
+    """The spans with at most `most` cuts in any 10 seconds: above that the shortest pieces that
+    were cut out are put back. Never one that holds something private, that makes the reel longer
+    than `most_s`, or a pause so long that the checks would call it a fault (`longest_pause_s`);
+    then a cut more than wanted stays."""
+    if longest_pause_s is None:
+        from publish.settings import current as publishing
+
+        longest_pause_s = publishing().check_gap_s - PAUSE_MARGIN_S
+    spans, rate = list(spans), float(fps)
+
+    def may_go_back(k: int) -> bool:
+        a, b = spans[k][1] / rate, spans[k + 1][0] / rate
+        length = sum(e - s for s, e in spans) / rate
+        if length + b - a > most_s or any(x < b and a < y for x, y in private):
+            return False
+        # half of what a shortened pause keeps stands on each side of the cut
+        return b - a <= longest_pause_s - KEPT_PAUSE_S or any(a < (w.start + w.end) / 2 < b for w in words)
+
+    k = 0
+    while k + most < len(spans) - 1:
+        # the cuts k ... k + most, the first after span k
+        apart = sum(e - s for s, e in spans[k + 1: k + most + 1]) / rate
+        able = [i for i in range(k, k + most + 1) if may_go_back(i)] if apart < WINDOW_S else []
+        if not able:
+            k += 1
+            continue
+        i = min(able, key=lambda i: spans[i + 1][0] - spans[i][1])
+        spans[i: i + 2] = [(spans[i][0], spans[i + 1][1])]
+        k = max(0, i - most)
+    return spans
 
 
 # ------------------------------------------------------------------ sound
@@ -311,46 +350,115 @@ def cast(source: Path, media: MediaInfo, words: list[Word], tl: Timeline, cutter
 # ------------------------------------------------------------------ captions
 
 
-def phrases(words: list[Word], tl: Timeline, word_times: dict) -> list[Cue]:
-    """Captions (reel seconds) that break where the speaker does, at commas and full stops, and evenly
-    in between. Only words that were kept, and never across a cut."""
+@dataclass(frozen=True)
+class _Said:
+    """One word that was kept (reel seconds)."""
+
+    start: float
+    end: float
+    text: str
+    sure: bool
+
+
+def _kept_words(words: list[Word], tl: Timeline, word_times: dict | None, least: float) -> list[list[_Said]]:
+    """The words of the reel, clause by clause: up to a comma or a full stop, never across a cut."""
     lo = float(Fraction(tl.spans[0][0]) / tl.fps)
     hi = float(Fraction(tl.spans[-1][1]) / tl.fps)
-    clauses: list[list[Cue]] = [[]]
-    before = None
-    for w in caption_cues(words, lo, hi, max_words=1, max_chars=200, bridge_s=0.0, word_times=word_times):
-        part = tl.part((w.start + w.end) / 2 + lo)
+    clauses: list[list[_Said]] = [[]]
+    before, line, sure = None, None, iter(())
+    for item, text, start, end in timed_words(words, word_times, lo, hi):
+        if item is not line:
+            line, sure = item, iter(sure_words(word_times, item, least))
+        known, middle = next(sure, False), (start + end) / 2
+        part = tl.part(middle) if lo <= middle < hi else None
         if part is None:
             continue
         if before is not None and part != before and clauses[-1]:
             clauses.append([])
         before = part
-        a = tl.out(w.start + lo)
-        w = Cue(a, max(a + 0.04, min(tl.seconds, tl.out(w.end + lo))), w.text)
-        clauses[-1].append(w)
-        if w.text.rstrip("\"')").endswith((",", ".", "?", "!", ";", ":", "…")):
+        a = tl.out(max(start, lo))
+        clauses[-1].append(_Said(a, max(a + 0.04, min(tl.seconds, tl.out(min(end, hi)))), text, known))
+        if text.rstrip("\"')").endswith((",", ".", "?", "!", ";", ":", "…")):
             clauses.append([])
-    out: list[list[Cue]] = []
-    for clause in filter(None, clauses):  # a clause is one caption, or several even ones; short ones join up
-        rows = max(1, math.ceil(len(" ".join(w.text for w in clause)) / CAPTION_CHARS))
+    return [c for c in clauses if c]
+
+
+def _text(group: list[_Said]) -> str:
+    return " ".join(w.text for w in group)
+
+
+def _long_enough(groups: list[list[_Said]], limit, least: float) -> list[list[_Said]]:
+    """The captions, none of them on the screen for less than `least` seconds: a shorter one joins the one
+    beside it, or takes some of its words when both would be too long as one. `limit`: the most
+    characters a group may have."""
+    groups = [list(g) for g in groups]
+
+    def lasts(k: int) -> float:
+        end = groups[k][-1].end
+        if k + 1 < len(groups):
+            after = groups[k + 1][0].start
+            return after - groups[k][0].start if after - end < 0.6 else end + 0.2 - groups[k][0].start
+        return end - groups[k][0].start
+
+    k = 0
+    while k < len(groups):
+        beside = [n for n in (k - 1, k) if 0 <= n < len(groups) - 1 and groups[n + 1][0].start - groups[n][-1].end < 0.5]
+        if lasts(k) >= least or not beside:
+            k += 1
+            continue
+        n = min(beside, key=lambda n: len(_text(groups[n])) + len(_text(groups[n + 1])))
+        both = groups[n] + groups[n + 1]
+        if len(_text(both)) <= limit(both):
+            groups[n: n + 2] = [both]
+            k = n
+            continue
+        ways = [(min(both[i].start - both[0].start, both[-1].end - both[i].start), i) for i in range(1, len(both))
+                if len(_text(both[:i])) <= limit(both[:i]) and len(_text(both[i:])) <= limit(both[i:])]
+        if ways and max(ways)[0] > lasts(k):
+            i = max(ways)[1]
+            groups[n: n + 2] = [both[:i], both[i:]]
+        k = max(k, n) + 1
+    return groups
+
+
+def phrases(words: list[Word], tl: Timeline, word_times: dict, *, style: str = "phrase", chars: int = 34) -> list[Cue]:
+    """Captions (reel seconds) that break where the speaker does, at commas and full stops, and evenly
+    in between. Only words that were kept, and never across a cut. A caption knows the time of each of its
+    words when all of them were measured well; without that every `style` is a plain phrase there."""
+    from publish.settings import current as publishing
+    from slice.pipeline import readable_cues  # late: that module imports this one
+
+    cfg = publishing()
+
+    def few(group: list[_Said]) -> bool:
+        return style == "few_words" and all(w.sure for w in group)
+
+    def limit(group: list[_Said]) -> int:
+        return FEW_JOINED_CHARS if few(group) else round(chars * JOINED)
+
+    out: list[list[_Said]] = []
+    for clause in _kept_words(words, tl, word_times, cfg.reel_cut_min_confidence):
+        # a clause is one caption, or several even ones; short ones join up
+        short, most = few(clause), FEW_CHARS if few(clause) else chars
+        rows = max(1, math.ceil(len(_text(clause)) / most), math.ceil(len(clause) / FEW_WORDS) if short else 1)
         size = math.ceil(len(clause) / rows)
         for i in range(0, len(clause), size):
             part = clause[i: i + size]
-            joined = " ".join(w.text for w in [*(out[-1] if out else []), *part])
             near = bool(out) and part[0].start - out[-1][-1].end < 0.5
-            if near and len(joined) <= CAPTION_CHARS and not out[-1][-1].text.endswith((".", "?", "!")):
+            if (near and not short and not few(out[-1]) and len(_text([*out[-1], *part])) <= most
+                    and not out[-1][-1].text.endswith((".", "?", "!"))):
                 out[-1] += part
             else:
                 out.append(part)
+    out = _long_enough(out, limit, max(SHORTEST_S, cfg.check_caption_min_s))
     cues = []
     for i, part in enumerate(out):
         last = part[-1].end
         if i + 1 < len(out):
             last = out[i + 1][0].start if out[i + 1][0].start - last < 0.6 else last + 0.2
-        cues.append(Cue(part[0].start, max(last, part[0].start + 0.1), " ".join(w.text for w in part)))
-    from slice.pipeline import readable_cues  # late: that module imports this one
-
-    return readable_cues(cues, tl.seconds, JOINED_CHARS)
+        timed = tuple(Cue(w.start, w.end, w.text) for w in part) if all(w.sure for w in part) else ()
+        cues.append(Cue(part[0].start, max(last, part[0].start + 0.1), _text(part), timed))
+    return readable_cues(cues, tl.seconds, FEW_JOINED_CHARS if style == "few_words" else round(chars * JOINED))
 
 
 # ------------------------------------------------------------------ the frames
@@ -400,8 +508,10 @@ def _paste(buf: np.ndarray, img: np.ndarray, alpha: np.ndarray | None, x: int, y
 
 
 class _Composer:
-    def __init__(self, board: Storyboard, tl: Timeline, cues, people: Cast, cutter: speaker.Cutter, level, panel):
+    def __init__(self, board: Storyboard, tl: Timeline, cues, people: Cast, cutter: speaker.Cutter, level, panel, look):
         self.board, self.tl, self.cues, self.people, self.cutter = board, tl, cues, people, cutter
+        self.look, self.space = look, space_of(look)
+        self.light, self.dark = THEMES[look.colours]
         self.level, self.panel = level, panel
         self.boards = self._usable(board.boards)
         self.starts = [tl.out(b.start) for b in self.boards]
@@ -409,7 +519,8 @@ class _Composer:
             self.starts[0] = 0.0
         self.last_key: object = None
         self.last_s = 0.0
-        self.mid: float | None = None  # where the head is, followed slowly
+        self.head: tuple[float, float] | None = None  # where the head is in the camera box, followed slowly
+        self.close = False  # the larger of the two sizes: it changes at every cut inside one person's talk
         self.room = 0.0  # 1 = the real picture, not the cut-out
 
     def _usable(self, boards: list[Board]) -> list[Board]:
@@ -428,75 +539,100 @@ class _Composer:
         return now
 
     def _speaker(self, buf, c, frame, src_s: float, t: float) -> None:
+        desk = self.space.desk
         shot = self.people.shot(src_s)
         if not self.people.visible(src_s):
             self.last_key = None
-            draw.waveform(c, self.level, t, DESK * 0.55)
+            draw.waveform(c, self.level, t, desk * 0.55, self.light.ink, desk * 0.45)
         else:
             (_, tile), (mid, share) = shot, self.people.facts[shot]
-            if shot != self.last_key or abs(src_s - self.last_s) > 0.5:  # someone else, or a cut
+            if shot != self.last_key:  # someone else
                 self.cutter.reset()
-                self.last_key, self.mid, self.room = shot, None, 0.0
+                self.last_key, self.head, self.room, self.close = shot, None, 0.0, False
+            elif src_s - self.last_s > 1.5 / float(self.tl.fps):  # a cut
+                self.close = not self.close
+                if src_s - self.last_s > 0.5:
+                    self.cutter.reset()
+                    self.head, self.room = None, 0.0
             self.last_s = src_s
             box = frame[tile.y: tile.y + tile.cut, tile.x: tile.x + tile.w]
             alpha = None if share > speaker.EVERYWHERE else self.cutter(box)
+            x, y = mid, speaker.HEAD_AT
             if alpha is not None:
-                here = speaker.centre(alpha)
-                step = 1.0 if self.mid is None else 1 - math.exp(-1 / (FOLLOW_S * float(self.tl.fps)))
-                mid = self.mid = here if self.mid is None else self.mid + (here - self.mid) * step
+                here = speaker.head(alpha)
+                step = 1.0 if self.head is None else 1 - math.exp(-1 / (FOLLOW_S * float(self.tl.fps)))
+                last = self.head or here
+                x, y = self.head = (last[0] + (here[0] - last[0]) * step, last[1] + (here[1] - last[1]) * step)
                 # something held up to the camera hides the person from the cut-out: show the real picture
                 lost = float((alpha > 0.5).mean()) < HIDDEN * share
                 self.room = max(0.0, min(1.0, self.room + (0.2 if lost else -0.06)))
-            scale = max(W / tile.w, DESK / tile.cut)
-            left = max(0.0, min(tile.w * scale - W, mid * tile.w * scale - W / 2))
-            buf[:DESK, :, :3] = speaker.on_white(box, alpha, W, DESK, scale, left, self.room)[:, :, ::-1]
-        c.drawLine(0, DESK, W, DESK, draw.paint(draw.INK, 8))
+            scale = max(W / tile.w, desk / tile.cut)
+            left = max(0.0, min(tile.w * scale - W, x * tile.w * scale - W / 2))
+            down = 0.0
+            if self.close and scale <= CLOSE_ENOUGH:  # larger round the head, which stays where it is
+                more = scale * (self.look.cut_zoom_pct / 100 - 1)
+                left, down = left + x * tile.w * more, (1 - y) * tile.cut * more
+                scale += more
+            buf[:desk, :, :3] = speaker.on_white(box, alpha, W, desk, scale, left, self.room, down)[:, :, ::-1]
+        c.drawLine(0, desk, W, desk, draw.paint(self.light.ink, 8))
 
-    def _screen(self, buf, c, frame, top: float) -> None:
+    def _screen(self, buf, c, frame, place) -> None:
         x, y, w, h = self.panel
         part = frame[y: y + h, x: x + w]
-        k = min((W - 60) / w, (draw.BOTTOM - top) / h)
+        left, top, right, bottom = place
+        k = min((right - left) / w, (bottom - top) / h)
         size = (max(2, round(w * k)), max(2, round(h * k)))
         img = cv2.resize(part, size, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC)
-        x0, y0 = (W - size[0]) // 2, round(top)
+        x0, y0 = round((left + right - size[0]) / 2), round(top)
         _paste(buf, img, None, x0, y0, H)
-        c.drawRect(draw.skia.Rect.MakeXYWH(x0, y0, *size), draw.paint(draw.INK, 6))
+        c.drawRect(draw.skia.Rect.MakeXYWH(x0, y0, *size), draw.paint(self.light.ink, 6))
 
     def __call__(self, frame: np.ndarray, src_s: float, t: float) -> np.ndarray:
         buf = np.full((H, W, 4), 255, np.uint8)
         surface, c = draw.canvas_on(buf)
         now = self._at(t)
         b, start = now if now else (None, 0.0)
-        cue = next((q.text for q in self.cues if q.start <= t < q.end), "")
+        cue = next((q for q in self.cues if q.start <= t < q.end), None)
+        space, look = self.space, self.look
+        said = {"size": look.reel_caption_px, "width": space.caption_width, "style": look.caption_style}
         if b is not None and b.full:
             k = draw.smooth(t, start, 0.2)
             if k < 1:
                 self._speaker(buf, c, frame, src_s, t)
-                c.drawPaint(draw.paint(draw.NAVY, alpha=k))
+                c.drawPaint(draw.paint(self.dark.paper, alpha=k))
             else:
                 self.last_key = None
-                c.clear(draw.NAVY)
-            draw.board(c, b, t, start, self.tl.out, draw.FULL_BOX, dark=True)
-            if b.kind != "quote":
-                draw.caption(c, cue, FULL_CAPTION_Y, draw.IVORY)
+                c.clear(self.dark.paper)
+            draw.board(c, b, t, start, self.tl.out, space.full_box, self.dark)
+            if b.kind != "quote" and cue is not None:
+                draw.caption(c, cue, t, space.full_caption_y, self.dark, **said)
         else:
             self._speaker(buf, c, frame, src_s, t)
-            end = self.tl.seconds
-            head, head_start = "", 0.0
-            if self.board.takeaway and t >= end - TAKEAWAY_S:
-                head, head_start = self.board.takeaway, end - TAKEAWAY_S
-            elif self.board.hook and (b is None or start == 0.0) and t < max(3.0, self._first_ends()):
-                head, head_start = self.board.hook, -1.0
-            draw.caption(c, cue, CAPTION_Y)
-            if head and not (b is not None and b.kind == "quote"):
-                draw.heading(c, head, HEADING_Y, t, head_start)
-            top = BOX_TOP if b is not None and (start == 0.0 or b is self.boards[-1]) else BOX_TOP_PLAIN
+            quote = b is not None and b.kind == "quote"
+            head, head_start = self._heading(t, start if b is not None else None)
+            if cue is not None:
+                draw.caption(c, cue, t, space.caption_y, self.light, **said)
+            if head and not quote:
+                draw.heading(c, head, space, t, head_start, self.light)
+            # a drawing keeps its place for as long as it is there, also when its heading comes later
+            first, last = start == 0.0, b is not None and b is self.boards[-1]
+            texts = [*([self.board.hook] if first else []), *([self.board.takeaway] if last and look.takeaway_s else [])]
+            place = space.drawings(0 if quote else max((draw.heading_rows(x, space) for x in texts), default=0))
             if b is not None and b.kind == "screen":
-                self._screen(buf, c, frame, top)
+                self._screen(buf, c, frame, place)
             elif b is not None:
-                draw.board(c, b, t, start, self.tl.out, (draw.LEFT, top, draw.RIGHT, draw.BOTTOM))
+                draw.board(c, b, t, start, self.tl.out, place, self.light)
         del surface
         return buf
+
+    def _heading(self, t: float, board_start: float | None) -> tuple[str, float]:
+        """The words over the drawings at reel time t, and since when: the hook at first, the last line at the end."""
+        ends, takes = self.tl.seconds, self.look.takeaway_s
+        if self.board.takeaway and takes and t >= ends - takes:
+            return self.board.takeaway, ends - takes
+        if self.board.hook and not board_start and t < max(3.0, self._first_ends()):
+            return self.board.hook, -1.0
+        return "", 0.0
 
     def _first_ends(self) -> float:
         return self.starts[1] if len(self.starts) > 1 else self.tl.seconds
@@ -529,8 +665,12 @@ def render_reel(
     card_title: str = "",
     card_picture: Path | None = None,
     word_times: dict | None = None,
+    private=(),
+    most_s: float = math.inf,
 ):
-    """One reel, published to `out_path` (its captions to `srt_path`). Returns a ShortResult."""
+    """One reel, published to `out_path` (its captions to `srt_path`). Returns a ShortResult. `private`:
+    stretches of the recording nothing may be put back from, `most_s`: the longest the speech may get
+    (see fewer_cuts)."""
     from slice.pipeline import (  # late: that module imports this one
         AAC_TOLERANCE_S,
         ShortResult,
@@ -543,12 +683,12 @@ def render_reel(
     work_dir.mkdir(parents=True, exist_ok=True)
     try:
         fps = media.fps
-        tl = timeline(storyboard, audio_flac, media, silences, look)
+        tl = timeline(storyboard, audio_flac, media, silences, look, words, private=private, most_s=most_s)
         card_frames = max(1, round(look.end_card_seconds * float(fps))) if look.end_card and look.end_card_seconds else 0
         card = None
         if card_frames:
             png = render_end_card(work_dir / "end_card.png", card_title or clip.title, (W, H), card_picture,
-                                  headline=look.card_headline, cue=look.card_line)
+                                  headline=look.card_headline, cue=look.card_line, safe=space_of(look).safe)
             card = cv2.cvtColor(cv2.resize(cv2.imread(str(png)), (W, H)), cv2.COLOR_BGR2RGBA)
         total = tl.frames + card_frames
         samples = sum(samples_at_frame(e, fps) - samples_at_frame(s, fps) for s, e in tl.spans)
@@ -557,7 +697,7 @@ def render_reel(
         loud = sound(tl, audio_flac, wav, tail)
         gain = gain_to_target(measure_lufs(wav), look.target_lufs) if look.loudness else None
 
-        cues = phrases(words, tl, word_times or {})
+        cues = phrases(words, tl, word_times or {}, style=look.caption_style, chars=look.reel_caption_chars)
         srt_tmp = work_dir / "captions.srt"
         srt_tmp.write_text(srt_text(cues), encoding="utf-8")
 
@@ -573,7 +713,7 @@ def render_reel(
         if any(b.kind == "screen" for b in storyboard.boards):
             panel = _shared_screen(source, tl, media)
         compose = _Composer(storyboard, tl, cues, people, cutter,
-                            lambda t: float(loud[min(len(loud) - 1, max(0, int(t * 50)))]) if len(loud) else 0.0, panel)
+                            lambda t: float(loud[min(len(loud) - 1, max(0, int(t * 50)))]) if len(loud) else 0.0, panel, look)
         found = time.monotonic() - began
 
         tmp, log = work_dir / "reel.mp4", work_dir / "encode.log"

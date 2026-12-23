@@ -74,6 +74,17 @@ def test_the_end_line_moves_onto_the_card():
     assert end.startswith("Dialogue: 1,0:00:15.50,0:00:20.00")
 
 
+@pytest.mark.skipif(not HAVE_FFMPEG, reason="needs ffmpeg/ffprobe on PATH")
+@pytest.mark.parametrize(("end_line", "drawn", "top"), [("Full meeting on our channel", "", 269), ("Come and see", "Come and see", 450)])
+def test_a_line_that_stands_on_the_card_is_not_drawn_over_it_as_well(tmp_path, synthetic, monkeypatch, end_line, drawn, top):
+    seen = {}
+    card, document = slice_pipeline.render_end_card, slice_pipeline.ass_document_new
+    monkeypatch.setattr(slice_pipeline, "render_end_card", lambda *a, **k: seen.update(k) or card(*a, **k))
+    monkeypatch.setattr(slice_pipeline, "ass_document_new", lambda *a, **k: seen.update(k) or document(*a, **k))
+    _render(tmp_path, synthetic, end_card=True, end_card_seconds=1.0, end_line=end_line)
+    assert (seen["end_line"], seen["cue"], seen["safe"][1]) == (drawn, "Full meeting on our channel", top)
+
+
 def test_the_card_draws_with_and_without_a_picture(tmp_path):
     from PIL import Image
 

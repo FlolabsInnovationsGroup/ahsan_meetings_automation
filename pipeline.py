@@ -3,6 +3,7 @@ import hashlib
 import json
 import time
 from contextlib import contextmanager
+from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from core.errors import (
 from core.logging import get_logger
 from core.models import (
     Decision,
+    EditDecisionList,
     JobRecord,
     JobStatus,
     Moment,
@@ -44,6 +46,7 @@ from edl.highlights import (
     SHORT_TAIL_PAD_S,
     calibrate_by_rank,
     candidate_moments,
+    own_score,
     ranked_shorts,
     second_is_as_strong,
     select_highlights,
@@ -283,6 +286,8 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
                 moments = []
             reel, reel_edl, shorts, spares = _select(job, job_dir, judgments, moments, words, media, fade, duration,
                                                      opts, settings, silences, never_shown_off, quiet)
+            opening = _opening(job, publishing(), opts, moments, judgments, edl, words, media, fade, duration, settings,
+                               silences, never_shown_off, quiet)
 
         if opts.decide_only:
             job.status = JobStatus.DECIDED
@@ -328,7 +333,11 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
                 words=words,
                 title=title,
                 final_name=final_video_name(title, job.meeting_date),
-                intro=clips.intro,
+                intro=None if publishing().full_intro == "off" else clips.intro,
+                intro_after=publishing().full_intro == "after_opening",
+                opening=opening.kind,
+                opening_edl=opening.edl,
+                opening_moment=opening.moment,
                 outro=clips.outro,
                 recording_type=(job.zoom_meeting or {}).get("recording_type"),
                 job_id=job.job_id,
@@ -592,10 +601,13 @@ def _rerank(job_dir: Path, judgments, caller, opts, settings) -> tuple[list[Mome
         return [], ""
     highlights_criteria = opts.highlights_criteria or settings.highlights_criteria
     shorts_criteria = opts.shorts_criteria or settings.shorts_criteria
+    from publish.settings import current as publishing
+
+    question = publishing().reel_opening == "question"
     fingerprint = hashlib.sha256(
         json.dumps({
             "model": caller.model,
-            "prompt": rerank_prompt(highlights_criteria, shorts_criteria),
+            "prompt": rerank_prompt(highlights_criteria, shorts_criteria, question),
             "candidates": [m.model_dump() for m in candidates],
             "context": settings.rerank_context_segments,
             **({"notes": ai_notes.digest(opts.ai_notes)} if opts.ai_notes else {}),
@@ -614,7 +626,8 @@ def _rerank(job_dir: Path, judgments, caller, opts, settings) -> tuple[list[Mome
     # not in the fingerprint: a new rating teaches the next meetings, it does not pick this one's moments again
     rated = _rated_examples()
     result = rerank_moments(candidates, judgments, caller=caller, highlights_criteria=highlights_criteria,
-                            shorts_criteria=shorts_criteria, notes=opts.ai_notes, **({"examples": rated} if rated else {}))
+                            shorts_criteria=shorts_criteria, notes=opts.ai_notes, **({"examples": rated} if rated else {}),
+                            **({"question": True} if question else {}))
     _write_json(saved, {"fingerprint": fingerprint, "ok": result.ok, "note": result.note,
                         "moments": [m.model_dump() for m in result.moments]})
     return result.moments, result.note
@@ -736,17 +749,17 @@ def _select(job, job_dir, judgments, moments, words, media, fade, duration, opts
             )
         if not reel_edl.ranges:
             reel_edl = None
+    from publish.settings import current as publishing
+
     if reel_edl is not None:
         _write_json(job_dir / "edl_highlights.json", reel_edl.model_dump())
-    else:
+    elif publishing().full_opening == "highlights":
         job.warnings.append("not enough highlight-worthy material for a highlights reel")
 
     # The quality bar decides how many Shorts a meeting gets; the owner's
     # "Shorts per meeting" is the most to make (SHORTS_COUNT in .env no longer
     # caps it). Only a count asked for on this one job lowers it, and only
     # then is finding fewer worth a warning.
-    from publish.settings import current as publishing
-
     asked = opts.shorts_count
     # the end card counts against the Shorts maximum: speech gets the rest
     card_s = publishing().shorts_end_card_seconds if publishing().shorts_end_card else 0.0
@@ -805,6 +818,44 @@ def _select(job, job_dir, judgments, moments, words, media, fade, duration, opts
     _write_json(job_dir / "selection.json", selection)
     job.selection_path = str(job_dir / "selection.json")
     return reel, reel_edl, shorts, spares
+
+
+@dataclass
+class _Opening:
+    """What the full video starts with (setting full_opening)."""
+
+    kind: str
+    moment: Moment | None = None
+    edl: EditDecisionList | None = None
+
+
+def _opening(job: JobRecord, cfg, opts, moments: list[Moment], judgments, edl, words, media, fade: int, duration: float,
+             settings, silences=None, private=None, quiet: Quiet | None = None) -> _Opening:
+    """The best moment to start the full video with, when the owner wants that: 15 seconds up to
+    full_opening_seconds around the best thing said, from a moment as good as one of the highlights has to
+    be. Never from the first seconds of the meeting, which follow right after it. No AI is asked."""
+    from decide.topics import OPEN_MAX_S, OPEN_MIN_S, cold_open
+
+    if cfg.full_opening != "best_moment":
+        return _Opening(cfg.full_opening)
+    if opts.highlights_target_s == 0 or not edl.ranges:  # this one job was to have no highlights
+        return _Opening("none")
+    good = [m for m in moments if m.score >= settings.highlights_min_score and m.category != "funny"]
+    for m in sorted(good, key=lambda m: (-own_score(m), -(m.stands_alone or 0.0), m.start)):
+        # both ends may still move to a quiet spot
+        longest = max(OPEN_MIN_S, cfg.full_opening_seconds - 2 * cfg.cut_search_s)
+        span = cold_open(m, edl.ranges[0].start, edl.ranges[-1].end, judgments, target_s=min(longest, OPEN_MAX_S), longest_s=longest)
+        if span is not None and private:
+            span = privacy.clear_of(*span, private)
+        if span is None or span[1] - span[0] < OPEN_MIN_S:
+            continue
+        found = build_edl([Decision(start=span[0], end=span[1], decision="keep")], [], duration, fps=media.fps, fade_frames=fade,
+                          full_video_fallback=False, total_frames=media.total_frames, silences=silences, never=private,
+                          quiet=quiet)
+        if sum(r.end - r.start for r in found.ranges) >= OPEN_MIN_S - 1.0:  # a pause or two were taken out
+            return _Opening("best_moment", m, found)
+    job.warnings.append("no moment was good and long enough to start the video with; it starts with the meeting")
+    return _Opening("none")
 
 
 def _at_quiet_ends(clip, quiet: Quiet, duration: float, most_s: float):

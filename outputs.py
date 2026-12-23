@@ -1,9 +1,11 @@
 """Render every video deliverable of a job (plan §6.4, D6-D9, D18).
 
 Order (chosen for disk and for "mandatory first"):
-    audio.flac -> cleaned track -> highlights track -> title card
+    audio.flac -> cleaned track -> highlights track (or the best moment) -> title card
     -> intro / outro tracks (the owner's clips, converted to the meeting's format)
-    -> final.mp4 = intro + highlights + card + cleaned + outro   (mandatory)
+    -> final.mp4 = intro + opening + card + cleaned + outro   (mandatory; the opening is the
+       highlights, the best moment or nothing, and the intro may follow it: the settings
+       full_opening and full_intro)
     -> highlights.mp4 / cleaned.mp4 (optional copies) -> tracks deleted
     -> removed.mp4 (optional) -> shorts (optional) -> audio.flac deleted
 
@@ -33,6 +35,7 @@ from core.models import (
     EditDecisionList,
     EDLRange,
     JobStatus,
+    Moment,
     RemovedRange,
     RenderManifest,
     ShortClip,
@@ -91,6 +94,12 @@ class RenderInputs:
     # the owner's clips for the start / end of final.mp4 (slice/intro_outro.py)
     intro: Path | None = None
     outro: Path | None = None
+    intro_after: bool = False  # it plays after the opening, not before it
+    # what final.mp4 starts with: "highlights" (reel_edl), "best_moment" (opening_edl, and which
+    # moment that is) or "none"
+    opening: str = "highlights"
+    opening_edl: EditDecisionList | None = None
+    opening_moment: Moment | None = None
     # Zoom's recording type (None for uploads) and the job id, for the Shorts look
     recording_type: str | None = None
     job_id: str = ""
@@ -116,12 +125,16 @@ class RenderOutputs:
     final_path: Path
     final_frames: int
     final_duration_s: float
-    # where the cleaned meeting starts in final.mp4 (intro + highlights + card)
+    # where the cleaned meeting starts in final.mp4 (intro + opening + card)
     final_offset_s: float
+    # what final.mp4 opens with (RenderInputs.opening says which it is), and where in it that and the intro start
     highlights: RenderManifest | None = None
+    opening: str = "highlights"
+    opening_at_s: float = 0.0
+    intro_at_s: float = 0.0
     card_s: float = 0.0
-    # final.mp4 = intro_s + reel_s + cleaned + outro_s; reel_s is the
-    # highlights reel + title card (0 = no reel), which starts at intro_s
+    # final.mp4 = intro_s + reel_s + cleaned + outro_s; reel_s is the opening + title
+    # card (0 = no opening)
     intro_s: float = 0.0
     reel_s: float = 0.0
     outro_s: float = 0.0
@@ -213,13 +226,17 @@ def render_outputs(inp: RenderInputs, *, set_status: StatusFn, on_progress: Prog
         timings["cleaned"] = round(time.monotonic() - t0, 2)
 
         highlights: Track | None = None
-        if inp.reel_edl is not None and inp.reel_edl.ranges:
+        opener: Track | None = None  # what the video starts with
+
+        def overlay(folder: Path) -> dict[int, str] | None:
+            return _hook_overlay(inp.title, media, folder, bold_font) if look.hook_overlay and bold_font is not None else None
+
+        if inp.reel_edl is not None and inp.reel_edl.ranges and (
+                inp.opening == "highlights" or settings.highlights_file_enabled):
             set_status(JobStatus.RENDERING_HIGHLIGHTS)
             t0 = time.monotonic()
             try:
-                overlays = None
-                if look.hook_overlay and bold_font is not None:
-                    overlays = _hook_overlay(inp.title, media, work / "highlights", bold_font)
+                overlays = overlay(work / "highlights") if inp.opening == "highlights" else None
                 highlights = render_track(inp.source, flac, inp.reel_edl, media, work / "highlights", "highlights",
                                           on_progress, overlays, **_look_kwargs(hd, gain))
                 tracks.append(highlights)
@@ -227,11 +244,26 @@ def render_outputs(inp: RenderInputs, *, set_status: StatusFn, on_progress: Prog
                 soft_fail("highlights.mp4", "highlights reel", exc)
             timings["highlights"] = round(time.monotonic() - t0, 2)
         else:
-            artifacts["highlights.mp4"] = ArtifactInfo(path="highlights.mp4", status="skipped",
-                                                       reason="not enough highlight-worthy material")
+            artifacts["highlights.mp4"] = ArtifactInfo(
+                path="highlights.mp4", status="skipped", reason="not enough highlight-worthy material" if not inp.reel_edl
+                else "the video does not start with them, and no file of their own was wanted")
+        if inp.opening == "highlights":
+            opener = highlights
+        elif inp.opening == "best_moment" and inp.opening_edl is not None and inp.opening_edl.ranges:
+            t0 = time.monotonic()
+            try:
+                opener = render_track(inp.source, flac, inp.opening_edl, media, work / "opening", "opening", on_progress,
+                                      overlay(work / "opening"), **_look_kwargs(hd, gain))
+                tracks.append(opener)
+            except Exception as exc:
+                if is_fatal(exc):
+                    raise
+                logger.exception("the best moment at the start failed")
+                warnings.append(f"the video starts without its best moment: {_short_reason(exc)}")
+            timings["opening"] = round(time.monotonic() - t0, 2)
 
         card: Track | None = None
-        if highlights is not None and settings.title_card_s > 0 and font is not None:
+        if opener is not None and settings.title_card_s > 0 and font is not None:
             try:
                 card = render_card(inp.title, media, settings.title_card_s, work / "card", font, bold_font, **_look_kwargs(hd))
                 tracks.append(card)
@@ -270,7 +302,8 @@ def render_outputs(inp: RenderInputs, *, set_status: StatusFn, on_progress: Prog
             timings["intro_outro"] = round(time.monotonic() - t0, 2)
         t0 = time.monotonic()
         final_path = job_dir / inp.final_name
-        parts = [t for t in (intro, highlights, card, cleaned, outro) if t is not None]
+        start = (opener, intro) if inp.intro_after else (intro, opener)
+        parts = [t for t in (*start, card, cleaned, outro) if t is not None]
         # if the joined file still fails its asserts, drop the generated
         # pieces one at a time and retry: the title card first (the clips
         # were already checked against the meeting), then the intro, the
@@ -290,7 +323,12 @@ def render_outputs(inp: RenderInputs, *, set_status: StatusFn, on_progress: Prog
                 parts = [t for t in parts if t is not dropped]
         card, intro, outro = (t if any(p is t for p in parts) else None for t in (card, intro, outro))
         final_frames = sum(t.frames for t in parts)
-        offset_frames = sum(t.frames for t in parts[:next(i for i, t in enumerate(parts) if t is cleaned)])
+
+        def frames_before(track: Track | None) -> int:
+            at = next((i for i, t in enumerate(parts) if t is track), 0)
+            return sum(t.frames for t in parts[:at])
+
+        offset_frames = frames_before(cleaned)
         intro_frames = intro.frames if intro is not None else 0
         fps = media.fps
         artifacts["final.mp4"] = ArtifactInfo(path=inp.final_name, mandatory=True,
@@ -317,7 +355,10 @@ def render_outputs(inp: RenderInputs, *, set_status: StatusFn, on_progress: Prog
             final_frames=final_frames,
             final_duration_s=header.video_duration or float(Fraction(final_frames) / fps),
             final_offset_s=float(Fraction(offset_frames) / fps),
-            highlights=highlights.manifest if highlights is not None else None,
+            highlights=opener.manifest if opener is not None else None,
+            opening=inp.opening if opener is not None else "none",
+            opening_at_s=float(Fraction(frames_before(opener)) / fps),
+            intro_at_s=float(Fraction(frames_before(intro)) / fps),
             card_s=card.duration_s if card is not None else 0.0,
             intro_s=float(Fraction(intro_frames) / fps),
             reel_s=float(Fraction(offset_frames - intro_frames) / fps),
@@ -416,7 +457,8 @@ def _render_shorts(inp: RenderInputs, out: RenderOutputs, look, flac: Path, work
         try:
             result = render(pick_style(look.style, inp.job_id, clip.index), reel_plan=inp.reel_plan,
                             **({"plain_reason": plain_reason} if plain_reason else {}),
-                            **({"critic": inp.critic} if inp.critic is not None and not plain_reason else {}))
+                            **({"critic": inp.critic} if inp.critic is not None and not plain_reason else {}),
+                            **({"private": inp.private} if inp.private else {}))
             found = check(result)
             if found.failed:
                 why = found.faults()

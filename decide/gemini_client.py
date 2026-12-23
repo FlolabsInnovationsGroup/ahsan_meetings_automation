@@ -917,11 +917,13 @@ def rerank_moments(
     context_segments: int | None = None,
     notes: str = "",
     examples: str = "",
+    question: bool = False,
 ) -> RerankResult:
     """One global call over the best candidates: calibrated scores, titles,
     hooks, short-worthiness and a complete window; one follow-up call only
     for candidates the answer skipped. `examples`: reels the owner rated
-    (archive/ratings.py), put before the candidates. Never fatal for bad answers or API
+    (archive/ratings.py), put before the candidates. `question`: ask for the line of the
+    question a moment answers. Never fatal for bad answers or API
     errors: unanswered candidates keep their per-segment scores."""
     if not candidates:
         return RerankResult([], True)
@@ -929,7 +931,7 @@ def rerank_moments(
     caller = caller or make_caller()
     ctx = settings.rerank_context_segments if context_segments is None else context_segments
     system_prompt = rerank_prompt(highlights_criteria or settings.highlights_criteria,
-                                  shorts_criteria or settings.shorts_criteria)
+                                  shorts_criteria or settings.shorts_criteria, question)
     by_id = {m.id: m for m in candidates}
     updated: dict[int, Moment] = {}
     raw_items: list = []

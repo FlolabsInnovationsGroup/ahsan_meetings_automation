@@ -24,6 +24,7 @@ from publish import settings as pub_settings
 from quality import videos
 from reel import render, speaker
 from reel.model import Board, Item, Storyboard
+from reel.space import SAFE, Space
 from slice import align
 from slice.ffmpeg_wrapper import extract_audio_flac
 from slice.fonts import find_font
@@ -127,9 +128,11 @@ def _count(path):
     return int(out.strip().strip(","))
 
 
-def test_a_reel_of_a_drawn_meeting(zoom, tmp_path, monkeypatch):
+@pytest.mark.parametrize(("style", "area"), [("phrase", "strict"), ("phrase_active_word", "strict"), ("few_words", "youtube")])
+def test_a_reel_of_a_drawn_meeting(zoom, tmp_path, monkeypatch, style, area):
     monkeypatch.setattr(speaker, "Cutter", ByColour)
-    result, found = _render(zoom, tmp_path, monkeypatch, "reel")
+    result, found = _render(zoom, tmp_path, monkeypatch, "reel", caption_style=style, safe_area=area)
+    space = Space(SAFE[area], 560, 58)
     assert result.style == "reel" and result.fell_back == "" and result.boards == ["list"], result.notes
     # every frame is there: what was kept and one second of card
     kept = round((result.speech_s or 0) * FPS)
@@ -139,15 +142,22 @@ def test_a_reel_of_a_drawn_meeting(zoom, tmp_path, monkeypatch):
     assert "lunch" not in result.said and result.said.startswith("The cache keeps") and result.said.endswith("so quick now.")
     # her camera was found by her name, and his was not shown
     assert result.layout_metrics["on_camera"] == 1.0
-    top = _frame(result.path, 2.0)[:render.DESK].astype(int)
+    top = _frame(result.path, 2.0)[:space.desk].astype(int)
     red, green = (np.abs(top - SHIRTS[n]).sum(axis=2) < 110 for n in SHIRTS)
     assert red.mean() > 0.05 and green.mean() < 0.001
     # the captions: inside the picture, one at a time, never over the card
     assert len(result.cues) >= 4 and result.cues[-1].end <= result.speech_s + 1e-6
     for cue in result.cues:
-        band = _frame(result.path, (cue.start + cue.end) / 2)[render.CAPTION_Y - 75: render.CAPTION_Y + 75]
+        frame = _frame(result.path, (cue.start + cue.end) / 2)
+        band = frame[round(space.caption_y - space.caption_tall / 2): round(space.caption_y + space.caption_tall / 2)]
         ink = np.flatnonzero((band.max(axis=2) < 110).any(axis=0))
-        assert ink.size and ink[0] >= 60 and ink[-1] <= 1080 - 60, (cue, ink[:1], ink[-1:])
+        assert ink.size and ink[0] >= space.safe[0] and ink[-1] <= space.safe[2], (cue, ink[:1], ink[-1:])
+        # nothing at all below the line the apps start at, nor under the buttons at the right
+        assert (frame[round(space.safe[3]) + 2:] > 245).all() and (frame[space.desk + 6:, round(space.safe[2]) + 2:] > 245).all()
+        assert cue.end - cue.start >= 0.7 - 1e-3 and (style != "few_words" or len(cue.words) <= 4)
+        # the spoken word is orange, only in the style that has it
+        orange = (np.abs(band.astype(int) - (46, 87, 228)).sum(axis=2) < 60).sum()
+        assert (orange > 150) == (style == "phrase_active_word"), (cue, orange)
     # the sound: as loud as it was asked to be, and the checks have nothing to say
     assert found.measured["lufs"] == pytest.approx(-14.0, abs=1.0) and found.measured["peak_db"] < -1.0
     assert found.state == "pass", found.notes()

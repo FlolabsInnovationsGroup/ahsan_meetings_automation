@@ -40,7 +40,7 @@ PAD_BEFORE_S = 0.06  # a kept range starts this long before its first word...
 PAD_AFTER_S = 0.14  # ...and ends this long after its last (never past half the gap to the next word)
 MIN_RANGE_S = 0.7
 MIN_BOARD_S = 1.2
-MAX_BOARDS = 6
+MAX_RAW_BOARDS = 16  # more than this of an answer is not even read
 MIN_WORDS = 8  # fewer words than this is not a reel
 MAX_WORDS = 600  # a window this long was never meant for a reel
 
@@ -127,8 +127,9 @@ def _first_name(speaker: str) -> str:
     return parts[0][:20] if parts else "Speaker"
 
 
-def _payload(toks: list[_Tok], min_s: float, max_s: float) -> str:
-    """One line per sentence: 'Maya: 1:word 2:word ...' (numbers start at 1)."""
+def _payload(toks: list[_Tok], min_s: float, max_s: float, question: int | None = None) -> str:
+    """One line per sentence: 'Maya: 1:word 2:word ...' (numbers start at 1). `question`: the last word
+    of the question the reel is to open on."""
     lines: list[str] = []
     for n, tok in enumerate(toks, 1):
         word = tok.text.replace("<", "").replace(">", "")  # the markers can't be forged from inside
@@ -137,7 +138,17 @@ def _payload(toks: list[_Tok], min_s: float, max_s: float) -> str:
         lines[-1] += f" {n}:{word}"
     span = toks[-1].end - toks[0].start
     return (f"The window has {len(toks)} words and lasts {span:.0f} seconds. Keep between {min_s:.0f} and "
-            f"{max_s:.0f} seconds.\n<transcript>\n" + "\n".join(lines) + "\n</transcript>")
+            f"{max_s:.0f} seconds.\n<transcript>\n" + "\n".join(lines) + "\n</transcript>"
+            + (f"\nOpen on the question in words 1 to {question + 1}: the reel answers it." if question is not None else ""))
+
+
+def _opening_question(clip: ShortClip, toks: list[_Tok]) -> int | None:
+    """The last word of the question this clip was made to open on (setting reel_opening), else None."""
+    if clip.opens_on != "question":
+        return None
+    sentences = _Sentences(toks)
+    end = sentences.last(0)
+    return end if end is not None and "?" in toks[end].text and sentences.opening(0) is not None else None
 
 
 def _parse(text: str) -> dict | None:
@@ -455,6 +466,10 @@ def build(data: dict, toks: list[_Tok], clip: ShortClip, *, min_s: float, max_s:
     ordinary = said.lower_case(t.text for t in toks) if ordinary is None else ordinary
 
     spans = _spans(_pairs(data.get("keep"), n), toks, clip.start, clip.end)
+    question = _opening_question(clip, toks)
+    if question is not None:  # the owner wants to hear it, also when the plan left it out
+        asked = _spans(_merged([(0, question), *((a, b) for a, b, _, _ in spans)]), toks, clip.start, clip.end)
+        spans = asked if _length(asked) <= max_s else spans
     whole = not min_s <= _length(spans) <= max_s
     if whole and clip.end - clip.start > max_s:
         return None
@@ -478,7 +493,7 @@ def build(data: dict, toks: list[_Tok], clip: ShortClip, *, min_s: float, max_s:
 
     boards: list[Board] = []
     raw_boards = data.get("boards")
-    for raw in (raw_boards if isinstance(raw_boards, list) else [])[: 2 * MAX_BOARDS]:
+    for raw in (raw_boards if isinstance(raw_boards, list) else [])[:MAX_RAW_BOARDS]:
         if not isinstance(raw, dict):
             continue
         kind = str(raw.get("kind") or "").strip().lower()
@@ -522,7 +537,9 @@ def _settled(boards: list[Board], spans, first_word: float) -> list[Board]:
         if short is None:
             break
         del boards[short]
-    boards = boards[:MAX_BOARDS]
+    from publish.settings import current as publishing
+
+    boards = boards[: publishing().reel_max_boards]
 
     seen_full = False
     for k, b in enumerate(boards):
@@ -727,7 +744,7 @@ def plan_reel(clip: ShortClip, words: list[Word], word_times: dict | None, *, ca
     if len(toks) > MAX_WORDS:
         logger.info("reel plan: %d words in the clip, no plan", len(toks))
         return None
-    data = _ask(caller, _payload(toks, min_s, max_s), notes)
+    data = _ask(caller, _payload(toks, min_s, max_s, _opening_question(clip, toks)), notes)
     if data is None:
         return None
     if notes and ai_notes.leaks(json.dumps(data, ensure_ascii=False), notes):

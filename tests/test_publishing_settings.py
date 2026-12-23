@@ -291,7 +291,11 @@ def test_looks_are_frozen_snapshots_that_match_current():
                   "denoise": p.audio_denoise, "trim_pauses": p.shorts_trim_pauses,
                   "max_pause_s": p.shorts_max_pause_s, "end_card": p.shorts_end_card,
                   "end_card_seconds": p.shorts_end_card_seconds, "min_face_px": p.reel_min_face_px,
-                  "card_headline": p.end_card_headline, "card_line": p.end_card_line}
+                  "card_headline": p.end_card_headline, "card_line": p.end_card_line,
+                  "safe_area": p.reel_safe_area, "speaker_height": p.reel_speaker_height_px,
+                  "reel_caption_px": p.reel_caption_px, "reel_caption_chars": p.reel_caption_chars,
+                  "caption_style": p.reel_caption_style, "colours": p.reel_colours, "takeaway_s": p.reel_takeaway_seconds,
+                  "cut_zoom_pct": p.reel_cut_zoom_pct, "max_cuts_per_10s": p.reel_max_cuts_per_10s}
     assert lk.full.as_dict() == {"loudness": p.full_loudness, "target_lufs": p.loudness_target_lufs,
                                  "hd": p.full_hd, "hook_overlay": p.full_hook_overlay}
     assert lk.as_dict() == {"shorts": sd, "full": lk.full.as_dict()}

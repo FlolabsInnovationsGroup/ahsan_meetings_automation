@@ -424,7 +424,7 @@ def _render(reel: _Reel, fix: Fix, folder: Path, work: Path, source: Path):
         width=size[0], height=size[1], burn_captions=settings.shorts_burn_captions, style=fix.style, look=look,
         recording_type=(reel.job.zoom_meeting or {}).get("recording_type"), job_id=reel.job.job_id, index=clip.index,
         silences=silences, card_title=reel.job.title,
-        card_picture=_card_picture(folder, source, clip, work) if look.end_card else None,
+        card_picture=_card_picture(folder, source, clip, work) if look.end_card else None, private=reel.private,
         reel_plan=lambda c, words, times, _most: _storyboard(reel, fix, c, words, times))
     if result.style != fix.style:
         raise CantFix(f"it could not be made in the {fix.style} look ({result.fell_back or 'a technical fault'})")

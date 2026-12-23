@@ -174,18 +174,25 @@ def clean_lines(clean_words: list[Word], offset_s: float, reel_words: list[Word]
     return lines(reel_words or [], reel_offset_s, "highlights") + lines(clean_words, offset_s, "meeting")
 
 
-_SECTION_TITLES = {"highlights": "HIGHLIGHTS REEL", "meeting": "FULL MEETING"}
+_SECTION_TITLES = {"highlights": "HIGHLIGHTS REEL", "best_moment": "BEST MOMENT", "meeting": "FULL MEETING"}
+_OPENINGS = {"highlights": "the highlights reel", "best_moment": "its best moment"}
 
 
 def write_clean_transcript(txt_path: Path, json_path: Path, lines: list[dict], *, meeting: str, offset_s: float,
                            final_duration_s: float, intro_s: float = 0.0, outro_s: float = 0.0,
-                           final_name: str = "final.mp4") -> None:
+                           final_name: str = "final.mp4", opening: str = "highlights",
+                           opening_at_s: float | None = None) -> None:
+    """`opening`: what the video starts with (the lines of the section "highlights"), and where that is
+    in it (None: right after the intro)."""
+    opening_at_s = intro_s if opening_at_s is None else opening_at_s
     notes = [f"Times are positions in {final_name} ({fmt_clock(final_duration_s)} long)."]
     if offset_s > 0:
-        # offset_s = intro + highlights reel + title card
-        opening = [part for part, there in ((f"the intro ({intro_s:.0f}s)", intro_s > 0),
-                                            ("the highlights reel", offset_s - intro_s > 1e-6)) if there]
-        notes.append(f"The video opens with {' and '.join(opening)}; the full meeting starts at "
+        # offset_s = intro + opening + title card
+        starts = [part for part, there in ((f"the intro ({intro_s:.0f}s)", intro_s > 0),
+                                           (_OPENINGS.get(opening, "the highlights reel"), offset_s - intro_s > 1e-6)) if there]
+        if opening_at_s < intro_s:
+            starts.reverse()
+        notes.append(f"The video opens with {' and '.join(starts)}; the full meeting starts at "
                      f"{fmt_clock(offset_s)}.")
     if outro_s > 0:
         notes.append(f"It ends with the outro ({outro_s:.0f}s) after the meeting.")
@@ -205,7 +212,8 @@ def write_clean_transcript(txt_path: Path, json_path: Path, lines: list[dict], *
             flush()
             paragraph, section = [], line.get("section")
             if len(sections) > 1 and section in _SECTION_TITLES:
-                body += [f"--- {_SECTION_TITLES[section]} ---", ""]
+                title = opening if section == "highlights" and opening in _SECTION_TITLES else section
+                body += [f"--- {_SECTION_TITLES[title]} ---", ""]
         # a new paragraph per speaker turn (or after a minute, so long turns stay navigable)
         if line["speaker"] != speaker or line["start"] - start > 60 or not paragraph:
             flush()
@@ -216,4 +224,5 @@ def write_clean_transcript(txt_path: Path, json_path: Path, lines: list[dict], *
     json_path.write_text(json.dumps({"timeline": "final", "video": final_name, "meeting": meeting,
                                      "cleaned_starts_at_s": round(offset_s, 3),
                                      "intro_s": round(intro_s, 3), "outro_s": round(outro_s, 3),
+                                     "opening_at_s": round(opening_at_s, 3),
                                      "lines": lines}, indent=2, ensure_ascii=False), encoding="utf-8")

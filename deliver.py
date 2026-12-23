@@ -127,11 +127,12 @@ def deliver(job: JobRecord, update: Callable[[JobRecord], None], inp: DeliverInp
     # sentence after it into one removed range.
     silence = inp.render.edl.silence_cuts + [(r.start, r.end) for r in inp.render.removed if r.silence]
     clean_words = remap_transcript(words, manifest=out.cleaned, silence=silence)
-    # what is said in the reel near the start of final.mp4 (its own timeline
-    # = final's, shifted by the intro)
+    # what is said in the opening of final.mp4 (its own timeline = final's, shifted by
+    # the intro when that comes first)
     reel_words = []
     if out.highlights is not None:
-        reel_silence = inp.render.reel_edl.silence_cuts if inp.render.reel_edl is not None else []
+        shown = inp.render.opening_edl if out.opening == "best_moment" else inp.render.reel_edl
+        reel_silence = shown.silence_cuts if shown is not None else []
         reel_words = remap_transcript(words, manifest=out.highlights, silence=reel_silence)
     _write_json(job_dir / "clean_transcript.json", [w.model_dump() for w in clean_words])
     job.clean_transcript_path = str(job_dir / "clean_transcript.json")
@@ -144,9 +145,10 @@ def deliver(job: JobRecord, update: Callable[[JobRecord], None], inp: DeliverInp
         write_removed_transcript(job_dir / "transcript_removed.txt", job_dir / "transcript_removed.json", entries,
                                  meeting=meeting, source_duration_s=source_s)
         write_clean_transcript(job_dir / "transcript_clean.txt", job_dir / "transcript_clean.json",
-                               clean_lines(clean_words, out.final_offset_s, reel_words, reel_offset_s=out.intro_s),
+                               clean_lines(clean_words, out.final_offset_s, reel_words, reel_offset_s=out.opening_at_s),
                                meeting=meeting, offset_s=out.final_offset_s, final_duration_s=out.final_duration_s,
-                               intro_s=out.intro_s, outro_s=out.outro_s, final_name=final_name)
+                               intro_s=out.intro_s, outro_s=out.outro_s, final_name=final_name,
+                               opening=out.opening, opening_at_s=out.opening_at_s)
         for name in ("transcript_clean.txt", "transcript_clean.json", "transcript_removed.txt",
                      "transcript_removed.json"):
             job.artifacts[name] = ArtifactInfo(path=name, kind="json" if name.endswith(".json") else "text",
@@ -158,7 +160,10 @@ def deliver(job: JobRecord, update: Callable[[JobRecord], None], inp: DeliverInp
 
             describe.full_body(job, ready)
         topics = _topic_cuts(job, inp, out, chapter_list, clean_words, update)
-        highlights = _reel_rows(out.highlights, inp.reel, offset_s=out.intro_s)
+        best = [inp.render.opening_moment] if inp.render.opening_moment is not None else []
+        highlights = _reel_rows(out.highlights, best if out.opening == "best_moment" else inp.reel, offset_s=out.opening_at_s)
+        # the good moments that the video does not start with still name it, and still give it a picture
+        moments = highlights if out.opening == "highlights" else _with_the_others(highlights, inp.reel)
         shorts_rows = [(r.path.relative_to(job_dir).as_posix(), r.clip.start, r.clip.end, r.clip.title, r.clip.hook)
                        for r in out.shorts]
         if out.shorts:
@@ -175,8 +180,8 @@ def deliver(job: JobRecord, update: Callable[[JobRecord], None], inp: DeliverInp
         glossary.offer_from(job, words, [
             *(t for r in out.shorts for t in (r.clip.title, r.hook_text, r.said or clip_text(words, r.clip.start, r.clip.end))),
             *(t for row in topics for t in (row["title"], row["hook"])), *(c.title for c in chapter_list),
-            *(row[3] for row in highlights)])
-        _thumbnails(job, job_dir, inp.render.source, out, highlights, shorts_rows, reel=inp.reel)
+            *(row[3] for row in moments)])
+        _thumbnails(job, job_dir, inp.render.source, out, moments, shorts_rows, reel=inp.reel)
         _topic_thumbnails(job, job_dir, inp.render.source, topics)
 
         if settings.report_enabled:
@@ -202,6 +207,8 @@ def deliver(job: JobRecord, update: Callable[[JobRecord], None], inp: DeliverInp
                     merged_back_count=inp.render.edl.merged_gap_count,
                     merged_back_s=inp.render.edl.merged_gap_seconds,
                     highlights=highlights,
+                    opening=inp.render.opening,
+                    intro_after=out.intro_at_s > 0,
                     shorts=shorts_rows,
                     no_short_reason=job.no_short_reason,
                     chapters=chapters_text,
@@ -231,7 +238,7 @@ def deliver(job: JobRecord, update: Callable[[JobRecord], None], inp: DeliverInp
         free = shutil.disk_usage(job_dir).free
         if free < needed:
             raise InsufficientDisk(f"only {free / 1024**3:.1f} GiB free, the bundle needs {needed / 1024**3:.1f} GiB")
-        manifest = _manifest(job, inp, out, highlights, shorts_rows, entries, topics)
+        manifest = _manifest(job, inp, out, moments, shorts_rows, entries, topics)
         write_manifest(job_dir / "manifest.json", manifest)
         bundle = write_bundle(job_dir, job.artifacts, job_dir / "bundle.zip", extra=["manifest.json"])
         info = ArtifactInfo(path="manifest.json", kind="json", mandatory=True)
@@ -324,6 +331,12 @@ def _reel_rows(manifest: RenderManifest | None, reel: list[Moment],
     return rows
 
 
+def _with_the_others(shown: list, reel: list[Moment]) -> list[tuple[float | None, float, float, str]]:
+    """The rows of what the video opens with, then the other good moments, without a time in it."""
+    return [*shown, *((None, m.start, m.end, m.title or m.category.replace("_", " ")) for m in reel
+                      if not any(s < m.end and m.start < e for _, s, e, _ in shown))]
+
+
 def _duration(manifest: RenderManifest | None) -> float:
     if manifest is None:
         return 0.0
@@ -397,7 +410,7 @@ def _per_second(render_s: float, duration_s: float) -> float | None:
 
 
 def _final_render_s(timings: dict[str, float]) -> float:
-    return sum(timings.get(k, 0.0) for k in ("cleaned", "highlights", "intro_outro", "final"))
+    return sum(timings.get(k, 0.0) for k in ("cleaned", "highlights", "opening", "intro_outro", "final"))
 
 
 def _manifest(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, highlights, shorts_rows, entries,
@@ -413,11 +426,14 @@ def _manifest(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, highlights
         "source": {"name": Path(inp.render.source).name, "duration_s": round(media.video_duration, 3),
                    "fps": f"{media.fps.numerator}/{media.fps.denominator}", "width": media.width,
                    "height": media.height, "transcript": job.transcript_source},
-        # in order: intro + highlights + title card + cleaned meeting + outro = duration
+        # intro + opening + title card + cleaned meeting + outro = duration; the intro may come after the opening
         "final": {"file": job.artifacts["final.mp4"].path,
                   "duration_s": round(out.final_duration_s, 3), "frames": out.final_frames,
                   "cleaned_starts_at_s": round(out.final_offset_s, 3),
                   "intro_file": out.intro_name or None, "intro_s": round(out.intro_s, 3),
+                  "intro_at_s": round(out.intro_at_s, 3),
+                  # "highlights", "best_moment" or "none", where it starts and how long it is
+                  "opening": out.opening, "opening_at_s": round(out.opening_at_s, 3),
                   "highlights_s": round(_duration(out.highlights), 3), "title_card_s": round(out.card_s, 3),
                   "cleaned_s": round(out.cleaned.measured_duration_s or 0.0, 3),
                   "outro_file": out.outro_name or None, "outro_s": round(out.outro_s, 3),
@@ -425,7 +441,8 @@ def _manifest(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, highlights
                   "checks": out.quality.as_dict(),
                   "render_s_per_s": _per_second(_final_render_s(out.timings), out.final_duration_s)},
         "artifacts": {name: a.model_dump(exclude={"on_disk"}) for name, a in job.artifacts.items()},
-        "highlights": [{"final_at_s": round(a, 3), "source_start": round(s, 3), "source_end": round(e, 3),
+        # a moment without a time in the final video is not at its start (setting full_opening)
+        "highlights": [{"final_at_s": None if a is None else round(a, 3), "source_start": round(s, 3), "source_end": round(e, 3),
                         "title": t, "text": clip_text(inp.render.words, s, e)} for a, s, e, t in highlights],
         "shorts": shorts_manifest_rows(shorts_rows, [r.clip for r in out.shorts], inp.render.words, out.shorts,
                                        {m.id: m.raw_score for m in inp.moments}),

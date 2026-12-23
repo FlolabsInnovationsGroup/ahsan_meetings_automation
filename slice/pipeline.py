@@ -55,6 +55,7 @@ from core.timeline import (
     to_frame,
 )
 from publish.settings import effective as effective_settings
+from reel.space import SAFE
 
 from . import layout as layout_mod
 from .align import align_clip
@@ -805,6 +806,7 @@ def render_short_clip(
     reel_plan: Callable | None = None,
     plain_reason: str = "",
     critic=None,
+    private=(),
 ) -> ShortResult:
     """One vertical short cut from the SOURCE at [clip.start, clip.end]
     (plan D7): blurred background, captions burned in (and written as .srt),
@@ -814,7 +816,8 @@ def render_short_clip(
     over drawings. A technical failure of the reel falls back to the new look;
     a plan that says "this is no reel" raises reel.storyboard.NotForReel, unless
     `plain_reason` (what it said before) asks for the reel without drawings.
-    `critic` (reel/critic.Critic) looks at the finished plan before it is rendered."""
+    `critic` (reel/critic.Critic) looks at the finished plan before it is rendered. `private`:
+    stretches of the recording that nothing may be put back from when a reel has too many cuts."""
     words = _at_edges(words, clip)
     whole = clip
     if style in ("new", "reel") and look is not None and getattr(look, "trim_pauses", False):
@@ -830,7 +833,7 @@ def render_short_clip(
                                     width=width, height=height, burn_captions=burn_captions, look=look,
                                     recording_type=recording_type, job_id=job_id, index=index, silences=silences,
                                     card_title=card_title, card_picture=card_picture, reel_plan=reel_plan,
-                                    plain_reason=plain_reason, critic=critic)
+                                    plain_reason=plain_reason, critic=critic, private=private)
     elif style == "new" and look is not None:
         result = _render_short_new(source, audio_flac, clip, media, words, out_path, srt_path, work_dir, font,
                                    width=width, height=height, burn_captions=burn_captions, look=look,
@@ -935,6 +938,8 @@ def _reel_storyboard(clip: ShortClip, words: list[Word], word_times: dict, reel_
     notes_hash = getattr(reel_plan, "notes_hash", "")
     if notes_hash:  # only with notes, so plans saved before them stay valid
         key["notes"] = notes_hash
+    if clip.opens_on:
+        key["opens_on"] = clip.opens_on
     earlier: list[dict] = []
     try:
         saved = json.loads(cache.read_text(encoding="utf-8"))
@@ -968,7 +973,7 @@ MAX_SAVED_PLANS = 8  # of the moments tried before, in the same file
 
 def _render_short_reel(source, audio_flac, clip, media, words, out_path, srt_path, work_dir, font, *, width, height,
                        burn_captions, look, recording_type, job_id, index, silences, card_title, card_picture,
-                       reel_plan, plain_reason="", critic=None) -> ShortResult:
+                       reel_plan, plain_reason="", critic=None, private=()) -> ShortResult:
     """The reel look. With a note on the result: without drawings when the AI gave
     no plan, the new look when the reel itself can't be made. Raised is only what
     is_fatal says (cancelled, disk full...) and NotForReel: a clip the plan calls
@@ -1005,7 +1010,8 @@ def _render_short_reel(source, audio_flac, clip, media, words, out_path, srt_pat
 
         result = render_reel(source, audio_flac, clip, media, words, out_path, srt_path, work_dir,
                              storyboard=storyboard, look=look, width=width, height=height, silences=silences,
-                             card_title=card_title, card_picture=card_picture, word_times=word_times)
+                             card_title=card_title, card_picture=card_picture, word_times=word_times,
+                             private=private, most_s=max_s)
         result.plan = storyboard.as_dict()
         if plain:
             result.notes.append(f"reel made without drawings ({plain})")
@@ -1143,6 +1149,12 @@ def _render_short_new(
         card_frames = max(1, round(look.end_card_seconds * float(fps)))
     card_samples = samples_at_frame(card_frames, fps) if card_frames else 0
     speech_frames = frames
+    end_line = look.end_line
+    if card_frames and end_line.strip() == look.card_line.strip():
+        end_line = ""  # it stands on the card already
+    safe = SAFE[look.safe_area]
+    if end_line.strip():  # it stands at the top of the card
+        safe = (safe[0], 450, safe[2], safe[3])
 
     # real word times from the Short's own audio (source time); remap_cues below then moves them over
     # any trimmed pauses, so the captions follow the trimmed timeline
@@ -1162,7 +1174,7 @@ def _render_short_new(
         if burn_captions and font is not None:
             ass = work_dir / "captions.ass"
             # ass_document_new wraps every cue to two rows itself (cap_two_lines)
-            ass.write_text(ass_document_new(cues, hook=hook, title=title, end_line=look.end_line,
+            ass.write_text(ass_document_new(cues, hook=hook, title=title, end_line=end_line,
                                             duration_s=out_s + float(Fraction(card_frames) / fps), look=look,
                                             font_family=font_family(font), width=width, height=height,
                                             card_s=float(Fraction(card_frames) / fps)),
@@ -1174,7 +1186,7 @@ def _render_short_new(
         if card_frames:
             try:
                 card_png = render_end_card(work_dir / "end_card.png", card_title or clip.title, (width, height),
-                                           card_picture, headline=look.card_headline, cue=look.card_line)
+                                           card_picture, headline=look.card_headline, cue=look.card_line, safe=safe)
             except Exception as exc:
                 if is_fatal(exc):
                     raise

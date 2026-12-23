@@ -16,7 +16,7 @@ from fractions import Fraction
 from autopilot.never_post import match_words
 from core.models import Chapter, Moment, RenderManifest
 from core.timeline import parse_rate, round_half_up
-from edl.highlights import LEARNING_CATEGORIES
+from edl.highlights import LEARNING_CATEGORIES, opening_lines
 
 ALLOWED_CATEGORIES = tuple(LEARNING_CATEGORIES) + ("decision",)
 MIN_OVERLAP_SHARE = 0.6  # of the moment's own length
@@ -241,8 +241,9 @@ def _peak_s(m: Moment, segments) -> float:
     return (m.start + m.end) / 2
 
 
-def cold_open(m: Moment, lo: float, hi: float, segments=None) -> tuple[float, float] | None:
-    """15-40 s of source time around the best moment's peak (from its
+def cold_open(m: Moment, lo: float, hi: float, segments=None, *, target_s: float = OPEN_TARGET_S,
+              longest_s: float = OPEN_MAX_S) -> tuple[float, float] | None:
+    """15-40 s (about `target_s`, at most `longest_s`) of source time around the best moment's peak (from its
     short_start when the re-rank gave one), snapped to segment edges and kept
     inside [lo, hi] (the cut's own source span). The open never starts in the
     cut's first OPEN_MAX_S: the body begins at the cut's first frame, so such an
@@ -252,7 +253,7 @@ def cold_open(m: Moment, lo: float, hi: float, segments=None) -> tuple[float, fl
     lo, hi = max(lo + OPEN_MAX_S, m.start), min(hi, m.end)
     if m.end - m.start < OPEN_MIN_S or hi - lo < OPEN_MIN_S:
         return None
-    length = min(OPEN_TARGET_S, hi - lo)
+    length = min(target_s, hi - lo)
     start = m.short_start if m.short_start is not None else _peak_s(m, segments) - length / 2
     peak = _peak_s(m, segments)
     if peak - start > OPEN_PAYOFF_S:  # the payoff must play within the first 15 s
@@ -271,8 +272,8 @@ def cold_open(m: Moment, lo: float, hi: float, segments=None) -> tuple[float, fl
         j = bisect.bisect_left(ends, end - 1e-6)  # the segment that holds `end`
         if j < len(ends) and ends[j] <= hi + 1e-6:
             end = ends[j]
-        if end - start > OPEN_MAX_S:  # snapping stretched it: keep the start, trim the end
-            end = start + OPEN_MAX_S
+        if end - start > longest_s:  # snapping stretched it: keep the start, trim the end
+            end = start + longest_s
             k = bisect.bisect_right(ends, end + 1e-6) - 1
             if k >= 0 and ends[k] - start >= OPEN_MIN_S:
                 end = ends[k]
@@ -319,7 +320,10 @@ def pick_cuts(
         m = best.moment
         opening = None
         if cfg.topic_cold_open:
-            opening = cold_open(m, float(Fraction(sf) / fps), float(Fraction(ef) / fps), segments)
+            # from the line the owner wants an opening to start on, when the re-rank offered such a one
+            lines = opening_lines(m, segments, cfg.reel_opening)
+            opens = m.model_copy(update={"short_start": lines[0][0]}) if lines else m
+            opening = cold_open(opens, float(Fraction(sf) / fps), float(Fraction(ef) / fps), segments)
         chosen.append(TopicCut(
             index=len(chosen), cleaned_start_s=cand.start, cleaned_end_s=cand.end,
             src_start_frame=sf, src_end_frame=ef, chapter_titles=list(cand.titles), best=m,

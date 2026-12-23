@@ -336,7 +336,35 @@ class Publishing:
     shorts_end_card: bool = True
     shorts_end_card_seconds: float = 4.5
     end_card_headline: str = "Watch the full meeting"
-    end_card_line: str = "Link in the related video below"
+    # no promise of a link: the related video can only be set by hand in YouTube Studio
+    end_card_line: str = "Full meeting on our channel"
+
+    # --- the reel look (reel/space.py, reel/draw.py, reel/render.py) ----------
+    # What the apps leave free for our own words and drawings: "strict" is right for all
+    # five (nothing below 1248 of 1920), "youtube" uses more of the frame (down to 1440).
+    reel_safe_area: str = "strict"
+    # The speaker's picture is this high (pixels of 1920).
+    reel_speaker_height_px: int = 560
+    # Captions: their size, the most characters of one, and their style: "phrase",
+    # "phrase_active_word" (the word being said in the accent colour) or "few_words" (one to
+    # three, larger). Where the times of the words are estimates it is always a phrase.
+    reel_caption_px: int = 58
+    reel_caption_chars: int = 34
+    reel_caption_style: str = "phrase"
+    reel_colours: str = "flolabs"
+    reel_max_boards: int = 6
+    # How long the last line stands over the drawings at the end (0 = not at all).
+    reel_takeaway_seconds: float = 2.4
+    # A cut inside one person's talk changes the size of the picture between 100% and this,
+    # with the head in the same place (100 = never)...
+    reel_cut_zoom_pct: int = 108
+    # ...and with more cuts than this in ten seconds the shortest pieces go back in.
+    reel_max_cuts_per_10s: int = 3
+
+    # --- how Shorts and topic videos open (edl/highlights.py, decide/topics.py) --
+    # On which of the lines the AI offered: the best of them ("auto"), the best that states
+    # something ("claim"), or the question that is answered, when it named one ("question").
+    reel_opening: str = "auto"
 
     # --- sound ---------------------------------------------------------------
     shorts_loudness: bool = True
@@ -347,6 +375,12 @@ class Publishing:
     # --- full video look -------------------------------------------------------
     full_hd: bool = False
     full_hook_overlay: bool = False
+    # What a full video starts with: the "highlights" of the meeting, only its "best_moment"
+    # (up to full_opening_seconds), or "none", straight into the meeting.
+    full_opening: str = "highlights"
+    full_opening_seconds: float = 30.0
+    # The intro clip: "first", "after_opening", or "off".
+    full_intro: str = "first"
     intro_outro_enabled: bool = _env("intro_outro_enabled")
     chapters_enabled: bool = _env("chapters_enabled")
     title_card_s: float = _env("title_card_s")
@@ -451,7 +485,7 @@ class Publishing:
     # `outside`); everything else it can only propose to a person.
     outside_allowed_keys: tuple[str, ...] = (
         "title_style", "shorts_style", "shorts_hook_seconds", "thumbnail_mode", "hashtags_max", "topic_min_score",
-        "shorts_min_own_score")
+        "shorts_min_own_score", "reel_caption_style", "reel_opening", "full_opening")
     # Whether another program may run a test: half of the next videos one way, half another.
     outside_tests: bool = False
 
@@ -1047,7 +1081,17 @@ class ShortsLook:
     end_card_seconds: float = 4.5
     min_face_px: int = 180  # the smallest camera box a reel shows
     card_headline: str = "Watch the full meeting"
-    card_line: str = "Link in the related video below"
+    card_line: str = "Full meeting on our channel"
+    # the reel look
+    safe_area: str = "strict"
+    speaker_height: int = 560
+    reel_caption_px: int = 58
+    reel_caption_chars: int = 34
+    caption_style: str = "phrase"
+    colours: str = "flolabs"
+    takeaway_s: float = 2.4
+    cut_zoom_pct: int = 108
+    max_cuts_per_10s: int = 3
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -1086,7 +1130,11 @@ def looks(p: Publishing | None = None) -> Looks:
             loudness=p.shorts_loudness, target_lufs=p.loudness_target_lufs, denoise=p.audio_denoise,
             trim_pauses=p.shorts_trim_pauses, max_pause_s=p.shorts_max_pause_s,
             end_card=p.shorts_end_card, end_card_seconds=p.shorts_end_card_seconds,
-            min_face_px=p.reel_min_face_px, card_headline=p.end_card_headline, card_line=p.end_card_line),
+            min_face_px=p.reel_min_face_px, card_headline=p.end_card_headline, card_line=p.end_card_line,
+            safe_area=p.reel_safe_area, speaker_height=p.reel_speaker_height_px, reel_caption_px=p.reel_caption_px,
+            reel_caption_chars=p.reel_caption_chars, caption_style=p.reel_caption_style, colours=p.reel_colours,
+            takeaway_s=p.reel_takeaway_seconds, cut_zoom_pct=p.reel_cut_zoom_pct,
+            max_cuts_per_10s=p.reel_max_cuts_per_10s),
         full=FullLook(loudness=p.full_loudness, target_lufs=p.loudness_target_lufs, hd=p.full_hd,
                       hook_overlay=p.full_hook_overlay),
     )

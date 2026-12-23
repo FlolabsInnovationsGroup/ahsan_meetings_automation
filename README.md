@@ -226,14 +226,14 @@ One zip per meeting (`GET /jobs/{id}/bundle`, resumable; it downloads as
 
 | File | What it is |
 |---|---|
-| `Final_<Meeting>_<YYYY-MM-DD>_Youtube.mp4` | the final video: your intro clip, the highlights reel (mostly things worth learning — at most a third funny), a 2 s "topic / Full meeting" card, the cleaned meeting, then your outro clip |
+| `Final_<Meeting>_<YYYY-MM-DD>_Youtube.mp4` | the final video: your intro clip, the highlights reel (mostly things worth learning — at most a third funny), a 2 s "topic / Full meeting" card, the cleaned meeting, then your outro clip. What it starts with and where the intro plays are settings (`full_opening`, `full_intro`) |
 | `highlights.mp4` | the reel on its own (only when the meeting has ≥ 60 s of highlight material) |
 | `shorts/short_NN.mp4` + `.srt`, `shorts/shorts.json` | 1080×1920 shorts with burned-in captions and the moment's title — self-contained moments people can learn from first (concepts, how things work, new architectures/features, insights), a genuinely funny one now and then. Only moments the AI itself scored high enough (`shorts_min_own_score`, 7 of 10); a meeting without one gets none, with the reason in `no_short_reason` (see DEPLOY.md) |
 | `removed.mp4` | every cut of 1 s or more (except pure silences), each labelled "Removed 01:10–02:30 · reason" (original-recording time) |
 | `report.pdf` | what was removed, when and why (minutes by reason, every cut with its text), highlights, shorts, chapters |
 | `transcript_removed.txt/.json` | the removed text with original-recording timestamps and reasons |
 | `transcript_clean.txt/.json` | what the final video says, with its timestamps |
-| `chapters.txt` | YouTube chapters for the final video (`00:00 Highlights` first when there is a reel; the intro is part of the first chapter) |
+| `chapters.txt` | YouTube chapters for the final video (`00:00 Highlights` first when there is a reel; the intro is part of the first chapter, or of "Highlights" when it plays after them) |
 | `manifest.json` | size, sha256, duration and status of every file, warnings, timings, AI usage |
 
 **The final video's name.** `<Meeting>` is the meeting's title (the Zoom
@@ -297,6 +297,7 @@ other programs read that list; the page holds no setting names of its own.
 | Route | What it does |
 |---|---|
 | `GET /settings/registry` | every setting with its words, limits, value, default and last change; `to_decide` = how many decisions wait for the owner |
+| `GET /preview/reel-look?view=` | one picture (PNG) of a sample reel in the saved look, with the part shaded that `youtube`, `instagram`, `facebook`, `tiktok`, `linkedin` or `all` of them cover; `none` for the picture alone |
 | `PATCH /publishing/settings` | `{"changes": {name: value}, "expected": {name: value it had}}` saves only these. `409 changed_meanwhile` when somebody else changed one since (nothing is saved, the answer says who and when); `409 needs_yes` for what makes something public or may cost more, until `?confirmed=true`; `400` with `detail` in words and `key`, the setting it is about |
 | `GET`, `POST /publishing/settings` | all values; POST saves `{name: value}` whatever they are now (for scripts) |
 | `POST /settings/keep` | `{"keys": [...]}`: the owner looked at these decisions and leaves them as they are |
@@ -321,6 +322,10 @@ a copy that is changed only in the hub.
   is named only in the question about it.
 - **The chat costs only what it must.** Pause, yes, no and every button work without the AI. It
   has limits of its own per day and month, and says when one is reached.
+- **How a reel looks** is a group of settings, "Reel look" (`reel/space.py` has the places and the
+  colours, `reel/draw.py` the drawings, `reel/render.py` the captions and the cuts). By default
+  nothing that has to be read stands where YouTube, Instagram, Facebook, TikTok or LinkedIn put
+  their own buttons.
 - **One reel made again** (`reels/fix.py`): other words on the first frame, another last line or
   title, another first or last sentence, no drawings, another look. It works while the meeting's
   files are on the server and asks no AI. The words must be about what is said in the reel. The
