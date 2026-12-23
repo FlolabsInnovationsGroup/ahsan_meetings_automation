@@ -25,6 +25,9 @@ tools/prompt_eval/mini/run_mini.py with the old and the new text.
 
 from __future__ import annotations
 
+from collections import Counter
+from collections.abc import Iterable
+
 from core.models import Segment
 
 # Version 2 (E4): the reason comes before the score, and two lines a Short could
@@ -278,13 +281,25 @@ def meeting_block(lines: str) -> str:
     return "<transcript>\n" + lines.replace("<", "").replace(">", "") + "\n</transcript>"
 
 
-def transcript_lines(items: list[tuple[int, Segment]], prefix: str = "") -> list[str]:
-    """'[n] Speaker: text' lines; the speaker only when it changes."""
+def short_names(speakers: Iterable[str]) -> dict[str, str]:
+    """Speaker -> the name the AI reads: the first one, as people call each other in a meeting. Zoom's display names are
+    long and stand at every change of speaker, and a surname is nobody's business there. Two people with the same first
+    name keep the whole one, and so does a name whose first part is no name ("Dr. Lee", "J Doe")."""
+    first = {}
+    for speaker in dict.fromkeys(s for s in speakers if s):
+        part = speaker.split()[0].strip(".,()") if speaker.split() else ""
+        first[speaker] = part if len(part) > 2 and part.isalpha() else speaker
+    times = Counter(name.casefold() for name in first.values())
+    return {speaker: name if times[name.casefold()] == 1 else speaker for speaker, name in first.items()}
+
+
+def transcript_lines(items: list[tuple[int, Segment]], prefix: str = "", names: dict[str, str] | None = None) -> list[str]:
+    """'[n] Speaker: text' lines; the speaker only when it changes. `names`: of short_names()."""
     lines, last_speaker = [], None
     for n, seg in items:
         speaker = seg.speaker if seg.speaker and seg.speaker != last_speaker else ""
         last_speaker = seg.speaker or last_speaker
         overlap = " (overlap)" if seg.overlap_candidate else ""
-        who = f"{speaker}: " if speaker else ""
+        who = f"{(names or {}).get(speaker, speaker)}: " if speaker else ""
         lines.append(f"{prefix}[{n}] {who}{seg.text}{overlap}")
     return lines

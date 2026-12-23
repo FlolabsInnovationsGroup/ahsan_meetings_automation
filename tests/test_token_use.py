@@ -29,6 +29,7 @@ from decide import gemini_client
 from decide.anthropic_client import AnthropicCaller
 from decide.chapters import ChapterResult, generate_chapters
 from decide.gemini_client import judge_segments, rerank_moments
+from decide.prompts import short_names
 from decide.reuse import Once, Shared
 from publish import describe, longdesc, thumbdesign, translate
 from publish import settings as pub_settings
@@ -157,6 +158,21 @@ def test_the_owners_notes_are_sent_with_every_chunk_but_paid_for_once(api):
     judge_segments(meeting(180), caller=api.caller(), notes="Look for what we learned about caches. " * 30)
     assert len(api.bodies) == 3 and len({begins(b) for b in api.bodies}) == 1
     assert [t.startswith("<owner_notes>") for t in marked(api.bodies[2])] == [False, True]
+
+
+def test_the_ai_reads_first_names_only(api):
+    """Zoom's display names stand at every change of speaker, and no surname has to leave the server for this."""
+    assert short_names(["Maya Lopez", "", "Sam Lee", "Sam Hill", "Dr. Chen", "J Fox", "SPEAKER_01", "Theo", "Maya Lopez"]) == {
+        "Maya Lopez": "Maya", "Sam Lee": "Sam Lee", "Sam Hill": "Sam Hill", "Dr. Chen": "Dr. Chen", "J Fox": "J Fox",
+        "SPEAKER_01": "SPEAKER_01", "Theo": "Theo"}
+    said = [s.model_copy(update={"speaker": "Maya Lopez" if s.speaker == "Mira" else s.speaker}) for s in meeting(180)]
+    api.answer = judged
+    js = judge_segments(said, caller=api.caller())
+    api.answer = lambda text: ""
+    rerank_moments(moments(js, 5), js, caller=api.caller())
+    sent = json.dumps(api.bodies)
+    assert "Maya: " in sent and "Lopez" not in sent
+    assert {j.speaker for j in js} == {"Maya Lopez", "Theo", "Ines", "Jonas"}  # what we keep has the whole name
 
 
 def moments(js, n):

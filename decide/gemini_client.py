@@ -51,6 +51,7 @@ from .prompts import (
     RESCORE_NOTE,
     judge_prompt,
     rerank_prompt,
+    short_names,
     transcript_lines,
 )
 from .reuse import Once, Shared
@@ -411,15 +412,17 @@ def make_caller() -> GeminiCaller | OpenAICaller | AnthropicCaller:
 # ------------------------------------------------------------------ judging
 
 
-def _judge_contents(chunk: list[tuple[int, Segment]], before: list[tuple[int, Segment]],
-                    after: list[tuple[int, Segment]], note: str = "", notes: str = "") -> str:
-    """The owner's notes stand first: they are the same for every chunk of the meeting."""
+def _judge_contents(chunk: list[tuple[int, Segment]], indexed: list[tuple[int, Segment]], context: int,
+                    note: str = "", notes: str = "") -> str:
+    """`indexed`: the whole meeting. The owner's notes stand first: they are the same for every chunk of it."""
+    before, after = _context(chunk, indexed, context)
+    names = short_names(s.speaker for _, s in indexed)
     parts = [note] if note else []
     if before:
-        parts += ["CONTEXT (do not judge):", *transcript_lines(before, prefix="~")]
-    parts += ["JUDGE:", *transcript_lines(chunk)]
+        parts += ["CONTEXT (do not judge):", *transcript_lines(before, "~", names)]
+    parts += ["JUDGE:", *transcript_lines(chunk, names=names)]
     if after:
-        parts += ["CONTEXT (do not judge):", *transcript_lines(after, prefix="~")]
+        parts += ["CONTEXT (do not judge):", *transcript_lines(after, "~", names)]
     text, told = "\n".join(parts), ai_notes.block(notes)
     return Shared(told, text) if told else text
 
@@ -542,12 +545,11 @@ def _judge_chunk(caller, system_prompt: str, chunk: list[tuple[int, Segment]], i
     single line that still gets no answer is kept, with score 0 and UNJUDGED as
     its reason: one line the model won't touch must not cost the meeting.
     `skipped` counts them; too many raise DecisionError."""
-    before, after = _context(chunk, indexed, context)
     last_error: Exception | None = None
     for attempt, note in enumerate(["", RETRY_NOTE]):
         response = None
         try:
-            response = caller.generate(system_prompt, _judge_contents(chunk, before, after, note, notes))
+            response = caller.generate(system_prompt, _judge_contents(chunk, indexed, context, note, notes))
             return _parse_judgments(response.text, chunk)
         except (json.JSONDecodeError, ValidationError, KeyError, TypeError, ValueError) as exc:
             reason = _finish_reason(response) if response is not None else "no response"
@@ -593,9 +595,8 @@ def scores_collapsed(judgments: list[SegmentJudgment], min_kept: int = 12) -> bo
 def _rescore(caller, system_prompt, chunk, indexed, context, first_try, notes=""):
     """One more attempt with a note about the anchors; keep the original
     answer if the retry is no better or fails."""
-    before, after = _context(chunk, indexed, context)
     try:
-        response = caller.generate(system_prompt, _judge_contents(chunk, before, after, RESCORE_NOTE, notes))
+        response = caller.generate(system_prompt, _judge_contents(chunk, indexed, context, RESCORE_NOTE, notes))
         second = _parse_judgments(response.text, chunk)
     except (json.JSONDecodeError, ValidationError, KeyError, TypeError, ValueError, DecisionError) as exc:
         logger.warning("re-score of a collapsed chunk failed, keeping the first answer: %s", exc)
@@ -753,6 +754,7 @@ CUT_LINE = "~(a part was taken out here: a and b must both be before it or both 
 
 
 def _rerank_contents(candidates: list[Moment], judgments: list[SegmentJudgment], ctx: int) -> str:
+    names = short_names(j.speaker for j in judgments)
     last = len(judgments) - 1
     blocks = []
     for m in candidates:
@@ -765,7 +767,7 @@ def _rerank_contents(candidates: list[Moment], judgments: list[SegmentJudgment],
                     lines.append(CUT_LINE)
                 continue
             mark = "" if m.first_index <= j.index <= m.last_index else "~"
-            who = f"{j.speaker}: " if j.speaker and j.speaker != prev_speaker else ""
+            who = f"{names[j.speaker]}: " if j.speaker and j.speaker != prev_speaker else ""
             prev_speaker = j.speaker or prev_speaker
             lines.append(f"{mark}[{j.index}] {who}{j.text}")
         blocks.append("\n".join(lines))
