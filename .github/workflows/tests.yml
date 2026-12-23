@@ -166,7 +166,7 @@ jobs:
           install -m 700 -d ~/.ssh
           # The key is stored base64 on one line (multi-line keys get mangled
           # when copied out of a terminal). A plain BEGIN...END key works too.
-          if printf '%s' "$SSH_KEY" | grep -q -- '-----BEGIN'; then
+          if [[ "$SSH_KEY" == *-----BEGIN* ]]; then
             printf '%s\n' "$SSH_KEY" | tr -d '\r' | sed 's/[[:space:]]*$//' > ~/.ssh/deploy
           else
             printf '%s' "$SSH_KEY" | tr -d ' \r\n\t' | base64 -d > ~/.ssh/deploy || true

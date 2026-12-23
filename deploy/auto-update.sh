@@ -164,6 +164,7 @@ raise_flag() { # ours, unless another deploy's flag is there already
   fi
 }
 
+# shellcheck disable=SC2317,SC2329  # the trap calls it
 lower_flag() { # only the one this run wrote
   if [[ "$(cat "$deploy_flag" 2>/dev/null || true)" == "$flag_mark" ]]; then rm -f "$deploy_flag"; fi
 }

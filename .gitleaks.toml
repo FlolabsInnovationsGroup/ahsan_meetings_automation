@@ -14,3 +14,9 @@ paths = ['''^(/repo/)?tests/''', '''\.lock$''', '''^(/repo/)?requirements-reader
 [[allowlists]]
 description = "the key the tests of the Claude calls use"
 regexes = ['''sk-ant-test-''']
+
+[[allowlists]]
+description = "the example in DEPLOY.md, which says PASSWORD where the password goes"
+targetRules = ["curl-auth-user"]
+regexTarget = "match"
+regexes = ['''flolabs:PASSWORD''']

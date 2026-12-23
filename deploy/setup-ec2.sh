@@ -41,7 +41,7 @@ echo "==> Swap"
 MEM_MB=$(awk '/MemTotal/ {printf "%d", $2/1024}' /proc/meminfo)
 MEM_GB=$(( (MEM_MB + 512) / 1024 ))
 # An "8 GB" instance reports ~7.6 GB, hence the 7000 MB threshold.
-if [[ "$MEM_MB" -lt 7000 ]] && ! swapon --show | grep -q /swapfile; then
+if [[ "$MEM_MB" -lt 7000 && "$(swapon --show)" != */swapfile* ]]; then
   fallocate -l "${SWAP_SIZE_GB}G" /swapfile
   chmod 600 /swapfile
   mkswap /swapfile
