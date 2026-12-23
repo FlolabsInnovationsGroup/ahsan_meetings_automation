@@ -45,8 +45,8 @@ def short(result: ShortResult, look, silences, cfg, job_dir: Path, name: str, si
         captions=result.cues, joins=result.joins,
         target_lufs=look.target_lufs if result.gain_db is not None else None, loudness_lu=cfg.check_loudness_lu,
         silence_db=silence_db,
-        # with too many cuts in one Short its shortest pauses are left in on purpose
-        gaps_are_faults=silence_db is None or trimmed and len(result.joins) + 1 < MAX_SHORT_SPANS,
+        # only where pauses were shortened (with too many cuts in one Short the shortest stay in on purpose)
+        gaps_are_faults=trimmed and len(result.joins) + 1 < MAX_SHORT_SPANS,
         gap_s=look.max_pause_s + PAUSE_SLACK_S if trimmed else 0.0,
     ), cfg, job_dir / "tmp" / "check"), began)
 

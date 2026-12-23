@@ -11,6 +11,7 @@ from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 import outputs as outputs_module
@@ -222,6 +223,16 @@ def test_black_in_a_full_video_is_a_fault_only_when_the_recording_is_not(tmp_pat
     assert videos.long_state(ours, pub_settings.current()) == "warn"
 
 
+def test_a_recording_with_many_black_stretches_is_still_not_our_fault(monkeypatch):
+    """Only the longest few are compared with the recording: the others are not held against the video."""
+    source = Source(Path("x"), [])
+    monkeypatch.setattr(source, "is_black", lambda a, b: True)
+    found = report.Report()
+    seen = SimpleNamespace(black=[(20.0 * k, 20.0 * k + 12) for k in range(9)], still=[], first=None)
+    checks._picture(found, seen, Expect(seconds=200.0, first_frame=False, source=source), pub_settings.current(), 10.0)
+    assert found.findings and not found.failed
+
+
 @needs_ffmpeg
 def test_a_topic_cut_forgives_the_recording_its_pauses_and_still_slides(tmp_path):
     words = [w for w in words_of(16.0) if w[1] < 5 or w[0] > 10]
@@ -351,6 +362,17 @@ def test_a_short_is_judged_by_what_the_job_knows_of_it(tmp_path):
     assert videos.short(result, shape, silences, pub_settings.current(), tmp_path, "x", SIZE).failed
 
 
+@needs_ffmpeg
+@pytest.mark.parametrize("silences", [None, SimpleNamespace(ranges=[], threshold_db=-40.0, note="speech and pauses are alike")])
+def test_a_pause_of_the_talk_is_no_fault_when_no_pause_was_shortened(tmp_path, silences):
+    """Zoom writes a pause as no sound at all. Where the job can't tell pauses, they stay in: not a reason to drop a reel."""
+    path = film(tmp_path, words=[w for w in words_of(8.0) if w[1] < 3.0 or w[0] > 4.6], room_db=-200)
+    result = ShortResult(SimpleNamespace(index=1), path, path.with_suffix(".srt"), 200, 8.0, 0, style="reel", gain_db=0.0)
+    shape = SimpleNamespace(trim_pauses=True, max_pause_s=0.6, target_lufs=-14.0)
+    found = videos.short(result, shape, silences, pub_settings.current(), tmp_path, "x", SIZE)
+    assert kinds(found) == {("gap", False)}
+
+
 def test_where_two_pieces_meet():
     made = RenderManifest(kind="cleaned", fps="25", width=2, height=2, pieces=[
         RenderPiece(src_start_frame=0, src_end_frame=50, out_start_frame=0),
@@ -358,3 +380,15 @@ def test_where_two_pieces_meet():
     assert checks.joins_of(made, 3.0) == [5.0]
     source = Source(Path("x"), [(made, 3.0)])
     assert source.time(5.5) == pytest.approx(float(Fraction(100, 25)) + 0.5) and source.time(1.0) is None
+
+
+def test_a_long_topic_cut_is_measured_without_much_memory():
+    import tracemalloc
+
+    pcm = np.tile(np.arange(-400, 400, dtype="<i2"), 16000 * 60 * 40 // 800)  # forty minutes
+    tracemalloc.start()
+    levels = checks._levels(pcm, 0.05)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert len(levels) == 40 * 60 * 20 and np.ptp(levels) < 0.1
+    assert peak < 60_000_000

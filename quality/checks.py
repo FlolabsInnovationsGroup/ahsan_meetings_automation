@@ -213,7 +213,9 @@ def still(path: Path, at_s: float) -> np.ndarray | None:
 
 def _levels(pcm: np.ndarray, window_s: float) -> np.ndarray:
     size = round(RATE * window_s)
-    return _db(pcm[: len(pcm) // size * size].reshape(-1, size)) if len(pcm) >= size else np.zeros(0)
+    windows = pcm[: len(pcm) // size * size].reshape(-1, size)
+    step = max(1, RATE * 60 // size)  # a minute at a time: a topic cut is long, the server is small
+    return np.concatenate([_db(windows[i: i + step]) for i in range(0, len(windows), step)] or [np.zeros(0)])
 
 
 # ------------------------------------------------------------------ judging
@@ -261,7 +263,9 @@ def _picture(report: Report, m: _Measured, want: Expect, cfg, black_s: float) ->
         if end - start <= black_s:
             continue
         looks += 1
-        recorded = want.source.is_black(start, end) if want.source is not None and looks <= MOST_LOOKS else None
+        if want.source is not None and looks > MOST_LOOKS:
+            break  # the longest ones were compared: enough to know whose fault it is
+        recorded = want.source.is_black(start, end) if want.source is not None else None
         if recorded:
             report.add("black", f"the recording itself is black for {_secs(end - start)}", at_s=start, value=end - start)
         else:
