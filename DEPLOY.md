@@ -317,7 +317,7 @@ changes with the update; a value saved on the page wins over it:
 | Fewest highlights (`highlights_min_s`) | 60 s (0-900) | `HIGHLIGHTS_MIN_S` | With less there are none |
 | Lowest place a moment may have (`highlights_min_score`) | 5 (0-10) | `HIGHLIGHTS_MIN_SCORE` | By rank in its own meeting |
 | Most of the highlights that may be funny (`highlights_max_funny_share`) | 0.34 (0-1) | `HIGHLIGHTS_MAX_FUNNY_SHARE` | |
-| Also make the highlights as a file of their own (`highlights_file_enabled`) | on | `HIGHLIGHTS_FILE_ENABLED` | |
+| Also make the highlights as a file of their own (`highlights_file_enabled`) | on | `HIGHLIGHTS_FILE_ENABLED` | A few minutes of work more when the full video does not start with them |
 | Intro and outro clips (`intro_outro_enabled`) | on | `INTRO_OUTRO_ENABLED` | The box on the upload form starts the same |
 | Chapters (`chapters_enabled`) | on | `CHAPTERS_ENABLED` | |
 | Title card after the highlights (`title_card_s`) | 2 s (0-10) | `TITLE_CARD_S` | 0 = none |
@@ -343,12 +343,36 @@ These were fixed in the program:
 | Sentence about the company in every description (`brand_line`) | "A real R&D team meeting from ..." | Empty = none |
 | Description of new playlists (`playlist_description`) | "Real R&D team meetings from ..." | Playlists that exist keep theirs |
 | Headline on the end card (`end_card_headline`) | Watch the full meeting | |
-| Line under the arrow on the end card (`end_card_line`) | Link in the related video below | Empty = none |
+| Line under the arrow on the end card (`end_card_line`) | Full meeting on our channel | Empty = none. Promise no link unless you set the related video by hand in YouTube Studio |
 | Tell YouTube that videos hold altered or synthetic content (`altered_content`) | off | On: YouTube labels every new video |
 | Videos are made for children (`made_for_kids`) | off | |
-| Settings another program may change (`outside_allowed_keys`) | 7 of them: title style, Shorts style, hook card, thumbnails, hashtags, two score bars | Everything else it can only propose. Privacy, costs, models, teams, visibility and the checks can never be put on this list |
+| Settings another program may change (`outside_allowed_keys`) | 10 of them: title style, Shorts style, hook card, thumbnails, hashtags, two score bars, captions in a reel, what Shorts open on, what a full video starts with | Everything else it can only propose. Privacy, costs, models, teams, visibility and the checks can never be put on this list |
 | Let other programs run tests (`outside_tests`) | off | |
 | Keep the list of changes (`audit_keep_days`) | 730 days (30-3650) | `data/state/audit.jsonl`. Your private words are never written into it |
+
+How a video starts:
+
+| Setting | Default | What it does |
+|---|---|---|
+| What a full video starts with (`full_opening`) | the highlights | Or only the best moment (15 to 30 seconds, then the title card, then the meeting), or nothing. No AI is asked for it |
+| Longest best moment at the start (`full_opening_seconds`) | 30 s (15-30) | |
+| Where the intro clip plays (`full_intro`) | first | Or after the opening, or not at all |
+| What Shorts and topic videos open on (`reel_opening`) | auto: the line the AI scored best | Or a claim, or the question that is answered, when there is one |
+
+How a reel looks. Under "Reel look" the page shows a sample as it is now, with the part shaded
+that YouTube, Instagram, Facebook, TikTok or LinkedIn cover with their own buttons:
+
+| Setting | Default | What it does |
+|---|---|---|
+| Part of the picture that is used (`reel_safe_area`) | safe in all five apps: nothing to read below 1248 of 1920 | `youtube` uses the picture down to 1440, which the other apps cover |
+| Colours (`reel_colours`) | FloLabs: navy and orange | Or blue, green or plum, on white |
+| Captions in a reel (`reel_caption_style`) | phrases | Or phrases with the spoken word in colour, or one to three large words. Where it is not sure when a word is said, it is always a phrase |
+| Caption size and longest caption (`reel_caption_px`, `reel_caption_chars`) | 58 (40-76), 34 characters (16-44) | None is gone in less than 0.7 seconds: short ones join |
+| Height of the speaker (`reel_speaker_height_px`) | 560 of 1920 (400-640) | A higher one leaves less room for the drawings |
+| Most drawings in a reel (`reel_max_boards`) | 6 (1-8) | |
+| How long the last line shows (`reel_takeaway_seconds`) | 2.4 s (0-5) | 0 = none |
+| Most cuts in ten seconds (`reel_max_cuts_per_10s`) | 3 (1-10) | Above it the shortest pieces that were cut out go back in; never something private |
+| Size of the speaker after a cut (`reel_cut_zoom_pct`) | 108% (100-120) | Hides the jump: the size changes at each cut and the head stays in place. 100 = never |
 
 What is kept on the server, and how long (side panel):
 
