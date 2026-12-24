@@ -97,9 +97,9 @@ def _finished_meetings():
             when = (now - timedelta(days=n if n < 25 else 100 + n)).isoformat(timespec="seconds")
             skipped = n % 3 == 0
             state.meetings[f"u{n}"] = Meeting(
-                uuid=f"u{n}", topic=f"{'Robot' if n % 2 else 'Gadget'} Lab Meeting {n}", start_time=when, updated_at=when,
+                uuid=f"u{n}", topic=f"{'Robot' if n % 2 else 'Gadget'} Lab Meeting #{n}", start_time=when, updated_at=when,
                 posted_at=None if skipped else when, state="skipped" if skipped else "posted",
-                error=f"No meeting in it: nothing to post. (case {n})" if skipped else None)
+                error=f"No meeting in it: nothing to post. (case #{n})" if skipped else None)
         state.meetings["open"] = Meeting(uuid="open", topic="Still to come", state="ready")
     assert store.archive_finished(now, 60) == 5
 
@@ -125,8 +125,8 @@ def test_the_history_can_be_searched(client):
 
     def ask(**query):
         return [m["uuid"] for m in client.get("/autopilot/history", params={"limit": 100, **query}).json()["meetings"]]
-    assert ask(q="robot 27") == ["u27"]  # out of the history file
-    assert ask(q="CASE 24") == ["u24"]  # words of the reason
+    assert ask(q="robot #27") == ["u27"]  # out of the history file; # = not a day of the month
+    assert ask(q="CASE #24") == ["u24"]  # words of the reason
     assert len(ask(state="skipped")) == 10 and len(ask(state="posted")) == 20
     assert ask(q="nothing like this") == []
     assert client.get("/autopilot/history?state=ready").status_code == 422
