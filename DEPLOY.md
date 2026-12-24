@@ -347,7 +347,7 @@ These were fixed in the program:
 | Tell YouTube that videos hold altered or synthetic content (`altered_content`) | off | On: YouTube labels every new video |
 | Videos are made for children (`made_for_kids`) | off | |
 | Settings another program may change (`outside_allowed_keys`) | 11 of them: title style, Shorts style, hook card, thumbnails, hashtags, two score bars, captions in a reel, what Shorts open on, what a full video starts with, where its intro plays | Everything else it can only propose. Privacy, costs, models, teams, visibility and the checks can never be put on this list |
-| Let other programs run tests (`outside_tests`) | off | |
+| Let other programs run tests (`outside_tests`) | off | A test gives half of the next videos one value of a setting and half another. Only settings on the list above can be tested, one at a time for Shorts, topic videos and full videos. The page shows them under "Tests running", with Stop; changing the tested setting, taking it off the list or switching this off ends them. A video keeps the side it has |
 | Keep the list of changes (`audit_keep_days`) | 730 days (30-3650) | `data/state/audit.jsonl`. Your private words are never written into it |
 
 These say which numbers are read from YouTube once a day (they need the connection with every box ticked):

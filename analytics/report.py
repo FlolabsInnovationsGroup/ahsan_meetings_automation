@@ -86,6 +86,23 @@ def _watch_time(con, start: str, end: str) -> dict[str, dict]:
     return out
 
 
+SPLITS = {"SUBSCRIBED": "Subscribers", "UNSUBSCRIBED": "Everyone else", "shorts": "Shorts", "videoOnDemand": "Long videos",
+          "liveStream": "Live streams", "story": "Stories"}
+
+
+def _splits(con, start: str, end: str) -> list[dict]:
+    """The whole channel by subscribed or not and by format, as YouTube counted it."""
+    return [{"label": SPLITS.get(r["name"], r["name"]), "views": r["v"], "engaged_views": r["e"],
+             "minutes_watched": round(r["m"] or 0, 1), "subs_gained": r["s"]}
+            for r in con.execute("SELECT split, name, SUM(views) v, SUM(engaged_views) e, SUM(minutes_watched) m, SUM(subs_gained) s "
+                                 "FROM split_daily WHERE day > ? AND day <= ? GROUP BY split, name ORDER BY split DESC, v DESC", (start, end))]
+
+
+def _end_screens(con, start: str, end: str) -> dict | None:
+    row = con.execute("SELECT SUM(shown) shown, SUM(clicks) clicks FROM end_screens WHERE day > ? AND day <= ?", (start, end)).fetchone()
+    return dict(row) if row["shown"] else None
+
+
 def _blank(label: str) -> dict:
     return {"label": label, "videos": 0, "views": 0, "likes": 0, "comments": 0, "total_views": 0}
 
@@ -123,6 +140,7 @@ def report(days: int = 30, by: str = "video") -> dict:
         for s in con.execute("SELECT video_id, day, views, likes, comments FROM snapshots ORDER BY day").fetchall():
             snaps.setdefault(s["video_id"], []).append(dict(s))
         watch, shown = _watch_time(con, start, end), reach.shown(con, start, end)
+        splits, end_screens = _splits(con, start, end), _end_screens(con, start, end)
         has_watch = con.execute("SELECT COUNT(*) FROM yta_daily").fetchone()[0] > 0
         for v in con.execute("SELECT * FROM videos ORDER BY COALESCE(published_at, first_seen) DESC").fetchall():
             v = dict(v)
@@ -170,5 +188,5 @@ def report(days: int = 30, by: str = "video") -> dict:
         "videos": videos, "groups": groups, "totals": totals,
         "short_styles": sorted(styles.values(), key=lambda g: g["label"]),
         "first_pull_at": first_pull, "last_pull_at": last_pull,
-        "units_today": units_today(), "watch": watch_totals, "has_shown": bool(shown),
+        "units_today": units_today(), "watch": watch_totals, "has_shown": bool(shown), "splits": splits, "end_screens": end_screens,
     }

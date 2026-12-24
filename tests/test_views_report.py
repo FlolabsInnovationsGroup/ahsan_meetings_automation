@@ -121,6 +121,22 @@ def test_watch_time_sums_for_the_window_only():
     assert report.report(30)["watch"]["engaged_views"] == 107
 
 
+def test_the_whole_channel_and_how_often_videos_were_shown():
+    _video("w1", published=30)
+    _snap("w1", 0, 10)
+    with db.connect() as con:
+        con.executemany("INSERT INTO split_daily VALUES (?,?,?,?,?,?,?)", [
+            (_ago(2), "subscribed", "SUBSCRIBED", 1, 2, 3.0, None), (_ago(1), "subscribed", "UNSUBSCRIBED", 10, 20, 30.0, None),
+            (_ago(1), "format", "shorts", 11, 22, 33.0, 4), (_ago(20), "format", "shorts", 99, 99, 99.0, 9)])
+        con.execute("INSERT INTO end_screens VALUES ('w1', ?, 40, 3)", (_ago(1),))
+        con.executemany("INSERT INTO reach_daily VALUES ('w1', ?, '', ?, ?)", [(_ago(2), 100, 0.05), (_ago(20), 900, 0.5)])
+    r = report.report(7)
+    assert [(s["label"], s["views"], s["subs_gained"]) for s in r["splits"]] == [
+        ("Everyone else", 20, None), ("Subscribers", 2, None), ("Shorts", 22, 4)]
+    assert r["end_screens"] == {"shown": 40, "clicks": 3} and r["has_shown"]
+    assert _row(r, "w1")["shown"] == {"impressions": 100, "ctr": 5.0, "since": _ago(2)}
+
+
 def test_no_watch_block_before_the_reconnect():
     _video("n1")
     _snap("n1", 0, 3)

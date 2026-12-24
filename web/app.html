@@ -5184,6 +5184,15 @@ urlInput.addEventListener("keydown", (e) => {
       body.appendChild(sideEl("p", "side-empty",
         `Watch time in this period: ${num(r.watch.engaged_views)} engaged views, ${num(r.watch.minutes_watched)} minutes watched, ${num(r.watch.subs_gained)} subscribers gained.`));
     }
+    if (r.splits.length) {
+      body.appendChild(sideEl("p", "side-sub", "The whole channel in this period"));
+      const t = table(["Viewers and formats", "Views", "Engaged", "Minutes", "Subs"]);
+      r.splits.forEach((g) => addRow(t.tbody, [g.label, num(g.views), num(g.engaged_views), num(g.minutes_watched), num(g.subs_gained)]));
+      body.appendChild(t.wrap);
+    }
+    if (r.end_screens) {
+      body.appendChild(sideEl("p", "side-empty", `End screens were shown ${num(r.end_screens.shown)} times and clicked ${num(r.end_screens.clicks)} times.`));
+    }
     if (r.watch_status) body.appendChild(sideEl("p", "side-empty", r.watch_status));
     const rc = ytReconnectNote("analytics");
     if (rc) reconnect.appendChild(rc);
@@ -5221,7 +5230,7 @@ urlInput.addEventListener("keydown", (e) => {
     if (missing.length) box.appendChild(sideEl("p", "side-sub", "What is missing, and why"));
     missing.forEach((m) => {
       const row = sideEl("div", "side-row");
-      row.appendChild(sideEl("div", "what", m.what));
+      m.what.forEach((name) => row.appendChild(sideEl("div", "what", name)));
       row.appendChild(sideEl("div", "", m.why));
       box.appendChild(row);
     });

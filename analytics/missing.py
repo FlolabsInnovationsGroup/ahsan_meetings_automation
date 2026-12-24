@@ -72,5 +72,8 @@ def overview() -> dict:
     found = why()
     with db.connect() as con:
         since = reach.first_day(con)
-    return {"missing": [{"what": WHAT[what][0], "why": text} for what, text in found.items()],
+    together: dict[str, list[str]] = {}  # the same reason is said once
+    for what, text in found.items():
+        together.setdefault(text, []).append(WHAT[what][0])
+    return {"missing": [{"what": what, "why": text} for text, what in together.items()],
             "reconnect": any(text.startswith(RECONNECT) for text in found.values()), "shown_since": since}

@@ -22,7 +22,7 @@ from . import db, yta
 
 logger = get_logger(__name__)
 
-META_STATUS, META_SINCE, META_SEEN = "reach_status", "reach_since", "reach_seen:"
+META_STATUS, META_SEEN = "reach_status", "reach_seen:"
 NOT_ENABLED = ("The YouTube Reporting API is not turned on in the Google Cloud project. "
                "Turn it on there; how often videos were shown is skipped until then.")
 MOST_FILES = 200  # in one run; what is left follows the next day
@@ -156,8 +156,6 @@ def _jobs(service) -> dict[str, str]:
         if report not in jobs:
             jobs[report] = _call(lambda r=report: service.jobs().create(body={"reportTypeId": r, "name": JOB_NAME}).execute())
             logger.info("views: YouTube writes the report %s from now on", report)
-    if not db.get_meta(META_SINCE):
-        db.set_meta(META_SINCE, str(jobs["channel_reach_basic_a1"].get("createTime") or db.now_iso()))
     return {report: job["id"] for report, job in jobs.items()}
 
 
