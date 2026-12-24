@@ -17,6 +17,7 @@ ROWS_TOLD = 20  # of any list in a tool's answer; the rest is only counted
 FEW = 5  # up to so many rows come with everything that is known about them, more only with what tells them apart
 MAX_CHARS = 6000  # about 2,000 tokens of JSON
 MAX_VALUE = 4000  # characters of one setting that is a list: so much is always shown whole, and only that is changed here
+POINTS_TOLD = 60  # of all the lines in a report's charts together; one line has at least 8 of them, at most a month of days
 LONG_TEXT, SHORT_TEXT = 1500, 250
 PRIVATE_TITLE = "a new team's meeting (open Needs you to see it)"
 
@@ -166,12 +167,32 @@ def _table(rows: list) -> Any:
     return out if _size(out) < _size(rows) else rows
 
 
+def _fewer_points(report: dict) -> None:
+    """The long lines of its charts by points that are evenly spread, the highest and the lowest among them. It says so:
+    the days between are not days without a number."""
+    cards = report["cards"] if isinstance(report.get("cards"), list) else []
+    lines = [line for card in cards if isinstance(card, dict) and card.get("type") == "chart" for line in card["series"]]
+    most = min(31, max(8, POINTS_TOLD // max(1, len(lines))))
+    for line in lines:
+        points = line["points"]
+        if len(points) <= most:
+            continue
+        told = {round(n * (len(points) - 1) / (most - 3)) for n in range(most - 2)}
+        known = [(y, n) for n, (_, y) in enumerate(points) if isinstance(y, int | float)]
+        told |= {max(known)[1], min(known)[1]} if known else set()
+        line["points"] = [points[n] for n in sorted(told)]
+        report["lines"] = (f"At most {most} points of each, evenly spread, the highest and the lowest among them. One "
+                           "platform or fewer days show more.")
+
+
 def fit(value: dict, *, total: Mapping[str, int | None] | None = None, max_rows: int = MAX_ROWS,
         max_chars: int = MAX_CHARS) -> str:
     """A result as text for the model: at most `max_rows` rows a list and about 2,000 tokens. A list of more than a few
-    rows is told as a table. Whole rows are left out, never half of one, and the text ends with how many: "12 more settings:
-    narrow the search". `total`: how many there are in all; None when there are more and nobody counted them."""
+    rows is told as a table, a long line of a chart by fewer points. Whole rows are left out, never half of one, and the text
+    ends with how many: "12 more settings: narrow the search". `total`: how many there are in all; None when there are more
+    and nobody counted them."""
     value = _strings(json.loads(json.dumps(value, default=str)), LONG_TEXT)
+    _fewer_points(value)
     left: dict[str, int] = {}
 
     def drop(rows: list, name: str, keep: int) -> None:
@@ -184,7 +205,7 @@ def fit(value: dict, *, total: Mapping[str, int | None] | None = None, max_rows:
     for rows, name in _lists(value):
         if len(rows) > max_rows:
             drop(rows, name, max_rows)
-    value = {name: _table(part) if isinstance(part, list) else part for name, part in value.items()}
+    value = {name: _table(part) if isinstance(part, list) and name != "cards" else part for name, part in value.items()}
     longest = LONG_TEXT
     while (size := _size(value)) > max_chars:
         rows, name = max(((r, n) for r, n in _lists(value) if len(r) > 1), key=lambda x: _size(x[0]), default=(None, ""))

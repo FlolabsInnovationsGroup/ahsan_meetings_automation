@@ -115,13 +115,20 @@ def request_options(model: str) -> dict:
     return options
 
 
+def answer_limit(model: str, tokens: int) -> int:
+    """`max_tokens` for an answer of so many tokens. What a model thinks before it answers counts against the same limit, and
+    an answer that is cut off is paid for and no use: so one that thinks gets room for it."""
+    options = request_options(model)
+    return tokens + (2000 if options and "thinking" not in options else 0)
+
+
 def chat_request(model: str, system: list[dict], messages: list[dict], tools: list[dict], *, max_output_tokens: int) -> dict:
     """The whole body of a chat request. Two things are kept ready by the provider for some minutes, and cost a twentieth
     when they are read again: the tools with the rules (`system` carries that mark), and the conversation as far as it
     goes, which the next step of an answer and the person's next message send again (the mark here goes to the last
     block). It holds only as long as nothing before it changes by a single byte."""
-    return {"model": model, "max_tokens": max_output_tokens, "system": system, "messages": messages, "tools": tools,
-            "cache_control": {"type": "ephemeral"}, **request_options(model)}
+    return {"model": model, "max_tokens": answer_limit(model, max_output_tokens), "system": system, "messages": messages,
+            "tools": tools, "cache_control": {"type": "ephemeral"}, **request_options(model)}
 
 
 def read_turn(model: str, answer: Mapping) -> Turn:
