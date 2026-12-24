@@ -99,7 +99,7 @@ def test_every_answer_fits_the_contract(house, desk):
     record_call("ai:chat:1", {"calls": 1, "output_tokens": 50_000}, provider="anthropic", model="claude-sonnet-5-5")
     out = _everything(desk)  # Desk.see checks each of them
     assert out["settings"]["total"] == len(publishing.views())
-    assert [r["id"] for r in out["numbers"]["reports"]] == OURS["reports"]
+    assert [r["id"] for r in out["numbers"]["reports"]] == [*OURS["reports"], "tests"]
     cost = next(r for r in out["reports"] if r["title"] == "What the AI cost")
     assert ["The chat", 0.5] in next(c for c in cost["cards"] if c["type"] == "table")["rows"]
     assert out["overview"]["cost"] == {"month_usd": 0.5, "day_usd": 0.5, "limit_usd": 25.0, "day_limit_usd": 4.0}

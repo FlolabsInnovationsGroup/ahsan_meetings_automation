@@ -457,6 +457,5 @@ def test_the_manifest_offers_every_tool_of_the_contract(client, hub):
     assert "chat" in offered and offered.pop("chat") is None  # the platform's own tool, in no interface
     agreed = {name: t["kind"] for i in manifest["provides"] for name, t in tools_of(i).items()}
     assert offered == {name: agreed[name] for name in offered}
-    later = {"start_experiment", "stop_experiment", "list_experiments"}
-    assert set(agreed) - set(offered) == later
+    assert set(agreed) == set(offered)
     assert manifest["events"]["publishes"] == ["media.reel.published.v1", "media.reel.withdrawn.v1"]

@@ -1117,6 +1117,23 @@ def get_views(days: int = 30, by: str = "video") -> dict:
     return data
 
 
+@app.get("/views/missing")
+def get_views_missing() -> dict:
+    """Which of YouTube's numbers are missing, and why (analytics/missing.py)."""
+    from analytics import missing
+
+    return missing.overview()
+
+
+@app.get("/tests")
+def get_tests() -> dict:
+    """The tests of settings (publish/experiments.py), the newest first. They are stopped with the
+    console's action `stop_test`."""
+    from publish import experiments
+
+    return {"tests": experiments.views()}
+
+
 @app.get("/views/suggestions")
 def get_views_suggestions() -> dict:
     """What does best (analytics/suggest.py). {} (still 200) when the

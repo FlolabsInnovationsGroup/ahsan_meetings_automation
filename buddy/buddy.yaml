@@ -2,7 +2,7 @@ schema: flobrain.buddy/v1
 id: video-editing
 name: Editor Buddy
 icon: clapperboard
-version: 0.4.0
+version: 0.5.0
 class: B
 data_class: D1
 owner:
@@ -92,6 +92,21 @@ tools:
     kind: action
     scopes: []
     effects: write
+  - name: start_experiment
+    mode: sync
+    kind: action
+    scopes: []
+    effects: write
+  - name: stop_experiment
+    mode: sync
+    kind: action
+    scopes: []
+    effects: write
+  - name: list_experiments
+    mode: sync
+    kind: lookup
+    scopes: []
+    effects: read
 provides:
   - media.reels.v1
   - media.stats.v1

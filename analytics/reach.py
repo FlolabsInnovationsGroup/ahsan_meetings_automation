@@ -212,12 +212,12 @@ def pull(service=None) -> dict:
         return finish(f"How often videos were shown failed: {type(exc).__name__}: {str(exc)[:150]}")
 
 
-def shown(con) -> dict[str, dict]:
-    """{video: {impressions, ctr in percent, since}} over all stored days."""
+def shown(con, after: str = "", until: str = "9999") -> dict[str, dict]:
+    """{video: {impressions, ctr in percent, since}} over all stored days, or those after `after` up to `until`."""
     return {r["video_id"]: {"impressions": r["n"], "ctr": round(100 * r["c"] / r["n"], 2) if r["n"] and r["c"] is not None else None,
                             "since": r["first"]}
             for r in con.execute("SELECT video_id, SUM(impressions) n, SUM(impressions*ctr) c, MIN(day) first FROM reach_daily "
-                                 "WHERE source='' GROUP BY video_id")}
+                                 "WHERE source='' AND day > ? AND day <= ? GROUP BY video_id", (after, until))}
 
 
 def first_day(con) -> str | None:

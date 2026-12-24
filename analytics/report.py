@@ -19,7 +19,7 @@ from datetime import date, timedelta
 
 from costs.db import local_day
 
-from . import db
+from . import db, reach
 
 MAX_DAYS = 3650
 BY = ("video", "format", "team")
@@ -122,7 +122,7 @@ def report(days: int = 30, by: str = "video") -> dict:
         snaps: dict[str, list[dict]] = {}
         for s in con.execute("SELECT video_id, day, views, likes, comments FROM snapshots ORDER BY day").fetchall():
             snaps.setdefault(s["video_id"], []).append(dict(s))
-        watch = _watch_time(con, start, end)
+        watch, shown = _watch_time(con, start, end), reach.shown(con, start, end)
         has_watch = con.execute("SELECT COUNT(*) FROM yta_daily").fetchone()[0] > 0
         for v in con.execute("SELECT * FROM videos ORDER BY COALESCE(published_at, first_seen) DESC").fetchall():
             v = dict(v)
@@ -138,7 +138,7 @@ def report(days: int = 30, by: str = "video") -> dict:
                 "views": nums["views"], "likes": nums["likes"], "comments": nums["comments"],
                 "total_views": (latest or {}).get("views") or 0,
                 "partial_since": nums["partial_since"], "has_data": latest is not None,
-                "watch": watch.get(v["video_id"]),
+                "watch": watch.get(v["video_id"]), "shown": shown.get(v["video_id"]),
             })
         pulls = con.execute("SELECT MIN(at) a, MAX(at) b FROM pulls WHERE ok=1").fetchone()
         first_pull, last_pull = pulls["a"], pulls["b"]
@@ -170,5 +170,5 @@ def report(days: int = 30, by: str = "video") -> dict:
         "videos": videos, "groups": groups, "totals": totals,
         "short_styles": sorted(styles.values(), key=lambda g: g["label"]),
         "first_pull_at": first_pull, "last_pull_at": last_pull,
-        "units_today": units_today(), "watch": watch_totals,
+        "units_today": units_today(), "watch": watch_totals, "has_shown": bool(shown),
     }

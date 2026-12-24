@@ -378,7 +378,7 @@ def inbox() -> list[dict]:
 
 _BY = {"page": "person", "hub": "person", "chat": "chat", "program": "buddy"}
 # lines whose own words say nothing about whose meeting it was
-_PLAIN = ("autopilot", "job", "rating", "private_line", "reel_fix", "reel_fixed", "reel_failed")
+_PLAIN = ("autopilot", "job", "rating", "private_line", "reel_fix", "reel_fixed", "reel_failed", "test_started", "test_stopped")
 _ABOUT = {"note": "A note for the AI was changed", "buddy_note": "A note of another program was changed",
           "team": "A team was decided about or changed", "team_merge": "Two spellings of a team became one",
           "never_post": "The list of what must never be posted was changed", "glossary": "The names and terms were changed"}

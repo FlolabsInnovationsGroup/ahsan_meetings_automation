@@ -23,7 +23,7 @@ from autopilot.store import store as autopilot_store
 from costs import db
 from ledger import audit
 from ledger.uploads import get_ledger
-from publish import series
+from publish import experiments, series
 from publish import settings as publishing
 from reels import fix
 from transcribe import glossary
@@ -525,6 +525,35 @@ def _channel(_a: dict, _who: Who) -> Done:
     return Done("Started. What it finds stands on the page in a minute or two.")
 
 
+# ------------------------------------------------------------------ tests of settings
+
+
+def _test(a: dict) -> dict:
+    """The test that is meant: by its id, by words of what it is about, or the only one that runs."""
+    running = [t for t in experiments.views() if t["running"]]
+    if not running:
+        raise BuddyError("CONFLICT", "No test runs now.")
+    words = (a.get("test") or "").casefold().split()
+    found = [t for t in running if t["id"] == a.get("test")] or [
+        t for t in running if all(w in f"{t['what']} {t['videos']} {' '.join(s['value'] for s in t['sides'])}".casefold() for w in words)]
+    if len(found) != 1:
+        raise BuddyError("INVALID_INPUT", "Say which test: " + "; ".join(f"{t['what']} ({t['videos']})" for t in found or running) + ".")
+    return found[0]
+
+
+def _test_says(a: dict, _who: Who) -> Effect:
+    t = _test(a)
+    done = sum(s["count"] for s in t["sides"])
+    return Effect(f"The test of \"{t['what']}\" stops after {_count(done, 'video')}. New videos are made as the setting says; those of the "
+                  "test stay as they are.", risk=1)
+
+
+def _stop_test(a: dict, who: Who) -> Done:
+    t = _test(a)
+    _do(lambda: experiments.stop_by_person(t["id"], _by(who)))
+    return Done(f"The test of \"{t['what']}\" is stopped.")
+
+
 # ------------------------------------------------------------------ taking back
 
 
@@ -628,6 +657,8 @@ def actions() -> list[Action]:
                risk=1),
         Action("check_channel", "Check the channel", "Look whether a private meeting is public on YouTube.", _channel_says, _channel,
                ("scan the channel",), risk=1),
+        Action("stop_test", "Stop a test", "End a running test of a setting (words of what it is about, or nothing when only one runs).",
+               _test_says, _stop_test, ("end the experiment", "stop testing"), _schema(test=TEXT), risk=1),
         Action("undo_change", "Take a change back", "Put back what one line of What happened changed.", _back_says, _back, ("undo", "revert"),
                _schema("id", id=TEXT), risk=2),
     ]

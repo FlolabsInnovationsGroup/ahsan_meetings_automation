@@ -5,8 +5,9 @@ from __future__ import annotations
 
 from . import db, reach, retention, yta
 
-RECONNECT = ("The YouTube connection may not read these numbers. Reconnect YouTube and leave every box ticked.")
+RECONNECT = "The YouTube connection may not read these numbers. Reconnect YouTube and leave every box ticked."
 NOT_CONNECTED = "YouTube is not connected."
+FROM_THAT_DAY = "YouTube counts them from the day they are switched on, and gives the 30 days before."
 NEXT_LOOK = "They come with the next daily look at YouTube."
 
 # what -> (its name on the page, its switch, where its status is kept)
@@ -45,7 +46,7 @@ def why() -> dict[str, str]:
         elif not _on(getattr(cfg, switch)):
             out[what] = f"This is switched off (setting \"{SETTINGS[switch].label}\")."
         elif not allowed:
-            out[what] = RECONNECT
+            out[what] = RECONNECT if what != "impressions" else f"{RECONNECT} {FROM_THAT_DAY}"
         elif " stopped: " in status[what] or " failed: " in status[what]:
             out[what] = f"The last look at YouTube did not get them: {status[what].split(': ', 1)[1].rstrip('.')}."
         elif what not in there:
@@ -72,4 +73,4 @@ def overview() -> dict:
     with db.connect() as con:
         since = reach.first_day(con)
     return {"missing": [{"what": WHAT[what][0], "why": text} for what, text in found.items()],
-            "reconnect": RECONNECT in found.values(), "shown_since": since}
+            "reconnect": any(text.startswith(RECONNECT) for text in found.values()), "shown_since": since}

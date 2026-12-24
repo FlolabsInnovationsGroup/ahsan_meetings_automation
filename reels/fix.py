@@ -408,7 +408,6 @@ def _render(reel: _Reel, fix: Fix, folder: Path, work: Path, source: Path):
     from slice.pipeline import load_job_silences, render_short_clip
     from slice.profile import probe_media
 
-
     settings, cfg = publishing.effective(), publishing.current()
     # a reel that is in a test keeps its side
     look = publishing.looks(experiments.cfg_of(reel.job.job_id, "short", reel.row["idx"])).shorts
