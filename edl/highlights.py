@@ -433,9 +433,20 @@ def ranked_shorts(
     return [s.model_copy(update={"index": k + 1}) for k, s in enumerate(shorts)], spares
 
 
+def clips_by_opening(m: Moment, judgments: list[SegmentJudgment], openings, *, min_s: float, max_s: float,
+                     tail_pad_s: float = SHORT_TAIL_PAD_S) -> dict[str, ShortClip]:
+    """The Short of this moment for each of these ways to open (setting reel_opening), or {} when the moment
+    does not have a different line for every one of them: then there is nothing to compare."""
+    clips = {opening: _short_clip(m, judgments, min_s, max_s, None, tail_pad_s, opening) for opening in openings}
+    if None in clips.values() or len({c.start for c in clips.values()}) < len(clips) or (
+            "question" in clips and clips["question"].opens_on != "question"):
+        return {}
+    return clips
+
+
 def _short_clip(m: Moment, judgments: list[SegmentJudgment], min_s: float, max_s: float, long_max_s: float | None,
-                tail_pad_s: float) -> ShortClip | None:
-    """The window of one moment, or None when none fits (see ranked_shorts)."""
+                tail_pad_s: float, opening: str | None = None) -> ShortClip | None:
+    """The window of one moment, or None when none fits (see ranked_shorts). `opening`: None = the owner's."""
     cap = max_s
     if (long_max_s and long_max_s > max_s and own_score(m) >= _LONG_MIN_SCORE
             and m.stands_alone is not None and m.stands_alone >= _LONG_MIN_SCORE
@@ -445,7 +456,7 @@ def _short_clip(m: Moment, judgments: list[SegmentJudgment], min_s: float, max_s
     if window is None:
         return None
     first, last = _strip_junk(*window, judgments, min_s, keep=m.peak_index)
-    first, opens_on = _short_start_index(m, first, last, judgments, min_s)
+    first, opens_on = _short_start_index(m, first, last, judgments, min_s, opening)
     # a Short never ends mid-sentence (and the end card, if any, was
     # already taken off max_s by the caller)
     fin = _finish_sentence(first, last, judgments, min_s, cap)
@@ -483,13 +494,14 @@ def opening_lines(m: Moment, lines, opening: str) -> list[tuple[float, bool]]:
 _QUESTION = re.compile(r"\?[\"')\]]*$")
 
 
-def _short_start_index(m: Moment, first: int, last: int, judgments: list[SegmentJudgment], min_s: float) -> tuple[int, str]:
+def _short_start_index(m: Moment, first: int, last: int, judgments: list[SegmentJudgment], min_s: float,
+                       opening: str | None = None) -> tuple[int, str]:
     """(the line a Short starts on, "question" when the owner wants that and it is one). The line is the
     best the re-rank offered that lies inside the clip and leaves it `min_s` long; otherwise
     `first`. Only ever moves the start later, so the end and the max length are untouched."""
     from publish.settings import current as publishing
 
-    opening = publishing().reel_opening
+    opening = opening or publishing().reel_opening
     for start, asks in opening_lines(m, judgments[m.first_index: m.last_index + 1], opening):
         k = next((k for k in range(first, last + 1) if abs(judgments[k].start - start) < 0.01), None)
         if k is not None and judgments[last].end - judgments[k].start >= min_s:

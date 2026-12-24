@@ -11,6 +11,7 @@ from core.models import JobStatus, YoutubeUpload
 from publish import settings as pub_settings
 from tests.test_buddy import _call, _job, client, hub, rt  # noqa: F401  (fixtures)
 
+YTA = "video_id, day, engaged_views, views, minutes_watched, avg_view_duration_s, avg_view_pct, subs_gained"
 DAY = (datetime.now(UTC) - timedelta(days=3)).date()
 
 
@@ -20,7 +21,7 @@ def _seed(video_id, job_id, kind="short", *, views=100, days_ago=3, **extra):
         db.upsert_video(con, video_id, ours=1, kind=kind, job_id=job_id, title=f"T {video_id}",
                         published_at=posted, duration_s=40.0, **extra)
         db.upsert_snapshot(con, video_id, DAY.isoformat(), views, 5, 1)
-        con.execute("INSERT OR REPLACE INTO yta_daily VALUES (?,?,?,?,?,?,?,?)",
+        con.execute(f"INSERT OR REPLACE INTO yta_daily ({YTA}) VALUES (?,?,?,?,?,?,?,?)",
                     (video_id, DAY.isoformat(), views, views, 20.0, 30.0, 60.0, 2))
 
 
@@ -80,7 +81,7 @@ def test_channel_stats_totals_daily_and_the_days_setting(client, hub):
     _seed("a", "pub-ok", views=100)
     _seed("b", "pub-ok", views=50, days_ago=40)
     with db.connect() as con:  # a day outside the window
-        con.execute("INSERT INTO yta_daily VALUES ('a','2020-01-01',1,9,1.0,1.0,1.0,0)")
+        con.execute(f"INSERT INTO yta_daily ({YTA}) VALUES ('a','2020-01-01',1,9,1.0,1.0,1.0,0)")
     out = _call(client, hub, "get_channel_stats").json()["result"]
     assert out["subscribers"] is None and out["videos"] == 2 and out["views"] == 150
     assert out["daily"] == [{"date": DAY.isoformat(), "views": 150, "watch_time_min": 40.0, "subscribers_gained": 4}]
@@ -347,6 +348,105 @@ def test_the_detail_tools_say_that_there_is_nothing_yet_and_why(client, hub):
         assert _call(client, hub, tool, bad).status_code == 400, (tool, bad)
 
 
+# ---- what YouTube says of one video, and our own edit beside it ----
+
+def _known(video_id, *, days=20):
+    """`video_id` is public for so many days, and everything about it was read."""
+    from analytics import reach
+    now = datetime.now(UTC).isoformat(timespec="seconds")
+    points = [[k / 100, 1.0 if k <= 20 else 0.5, 0.6] for k in range(1, 101)]
+    with db.connect() as con:
+        con.execute("UPDATE videos SET published_at=?, privacy='public', duration_s=40.0 WHERE video_id=?",
+                    ((datetime.now(UTC) - timedelta(days=days)).isoformat(), video_id))
+        con.execute("INSERT INTO retention (video_id, age_days, points, to_day, at) VALUES (?,7,?,?,?)",
+                    (video_id, json.dumps(points), "2026-12-01", now))
+        con.executemany("INSERT INTO traffic_daily VALUES (?,?,?,?)", [
+            (video_id, "2026-12-01", "SHORTS", 80), (video_id, "2026-12-02", "SHORTS", 10), (video_id, "2026-12-02", "YT_SEARCH", 7)])
+        con.executemany("INSERT INTO search_terms VALUES (?,?,?,?,?,?)", [
+            (video_id, term, views, "2026-11-10", "2026-12-07", now) for term, views in (("", 0), ("garden robots", 5), ("robot arm", 2))])
+        con.executemany("INSERT INTO reach_daily (video_id, day, impressions, ctr) VALUES (?,?,?,?)", [
+            (video_id, "2026-12-01", 100, 0.05), (video_id, "2026-12-02", 300, 0.01)])
+        con.execute("INSERT OR IGNORE INTO report_files VALUES ('channel_reach_basic_a1', ?, 'f', ?)",
+                    ((datetime.now(UTC) - timedelta(days=30)).date().isoformat(), now))
+        assert reach.shown(con)
+
+
+def _with_map(job_id):
+    folder = get_settings().jobs_dir / job_id
+    manifest = json.loads((folder / "manifest.json").read_text())
+    manifest["shorts"][0]["edit_map"] = [
+        {"kind": "hook_card", "start_s": 0.0, "end_s": 2.5, "label": "Made up hook"}, {"kind": "body", "start_s": 0.0, "end_s": 36.0, "label": None},
+        {"kind": "end_card", "start_s": 36.0, "end_s": 40.0, "label": None}]
+    (folder / "manifest.json").write_text(json.dumps(manifest))
+    from api.main import job_store
+    from archive import keep
+    keep.keep(job_store.get(job_id))
+    return manifest["shorts"][0]["edit_map"]
+
+
+def test_the_detail_of_a_video_lays_the_curve_beside_our_edit(client, hub):
+    _shorts_on_channel(_job("pub-1"))
+    _seed("vs1", "pub-1")
+    parts = _with_map("pub-1")
+    _known("vs1")
+    detail = _call(client, hub, "get_video_detail", {"video_id": "vs1"}).json()["result"]
+    assert detail["edit_map"] == parts and len(detail["curve"]) == 100 and detail["curve_age_days"] == 7
+    assert detail["curve"][0] == {"at": 0.01, "watch_ratio": 1.0, "relative": 0.6}
+    assert detail["marks"] == {"watched_at_3s": 1.0, "watched_at_30s": 0.5, "biggest_loss_at_s": 8.4}
+    assert detail["traffic"] == [{"source": "SHORTS", "views": 90}, {"source": "YT_SEARCH", "views": 7}]
+    assert detail["search_terms"] == [{"term": "garden robots", "views": 5}, {"term": "robot arm", "views": 2}]
+    assert detail["unavailable"] == {}
+
+
+def test_how_often_a_video_was_shown_and_clicked(client, hub):
+    _shorts_on_channel(_job("pub-1"))
+    _seed("vs1", "pub-1")
+    _known("vs1")
+    (video,) = _call(client, hub, "list_video_stats").json()["result"]["videos"]
+    assert video["impressions"] == 400 and video["ctr"] == 2.0  # 8 clicks of 400
+    with db.connect() as con:  # it was public before YouTube began to count: how often it was shown is not known
+        con.execute("UPDATE videos SET published_at='2026-01-01T00:00:00Z'")
+    (video,) = _call(client, hub, "list_video_stats").json()["result"]["videos"]
+    assert video["impressions"] is None and video["ctr"] == 2.0
+
+
+def test_the_days_of_a_video(client, hub):
+    _shorts_on_channel(_job("pub-1"))
+    _job("pub-ops", title="Operations team meeting")
+    _seed("vs1", "pub-1")
+    _seed("secret", "pub-ops")
+    with db.connect() as con:
+        con.execute("INSERT INTO yta_daily (video_id, day, views, likes, comments) VALUES ('vs1', '2026-10-01', 4, 2, 1)")
+    ask = {"video_ids": ["vs1", "secret", "unknown"]}
+    days = _call(client, hub, "get_video_days", ask).json()["result"]["days"]
+    assert [(d["video_id"], d["date"]) for d in days] == [("vs1", "2026-10-01"), ("vs1", DAY.isoformat())]
+    assert days[0]["likes"] == 2 and days[0]["engaged_views"] is None and days[1]["engaged_views"] == 100 and days[1]["likes"] is None
+    later = _call(client, hub, "get_video_days", {**ask, "since": DAY.isoformat()}).json()["result"]["days"]
+    assert [d["date"] for d in later] == [DAY.isoformat()]
+
+
+def test_search_terms_of_private_meetings_stay_here(client, hub):
+    job = _job("pub-1")
+    _shorts_on_channel(job)
+    job.youtube_shorts[2] = YoutubeUpload(status="published", video_id="vs2", url="https://youtu.be/vs2")
+    from api.main import job_store
+    job_store.update(job)
+    ops = _job("pub-ops", title="Operations team meeting")
+    ops.youtube_shorts = {1: YoutubeUpload(status="published", video_id="secret", url="https://youtu.be/secret")}
+    job_store.update(ops)
+    for video, of in (("vs1", "pub-1"), ("vs2", "pub-1"), ("secret", "pub-ops")):
+        _seed(video, of)
+        _known(video)
+    with db.connect() as con:
+        con.execute("INSERT INTO search_terms VALUES ('secret', 'operations secret', 99, '2026-11-10', '2026-12-07', '2026-12-08')")
+    first = _call(client, hub, "list_search_terms", {"limit": 1}).json()["result"]
+    assert first["terms"] == [{"term": "garden robots", "views": 10, "video_ids": ["vs1", "vs2"]}] and first["as_of"]
+    rest = _call(client, hub, "list_search_terms", {"limit": 1, "cursor": first["next_cursor"]}).json()["result"]
+    assert [t["term"] for t in rest["terms"]] == ["robot arm"] and rest["next_cursor"] is None
+    assert _call(client, hub, "list_search_terms", {"since": "2026-12-20"}).json()["result"]["terms"] == []
+    assert _call(client, hub, "get_video_detail", {"video_id": "secret"}).status_code == 404
+
+
 def test_the_manifest_offers_every_tool_of_the_contract(client, hub):
     from buddy.registration import load_manifest
     from buddy.routes import TOOLS
@@ -357,6 +457,5 @@ def test_the_manifest_offers_every_tool_of_the_contract(client, hub):
     assert "chat" in offered and offered.pop("chat") is None  # the platform's own tool, in no interface
     agreed = {name: t["kind"] for i in manifest["provides"] for name, t in tools_of(i).items()}
     assert offered == {name: agreed[name] for name in offered}
-    later = {"start_experiment", "stop_experiment", "list_experiments"}
-    assert set(agreed) - set(offered) == later
+    assert set(agreed) == set(offered)
     assert manifest["events"]["publishes"] == ["media.reel.published.v1", "media.reel.withdrawn.v1"]

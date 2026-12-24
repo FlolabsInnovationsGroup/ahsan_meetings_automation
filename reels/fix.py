@@ -388,6 +388,7 @@ def make(fix: Fix, check: Callable[[], None] = lambda: None) -> None:
             result, found = _render(reel, fix, folder, work, source)
             check()
             _swap(reel, result, found, folder)
+            _in_its_test(reel, fix, result)
     finally:
         shutil.rmtree(work, ignore_errors=True)
         memory.release_models()
@@ -399,6 +400,7 @@ def make(fix: Fix, check: Callable[[], None] = lambda: None) -> None:
 def _render(reel: _Reel, fix: Fix, folder: Path, work: Path, source: Path):
     """(the ShortResult in the work folder, what the checks found)."""
     from outputs import _card_picture, _judged, _low_camera
+    from publish import experiments
     from quality import videos as checks
     from quality.report import OFF, Report
     from slice.ffmpeg_wrapper import extract_audio_flac
@@ -406,7 +408,9 @@ def _render(reel: _Reel, fix: Fix, folder: Path, work: Path, source: Path):
     from slice.pipeline import load_job_silences, render_short_clip
     from slice.profile import probe_media
 
-    settings, cfg, look = publishing.effective(), publishing.current(), publishing.looks().shorts
+    settings, cfg = publishing.effective(), publishing.current()
+    # a reel that is in a test keeps its side
+    look = publishing.looks(experiments.cfg_of(reel.job.job_id, "short", reel.row["idx"])).shorts
     recording = probe_media(source)
     work.mkdir(parents=True, exist_ok=True)
     flac = work / "audio.flac"
@@ -434,6 +438,19 @@ def _render(reel: _Reel, fix: Fix, folder: Path, work: Path, source: Path):
     _low_camera(result, cfg)
     _judged(result, found, cfg)
     return result, found
+
+
+def _in_its_test(reel: _Reel, fix: Fix, result) -> None:
+    """A person who chooses another value for this one reel than its side has takes it out of its test."""
+    from publish import experiments
+
+    at = (reel.job.job_id, "short", reel.row["idx"])
+    side = experiments.side_of(*at)
+    if side is None:
+        return
+    moved = side.key == "reel_opening" and fix.clip.start != reel.clip.start
+    if moved or experiments.no_difference(side, result):
+        experiments.leave(*at, "a person changed it")
 
 
 def _swap(reel: _Reel, result, found, folder: Path) -> None:

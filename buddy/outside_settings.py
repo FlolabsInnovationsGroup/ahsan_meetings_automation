@@ -26,7 +26,8 @@ def listed(limit: int | None, cursor: str | None, *, changeable_only: bool = Fal
         "key": s["key"], "type": s["type"], "value": s["value"], "default": s["default"], "description": s["help"],
         "label": s["label"], "group": s["group"], "choices": [c["value"] for c in s["choices"]] if s["choices"] else None,
         "min": s["min"], "max": s["max"], "scope": "global", "platform": None, "caller_may_change": _may(s["key"], cfg),
-        "testable": s["testable"], "test_values": s["test_values"],
+        # a test gives half of the videos another value, so the owner's list counts for it too
+        "testable": s["testable"] and _may(s["key"], cfg), "test_values": s["test_values"],
     } for s in publishing.views() if not s["hidden"]]
     if changeable_only:
         rows = [r for r in rows if r["caller_may_change"]]

@@ -301,6 +301,8 @@ other programs read that list; the page holds no setting names of its own.
 | `PATCH /publishing/settings` | `{"changes": {name: value}, "expected": {name: value it had}}` saves only these. `409 changed_meanwhile` when somebody else changed one since (nothing is saved, the answer says who and when); `409 needs_yes` for what makes something public or may cost more, until `?confirmed=true`; `400` with `detail` in words and `key`, the setting it is about |
 | `GET`, `POST /publishing/settings` | all values; POST saves `{name: value}` whatever they are now (for scripts) |
 | `POST /settings/keep` | `{"keys": [...]}`: the owner looked at these decisions and leaves them as they are |
+| `GET /tests` | the tests of settings (half of the next videos one way, half another), who started them and how many videos each side has; stopped with the console's action `stop_test` |
+| `GET /views/missing` | which of YouTube's numbers are missing, and why |
 | `GET /audit?q=&before=&limit=` | what was changed, by whom and when, newest first |
 | `POST /audit/{id}/undo` | puts back exactly what that change did (settings, teams, notes, skipped meetings); `409` with the reason when it was changed again since, `409 needs_yes` with what would be true then when that makes something public or may cost more, until `?confirmed=true` |
 

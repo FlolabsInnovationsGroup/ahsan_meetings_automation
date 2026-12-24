@@ -12,6 +12,7 @@ from analytics import db, yta
 from publish import optional, quota, youtube
 
 SCOPE = yta.SCOPE
+YTA = "video_id, day, engaged_views, views, minutes_watched, avg_view_duration_s, avg_view_pct, subs_gained"
 
 
 class _Req:
@@ -126,7 +127,8 @@ def test_a_day_outside_the_window_is_left_alone(monkeypatch):
     _grant(monkeypatch)
     _know("v1")
     with db.connect() as con:
-        con.execute("INSERT INTO yta_daily VALUES ('v1', ?, 1, 1, 1.0, 1.0, 1.0, 0)", (_day(10),))
+        con.execute(f"INSERT INTO yta_daily ({YTA}) VALUES ('v1', ?, 1, 1, 1.0, 1.0, 1.0, 0)", (_day(10),))
+    db.set_meta(yta.META_LAST, _day(1))  # yesterday's run was fine
     yta.pull_daily(service=FakeAnalytics())
     assert [r["day"] for r in _all()] == [_day(10)]
 

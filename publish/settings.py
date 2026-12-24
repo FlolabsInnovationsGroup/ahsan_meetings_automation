@@ -439,6 +439,12 @@ class Publishing:
     views_pull: bool = True
     views_include_other: bool = True
     views_watch_time: bool = True
+    # How often each video was shown and clicked (the bulk reports of analytics/reach.py).
+    views_reach: bool = True
+    # The ways that led to our videos, and the words people had searched for (analytics/yta.py).
+    views_search_terms: bool = True
+    # At which ages (days) the viewing curve of a video is read (analytics/retention.py); 0 = never.
+    views_retention_days: tuple[int, ...] = (3, 7, 28)
     # Rankings stay off until YouTube accepts the derived-metrics amendment.
     views_rankings: bool = False
 
@@ -485,8 +491,9 @@ class Publishing:
     # `outside`); everything else it can only propose to a person.
     outside_allowed_keys: tuple[str, ...] = (
         "title_style", "shorts_style", "shorts_hook_seconds", "thumbnail_mode", "hashtags_max", "topic_min_score",
-        "shorts_min_own_score", "reel_caption_style", "reel_opening", "full_opening")
-    # Whether another program may run a test: half of the next videos one way, half another.
+        "shorts_min_own_score", "reel_caption_style", "reel_opening", "full_opening", "full_intro")
+    # Whether another program may run a test (publish/experiments.py): half of the next videos
+    # one way, half another.
     outside_tests: bool = False
 
     # --- the chat on the page and in the Command Center (buddy/chatbot.py) -------
@@ -809,8 +816,11 @@ def for_job(job_dir: Path) -> Iterator[None]:
 
 
 def forget_job(job_dir: Path) -> None:
-    """The next start of this job takes the settings of that moment."""
-    (job_dir / JOB_FILE).unlink(missing_ok=True)
+    """The next start of this job takes the settings of that moment, and the tests that run then."""
+    from .experiments import TESTS_FILE
+
+    for name in (JOB_FILE, TESTS_FILE):
+        (job_dir / name).unlink(missing_ok=True)
 
 
 def effective(base: Settings | None = None) -> Settings:
@@ -907,11 +917,20 @@ def save(changes: dict, who: audit.Who = audit.APP, expected: dict | None = None
             old, new = getattr(before, name), getattr(after, name)
             audit.write(who, "setting", key=name, old=None if s.hidden else old, new=None if s.hidden else new,
                         reason=reason, undo={"was_set": name in stored, "was_chosen": name in chosen})
+        _tests_hear(fields_of(before, after), who, after)
         for name in new_chosen:
             if name not in chosen and _same(getattr(before, name), getattr(after, name)):
                 value = None if SETTINGS[name].hidden else getattr(after, name)
                 audit.write(who, "choice", key=name, old=value, new=value, reason=reason)
         return after
+
+
+def _tests_hear(names: list[str], who: audit.Who, after: Publishing) -> None:
+    """A changed setting that is being tested ends its test (publish/experiments.py)."""
+    if names:
+        from . import experiments
+
+        experiments.settings_changed(names, who, after)
 
 
 def fields_of(before: Publishing, after: Publishing) -> list[str]:
@@ -1018,6 +1037,7 @@ def undo(entry: dict, who: audit.Who) -> Publishing:
         _write(after, chosen)
         audit.write(who, "setting", key=name, old=entry["new"], new=getattr(after, name), undoes=entry["id"],
                     undo={"was_set": True, "was_chosen": was_chosen})
+        _tests_hear([name], who, after)
         return after
 
 

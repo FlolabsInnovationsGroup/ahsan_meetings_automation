@@ -18,6 +18,7 @@ if not os.environ.get("REQUIRE_REEL_MODEL"):  # CI sets it: there a missing part
 import cv2
 
 import slice.pipeline as sp
+from archive import edit_map
 from core.errors import RenderAssertError
 from core.models import ShortClip, Word
 from publish import settings as pub_settings
@@ -158,6 +159,12 @@ def test_a_reel_of_a_drawn_meeting(zoom, tmp_path, monkeypatch, style, area):
         # the spoken word is orange, only in the style that has it
         orange = (np.abs(band.astype(int) - (46, 87, 228)).sum(axis=2) < 60).sum()
         assert (orange > 150) == (style == "phrase_active_word"), (cue, orange)
+    # the map of the edit: the words on the first frame, the drawing, the cut and the card
+    parts = {p["kind"]: (p["start_s"], p["end_s"], p["label"]) for p in edit_map.of_short(result)}
+    talk = pytest.approx(result.speech_s, abs=0.01)
+    assert parts == {"body": (0.0, talk, None), "drawing": (0.0, talk, "list"), "hook_card": (0.0, talk, "Why it feels so quick"),
+                     "cut": (pytest.approx(result.joins[-1], abs=0.01),) * 2 + (None,),
+                     "end_card": (talk, pytest.approx(result.duration_s, abs=0.01), None)}
     # the sound: as loud as it was asked to be, and the checks have nothing to say
     assert found.measured["lufs"] == pytest.approx(-14.0, abs=1.0) and found.measured["peak_db"] < -1.0
     assert found.state == "pass", found.notes()
@@ -176,6 +183,15 @@ def test_the_older_looks_of_the_same_meeting(zoom, tmp_path, monkeypatch, style)
     if style == "new":
         assert found.measured["lufs"] == pytest.approx(-14.0, abs=1.0)
     assert not found.failed and found.state == "pass", found.notes()
+
+
+def test_without_a_hook_card_the_reel_goes_straight_into_the_talk(zoom, tmp_path, monkeypatch):
+    monkeypatch.setattr(speaker, "Cutter", ByColour)
+    result, found = _render(zoom, tmp_path, monkeypatch, "reel", hook_seconds=0)
+    assert result.style == "reel" and result.hook_text == "" and result.hook_s == 0 and not found.failed
+    assert "hook_card" not in {p["kind"] for p in edit_map.of_short(result)}
+    new, _ = _render(zoom, tmp_path, monkeypatch, "new", hook_seconds=1.5)
+    assert next(p for p in edit_map.of_short(new) if p["kind"] == "hook_card")["end_s"] == 1.5
 
 
 def test_a_reel_whose_recording_stops_falls_back_and_says_why(zoom, tmp_path, monkeypatch):

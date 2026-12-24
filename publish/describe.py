@@ -632,11 +632,18 @@ def _title_candidates(job: JobRecord, label: str | None = None) -> list[str]:
     return [f"{one_line(moment, room)} | {label} — {day}"]
 
 
+def _full_cfg(job: JobRecord) -> pub_settings.Publishing:
+    """The settings for this full video: it may be in a test of titles."""
+    from . import experiments
+
+    return experiments.cfg_of(job.job_id, "full", 0)
+
+
 def title_variants(job: JobRecord) -> set[str]:
     """Every title the full video of this job may carry, lower-cased, ignoring
     what is already posted. The autopilot's duplicate check compares these, so
     a repeat can't hide behind a changed team name."""
-    if pub_settings.current().title_style != "topic_first":
+    if _full_cfg(job).title_style != "topic_first":
         return {_title_meeting_date(job).lower()}
     # both the team-list name and the old name taken from the meeting's title,
     # so renaming a team can't dodge the duplicate-title hold
@@ -647,7 +654,7 @@ def title_variants(job: JobRecord) -> set[str]:
 def full_title(job: JobRecord) -> str:
     """The full video's title: "<a moment no Short or topic has> | FloLabs <Series> — <day>" (topic_first),
     or the meeting's name and day (meeting_date)."""
-    if pub_settings.current().title_style != "topic_first":
+    if _full_cfg(job).title_style != "topic_first":
         return _title_meeting_date(job)
     candidates = _title_candidates(job)
     if candidates:
@@ -1005,7 +1012,7 @@ def full_description(job: JobRecord) -> str:
     a short summary, then the chapters, then links and hashtags. The chapters
     are never cut; extras give way so the text, plus the shorts list run.py
     adds later, stays within YouTube's 5000 bytes."""
-    cfg = pub_settings.current()
+    cfg = _full_cfg(job)
     chapters = _redacted_chapters(_chapters_text(job))
     summary = "\n".join(_summary_lines(job)) if cfg.title_style == "topic_first" else ""
     tags = _hashtags(job, named_hashtags(job, "full")) if cfg.hashtags else ""

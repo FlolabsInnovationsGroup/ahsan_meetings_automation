@@ -961,6 +961,14 @@
           <div id="pubForm"></div>
         </div>
       </details>
+      <details class="side-section" id="testsSection">
+        <summary class="side-sub">Tests running <span class="side-count" id="testsCount"></span></summary>
+        <div class="retention pub-set history">
+          <p class="side-empty">A test makes half of the next videos one way and half another way, to see what works better. Another program, such as the Growth buddy, starts them when you allow it (under Publishing, "Other programs"). Changing the setting that is tested stops its test.</p>
+          <p class="side-empty" id="testsNote" role="status">Open to load.</p>
+          <div id="testsList"></div>
+        </div>
+      </details>
       <details class="side-section" id="auditSection">
         <summary class="side-sub">What changed</summary>
         <div class="retention pub-set history">
@@ -1029,6 +1037,7 @@
           </div>
           <p class="side-empty" id="viewsNote"></p>
           <div id="viewsBody"><p class="side-empty">Open to load.</p></div>
+          <div id="viewsMissing"></div>
           <div id="viewsBest" hidden></div>
           <div class="retention-row">
             <span class="side-empty" id="viewsPulled"></span>
@@ -2070,6 +2079,23 @@ function addLink(parent, href, text, opts = {}) {
   return a;
 }
 
+// What the finished video consists of: intro, opening (+ title card), meeting, outro; the
+// intro may come after the opening (job.intro_at_s).
+function finalNote(job) {
+  const offset = job.final_offset_s || 0;
+  const intro = job.intro_s || 0;
+  const opens = offset - intro > 0.01;
+  const wanted = job.opening || "highlights";
+  const parts = [intro > 0 ? "the intro" : "", opens ? (wanted === "best_moment" ? "its best moment" : "the highlights reel") : ""];
+  if ((job.intro_at_s || 0) > 0) parts.reverse();
+  return (offset > 0
+    ? `Opens with ${parts.filter(Boolean).join(" and ")}; the full meeting starts at ${clock(offset)}.`
+    : "The cleaned meeting.")
+    + (!opens && wanted === "highlights" ? " No highlights reel for this one." : "")
+    + ((job.outro_s || 0) > 0 ? " Ends with the outro." : "")
+    + (job.no_short_reason ? " " + job.no_short_reason : "");
+}
+
 // Everything the job delivered, from job.artifacts (only files that are ok
 // and still on disk get a player or a link; the zip always has them all).
 function renderResults(job) {
@@ -2084,17 +2110,7 @@ function renderResults(job) {
   } else {
     videoEl.style.display = "none";
   }
-  // final.mp4 = intro + highlights reel (+ title card) + meeting + outro
-  const offset = job.final_offset_s || 0;
-  const intro = job.intro_s || 0;
-  const reel = offset - intro > 0.01;
-  const opening = [intro > 0 ? "the intro" : "", reel ? "the highlights reel" : ""].filter(Boolean).join(" and ");
-  finalNoteEl.textContent = (offset > 0
-    ? `Opens with ${opening}; the full meeting starts at ${clock(offset)}.`
-    : "The cleaned meeting.")
-    + (reel ? "" : " No highlights reel for this one.")
-    + ((job.outro_s || 0) > 0 ? " Ends with the outro." : "")
-    + (job.no_short_reason ? " " + job.no_short_reason : "");
+  finalNoteEl.textContent = finalNote(job);
 
   resultActionsEl.textContent = "";
   if (job.bundle_path) addLink(resultActionsEl, `/jobs/${id}/bundle`, "Download everything (.zip)", { download: true, primary: true });
@@ -3407,8 +3423,9 @@ pubShow.addEventListener("change", () => {
 let lookView = "all";
 function lookPreview(views) {
   const box = sideEl("div", "look"), row = sideEl("div", "choice-row"), img = sideEl("img");
-  const said = sideEl("p", "pub-help", "A sample reel, as the saved settings make it. The shaded part is where an app puts its own buttons, " +
-    "name and text. TikTok and LinkedIn publish no exact numbers, so theirs is the strictest of the others.");
+  const help = "A sample reel, as the saved settings make it. The shaded part is where an app puts its own buttons, " +
+    "name and text. TikTok and LinkedIn publish no exact numbers, so theirs is the strictest of the others.";
+  const said = sideEl("p", "pub-help", help);
   row.setAttribute("role", "group"); row.setAttribute("aria-label", "What is shown over the sample reel");
   img.loading = "lazy"; img.width = 540; img.height = 960;
   const show = (view) => {
@@ -3424,7 +3441,7 @@ function lookPreview(views) {
     row.appendChild(btn);
   });
   img.addEventListener("error", () => { img.hidden = true; said.textContent = "The sample picture can't be drawn right now."; });
-  img.addEventListener("load", () => { img.hidden = false; });
+  img.addEventListener("load", () => { img.hidden = false; said.textContent = help; });
   show(views.find((view) => view.value === lookView) || views[0]);
   box.append(said, row, img);
   return box;
@@ -3568,6 +3585,7 @@ function settingsChanged(settings) {
     updatePublishButton();
   }
   if (choicesSection.open) loadChoices();
+  loadTests();
   if (auditSection.open) loadAudit();
 }
 
@@ -3673,6 +3691,7 @@ try { choicesSection.open = localStorage.getItem("hc_side_choicesSection") === "
 choicesSection.addEventListener("toggle", () => {
   try { localStorage.setItem("hc_side_choicesSection", choicesSection.open ? "open" : "closed"); } catch (e) { /* not important */ }
   if (choicesSection.open) loadChoices();
+  loadTests();
 });
 loadChoices(); // also closed: the summary says how many are waiting
 
@@ -3777,7 +3796,57 @@ function somethingChanged() {
   loadChoices();
   if (pubSection.open) loadPublishing();
   if (auditSection.open) loadAudit();
+  loadTests();
 }
+
+// --- Tests of settings (GET /tests): who started them, how far they are, and Stop ---
+const testsSection = document.getElementById("testsSection");
+
+function testRow(t) {
+  const row = sideEl("div", "side-row");
+  row.appendChild(sideEl("div", "what", `${t.what} (${t.videos})`));
+  t.sides.forEach((s) => row.appendChild(sideEl("div", "", `${s.side}: ${s.value}, ${s.count} video${s.count === 1 ? "" : "s"}`)));
+  row.appendChild(sideEl("div", "when", [
+    `started ${t.began} by ${t.by}`, t.running ? `until ${t.until} or ${t.most} videos` : t.state, t.kept && `kept: ${t.kept}`].filter(Boolean).join(" · ")));
+  if (t.why) row.appendChild(sideEl("div", "when", `Why: ${t.why}`));
+  if (t.running) {
+    const btn = sideButton(row, "Stop", async () => {
+      btn.disabled = true;
+      let said;
+      try { said = (await runAction("stop_test", { test: t.id })).result_text; } catch (e) { said = e.message; }
+      await loadTests(said);
+      if (auditSection.open) loadAudit();
+    });
+    btn.setAttribute("aria-label", `Stop the test: ${t.what}`);
+  }
+  return row;
+}
+
+async function loadTests(said) {
+  const note = document.getElementById("testsNote");
+  let tests;
+  try {
+    const res = await fetch("/tests");
+    if (!res.ok) throw new Error("Couldn't load the tests.");
+    tests = (await res.json()).tests;
+  } catch (e) { note.textContent = e.message; return; }
+  const running = tests.filter((t) => t.running);
+  document.getElementById("testsCount").textContent = running.length ? `· ${running.length}` : "";
+  const list = document.getElementById("testsList");
+  list.textContent = "";
+  running.forEach((t) => list.appendChild(testRow(t)));
+  const over = tests.filter((t) => !t.running);
+  if (over.length) list.appendChild(sideEl("p", "side-sub", "Earlier tests"));
+  over.slice(0, 10).forEach((t) => list.appendChild(testRow(t)));
+  note.textContent = said || (running.length ? "" : "No test runs now.");
+}
+
+try { testsSection.open = localStorage.getItem("hc_side_testsSection") === "open"; } catch (e) { /* closed */ }
+testsSection.addEventListener("toggle", () => {
+  try { localStorage.setItem("hc_side_testsSection", testsSection.open ? "open" : "closed"); } catch (e) { /* not important */ }
+  if (testsSection.open) loadTests();
+});
+loadTests(); // also closed: the summary says how many run
 
 // --- The strip: how things stand, and what needs a person (GET /overview) ---
 const stripNote = document.getElementById("stripNote");
@@ -5067,6 +5136,7 @@ urlInput.addEventListener("keydown", (e) => {
 
   function renderVideos(r, watch) {
     const heads = ["Video", "Format", "Team", "Public", "Views", "Total", "Likes", "Comments", "Short style"];
+    if (r.has_shown) heads.push("Shown", "Clicked %");
     if (watch) heads.push("Engaged", "Minutes", "Avg length", "Avg %", "Subs");
     const t = table(heads);
     r.videos.filter((v) => v.has_data).forEach((v) => {
@@ -5077,6 +5147,7 @@ urlInput.addEventListener("keydown", (e) => {
       const views = v.partial_since ? num(v.views) + " (since " + v.partial_since + ")" : num(v.views);
       const row = [link, FORMAT_WORDS[v.kind] || v.kind, v.team, v.goes_public || "", views, num(v.total_views),
         num(v.likes), num(v.comments), v.short_style || ""];
+      if (r.has_shown) row.push(v.shown ? num(v.shown.impressions) : "", v.shown && v.shown.ctr !== null ? String(v.shown.ctr) : "");
       if (watch) {
         const w = v.watch;
         row.push(w ? num(w.engaged_views) : "", w ? num(w.minutes_watched) : "", w ? mins(w.avg_view_duration_s) : "",
@@ -5113,6 +5184,15 @@ urlInput.addEventListener("keydown", (e) => {
       body.appendChild(sideEl("p", "side-empty",
         `Watch time in this period: ${num(r.watch.engaged_views)} engaged views, ${num(r.watch.minutes_watched)} minutes watched, ${num(r.watch.subs_gained)} subscribers gained.`));
     }
+    if (r.splits.length) {
+      body.appendChild(sideEl("p", "side-sub", "The whole channel in this period"));
+      const t = table(["Viewers and formats", "Views", "Engaged", "Minutes", "Subs"]);
+      r.splits.forEach((g) => addRow(t.tbody, [g.label, num(g.views), num(g.engaged_views), num(g.minutes_watched), num(g.subs_gained)]));
+      body.appendChild(t.wrap);
+    }
+    if (r.end_screens) {
+      body.appendChild(sideEl("p", "side-empty", `End screens were shown ${num(r.end_screens.shown)} times and clicked ${num(r.end_screens.clicks)} times.`));
+    }
     if (r.watch_status) body.appendChild(sideEl("p", "side-empty", r.watch_status));
     const rc = ytReconnectNote("analytics");
     if (rc) reconnect.appendChild(rc);
@@ -5134,6 +5214,27 @@ urlInput.addEventListener("keydown", (e) => {
     if (!res.ok) { body.textContent = detailText(data) || "Couldn't load the views."; return; }
     render(data);
     loadBest();
+    loadMissing();
+  }
+
+  // Which numbers of YouTube are missing, and why.
+  async function loadMissing() {
+    const box = document.getElementById("viewsMissing");
+    let data = {};
+    try {
+      const res = await fetch("/views/missing");
+      data = res.ok ? await res.json().catch(() => ({})) : {};
+    } catch (e) { data = {}; }
+    box.textContent = "";
+    const missing = data.missing || [];
+    if (missing.length) box.appendChild(sideEl("p", "side-sub", "What is missing, and why"));
+    missing.forEach((m) => {
+      const row = sideEl("div", "side-row");
+      m.what.forEach((name) => row.appendChild(sideEl("div", "what", name)));
+      row.appendChild(sideEl("div", "", m.why));
+      box.appendChild(row);
+    });
+    if (data.shown_since) box.appendChild(sideEl("p", "side-empty", `How often videos are shown is counted since ${data.shown_since}.`));
   }
 
   // "What does best": hidden unless the Rankings and suggestions setting is on.

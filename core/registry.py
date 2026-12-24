@@ -271,7 +271,8 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
                     ("new", "New"), ("classic", "Classic")),
            outside=True, test_values=("reel", "new"), aliases=("reel style", "look of the shorts", "reel look")),
         _s("shorts_hook_seconds", 1, "Hook card seconds",
-           "How long the on-screen hook shows, large, from the first frame; 0 = none (new style).",
+           "How long the on-screen hook shows, large, from the first frame; 0 = none. In the reel style it stays until the "
+           "first drawing changes, whatever the number, and 0 leaves it out.",
            low=0, high=5, unit="seconds", outside=True, test_values=(0, 2.5), aliases=("hook card", "opening card")),
         _s("shorts_top_text", 1, "Text at the top after the hook",
            "A small title at the top for the rest of the Short, or nothing (new style).",
@@ -828,6 +829,18 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
            "Engaged views, watch time and average view duration per video. Works after you reconnect YouTube with the analytics "
            "permission.",
            advanced=True, aliases=("watch time numbers",)),
+        _s("views_reach", 1, "How often videos are shown and clicked",
+           "Reads YouTube's daily bulk reports: how often the picture of each video was shown, and how many of those people "
+           "clicked. YouTube starts to write them when this is switched on for the first time, with the 30 days before.",
+           advanced=True, aliases=("impressions", "click rate", "times shown")),
+        _s("views_search_terms", 1, "Where viewers come from",
+           "The ways that led to each video (search, the Shorts feed, playlists ...), the words people had searched for, and "
+           "how many viewers are subscribers.",
+           advanced=True, aliases=("traffic sources", "search terms", "what people search for")),
+        _s("views_retention_days", 1, "Days after which the viewing curve is read",
+           "Up to 5 numbers from 0 to 90, separated by commas; 0 alone = never. The curve shows at which second people leave. "
+           "With 3, 7, 28 it is read when a video has been public for that many days.",
+           low=0, high=90, most=5, unit="days", advanced=True, aliases=("viewing curve", "retention", "where people leave")),
         _s("views_rankings", 2, "Rankings and suggestions",
            "Show which teams, topics, formats and Short styles do best. Turn on only after YouTube accepts the derived-metrics "
            "amendment.",

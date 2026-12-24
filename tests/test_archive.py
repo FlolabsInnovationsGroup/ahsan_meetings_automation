@@ -631,14 +631,19 @@ def _text(job_id="pub-1"):
         meeting = db.get(con, "meeting", job_id)
         return ([meeting["topics"], meeting["chapters"]]
                 + [r["excerpt"] for r in db.rows(con, "SELECT excerpt FROM reel WHERE job_id=?", job_id)]
-                + [v["description"] for v in db.rows(con, "SELECT description FROM video WHERE job_id=?", job_id)])
+                + [v["description"] for v in db.rows(con, "SELECT description FROM video WHERE job_id=?", job_id)]
+                + [v["edit_map"] for v in db.rows(con, "SELECT edit_map FROM video WHERE job_id=?", job_id)])
 
 
 def _with_words(job_id="pub-1", **changes):
     """A word every second, so that every Short has some."""
     job = _job(job_id, **changes)
-    (get_settings().jobs_dir / job_id / "transcript.json").write_text(json.dumps(
+    folder = get_settings().jobs_dir / job_id
+    (folder / "transcript.json").write_text(json.dumps(
         [{"word": f"w{at}", "start": at, "end": at + 0.5} for at in range(3600)]))
+    manifest = json.loads((folder / "manifest.json").read_text())
+    manifest["shorts"][0]["edit_map"] = [{"kind": "chapter", "start_s": 0, "end_s": 9, "label": "What was said"}]
+    (folder / "manifest.json").write_text(json.dumps(manifest))
     return job
 
 
@@ -655,12 +660,13 @@ def test_a_meeting_put_on_the_never_post_list_loses_its_text_and_gets_it_back_wi
     job = _with_words("pub-1", title="Gadget Lab Meeting")
     keep.uploaded(job, "full", None, "What we talked about")
     assert _reel()["excerpt"] and "What we talked about" in _text()
+    assert "What was said" in str(_text()[-3:])  # the map of the edit holds the chapters' titles
     list_only(["gadget lab"])
     upkeep.run()
     assert not any(_text())
     list_only(["something else"])
     upkeep.run()
-    assert _reel()["excerpt"] and _text()[0]
+    assert _reel()["excerpt"] and _text()[0] and "What was said" in str(_text())
 
 
 def test_the_words_of_a_short_thrown_away_by_hand_go_with_it(client):

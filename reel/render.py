@@ -17,7 +17,7 @@ import tempfile
 import time
 import wave
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -127,12 +127,13 @@ def join(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
 
 
 def timeline(board: Storyboard, audio_flac: Path, media: MediaInfo, silences, look, words: list[Word] = (), *,
-             private=(), most_s: float = math.inf) -> Timeline:
+             word_times: dict | None = None, private=(), most_s: float = math.inf) -> Timeline:
     """What the reel keeps, with its pauses shortened and no more cuts than the owner wants (`words`,
-    `private` and `most_s`: see fewer_cuts)."""
+    `word_times`, `private` and `most_s`: see fewer_cuts)."""
     from slice.pipeline import _pause_spans  # late: that module imports this one
 
     spans: list[tuple[int, int]] = []
+    quiet = list(silences.ranges) if silences is not None else []
     for a, b in board.keep:
         s = min(max(0, to_frame(a, media.fps)), media.total_frames - 1)
         e = min(max(s + 1, to_frame(b, media.fps)), media.total_frames)
@@ -144,30 +145,44 @@ def timeline(board: Storyboard, audio_flac: Path, media: MediaInfo, silences, lo
                 if is_fatal(exc):
                     raise
                 logger.warning("reel: pauses left in (%s: %s)", type(exc).__name__, exc)
+        quiet += [(float(x[1] / media.fps), float(y[0] / media.fps)) for x, y in itertools.pairwise(piece)]
         spans += piece
-    return Timeline(fewer_cuts(join(spans), media.fps, look.max_cuts_per_10s, words, private=private, most_s=most_s),
-                    media.fps)
+    return Timeline(fewer_cuts(join(spans), media.fps, look.max_cuts_per_10s, words, word_times=word_times, quiet=quiet,
+                               private=private, most_s=most_s), media.fps)
 
 
-def fewer_cuts(spans: list[tuple[int, int]], fps: Fraction, most: int, words: list[Word] = (), *, private=(),
-               most_s: float = math.inf, longest_pause_s: float | None = None) -> list[tuple[int, int]]:
+def fewer_cuts(spans: list[tuple[int, int]], fps: Fraction, most: int, words: list[Word] = (), *,
+               word_times: dict | None = None, quiet=(), private=(), most_s: float = math.inf,
+               longest_pause_s: float | None = None) -> list[tuple[int, int]]:
     """The spans with at most `most` cuts in any 10 seconds: above that the shortest pieces that
     were cut out are put back. Never one that holds something private, that makes the reel longer
-    than `most_s`, or a pause so long that the checks would call it a fault (`longest_pause_s`);
-    then a cut more than wanted stays."""
+    than `most_s`, or with a pause in it so long that the checks would call it a fault
+    (`longest_pause_s`); then a cut more than wanted stays. `words` are whole lines, `word_times` the
+    times of the words in them (slice.align). `quiet`: the measured pauses; a word whose time is only
+    a guess may lie in one."""
     if longest_pause_s is None:
         from publish.settings import current as publishing
 
         longest_pause_s = publishing().check_gap_s - PAUSE_MARGIN_S
     spans, rate = list(spans), float(fps)
+    said = [(s, e) for _, _, s, e in timed_words(words, word_times, spans[0][0] / rate, spans[-1][1] / rate)
+            if not any(x < (s + e) / 2 < y for x, y in quiet)] if len(spans) > 1 else []
+
+    def longest_pause(a: float, b: float) -> float:
+        """The longest time without a word when the piece a-b is back. Half of what a shortened pause
+        keeps stands on each side of the cut."""
+        longest, last = 0.0, a - KEPT_PAUSE_S / 2
+        for s, e in said:
+            if s < b and a < e:
+                longest, last = max(longest, s - last), max(last, min(e, b))
+        return max(longest, b + KEPT_PAUSE_S / 2 - last)
 
     def may_go_back(k: int) -> bool:
         a, b = spans[k][1] / rate, spans[k + 1][0] / rate
         length = sum(e - s for s, e in spans) / rate
         if length + b - a > most_s or any(x < b and a < y for x, y in private):
             return False
-        # half of what a shortened pause keeps stands on each side of the cut
-        return b - a <= longest_pause_s - KEPT_PAUSE_S or any(a < (w.start + w.end) / 2 < b for w in words)
+        return longest_pause(a, b) <= longest_pause_s + 1e-6
 
     k = 0
     while k + most < len(spans) - 1:
@@ -630,9 +645,12 @@ class _Composer:
         ends, takes = self.tl.seconds, self.look.takeaway_s
         if self.board.takeaway and takes and t >= ends - takes:
             return self.board.takeaway, ends - takes
-        if self.board.hook and not board_start and t < max(3.0, self._first_ends()):
+        if self.board.hook and not board_start and t < self.hook_ends():
             return self.board.hook, -1.0
         return "", 0.0
+
+    def hook_ends(self) -> float:
+        return max(3.0, self._first_ends())
 
     def _first_ends(self) -> float:
         return self.starts[1] if len(self.starts) > 1 else self.tl.seconds
@@ -680,10 +698,13 @@ def render_reel(
     if (width, height) != (W, H):
         raise ValueError("a reel is 1080 x 1920")
     began = time.monotonic()
+    if look.hook_seconds <= 0:  # the owner wants to go straight into the talk
+        storyboard = replace(storyboard, hook="")
     work_dir.mkdir(parents=True, exist_ok=True)
     try:
         fps = media.fps
-        tl = timeline(storyboard, audio_flac, media, silences, look, words, private=private, most_s=most_s)
+        tl = timeline(storyboard, audio_flac, media, silences, look, words, word_times=word_times, private=private,
+                      most_s=most_s)
         card_frames = max(1, round(look.end_card_seconds * float(fps))) if look.end_card and look.end_card_seconds else 0
         card = None
         if card_frames:
@@ -772,7 +793,9 @@ def render_reel(
             gain_db=gain, hook_text=storyboard.hook, look=look.as_dict(), analysis_s=round(found, 2),
             trimmed_s=round(max(0.0, clip.end - clip.start - tl.seconds), 3),
             speech_s=tl.seconds if card_frames else None, said=" ".join(q.text for q in cues), cues=cues,
-            joins=_joins(tl.spans, fps), boards=[b.kind for b in compose.boards])
+            joins=_joins(tl.spans, fps), boards=[b.kind for b in compose.boards],
+            drawings=[(b.kind, round(at, 3)) for b, at in zip(compose.boards, compose.starts, strict=True)],
+            hook_s=min(compose.hook_ends(), tl.seconds) if storyboard.hook else 0.0)
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 

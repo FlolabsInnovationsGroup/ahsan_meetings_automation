@@ -29,23 +29,23 @@ def record_upload(item, upload, job=None) -> None:
         video_id = getattr(upload, "video_id", None)
         if not video_id:
             return
-        from publish import series
-        from publish import settings as publishing_settings
+        from publish import experiments, series
 
         topic = getattr(item, "topic", None) or getattr(item, "meeting", None)
         row = series.lookup(topic)
-        kind = getattr(item, "kind", None)
+        kind, job_id = getattr(item, "kind", None), _text(getattr(item, "job_id", None))
+        video = (job_id or "", kind or "", getattr(item, "index", None))
         fields = {
             "ours": 1,
             "kind": kind if kind in db.KINDS else "other",
             "source": _text(getattr(item, "source", None)),
-            "job_id": _text(getattr(item, "job_id", None)),
+            "job_id": job_id,
             "meeting": _text(getattr(item, "meeting", None)),
             "series_key": row.key if row else (series.series_key(topic) or None),
             "series_label": row.label if row else None,
             "category": _text(getattr(item, "category", None)),
             "title": _text(getattr(upload, "title", None)),
-            "title_style": publishing_settings.current().title_style,
+            "title_style": experiments.cfg_of(*video).title_style,
             "short_style": _text(getattr(item, "style", None)),
             "layout": _text(getattr(item, "layout", None)),
             "stands_alone": _number(getattr(item, "stands_alone", None)),
@@ -53,6 +53,7 @@ def record_upload(item, upload, job=None) -> None:
             "published_at": _text(getattr(upload, "posted_at", None)),
             "publish_at": _text(getattr(upload, "publish_at", None)),
             "privacy": _text(getattr(upload, "privacy", None)),
+            **experiments.columns(*video),
         }
         with db.connect() as con:
             db.upsert_video(con, video_id, **fields)

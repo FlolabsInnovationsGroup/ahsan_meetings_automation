@@ -12,7 +12,7 @@ from archive import db, ratings
 from archive import keep as archive_keep
 from costs import budget
 from costs import db as cost_db
-from publish import schedule
+from publish import experiments, schedule
 
 from . import names, stats
 from .kit.console import Report
@@ -126,6 +126,17 @@ def quality(days: int | None, _platform: str | None) -> dict:
                    "No video was checked in this time.", days, cards, bool(seen), _private(hidden))
 
 
+def tests(_days: int | None, _platform: str | None) -> dict:
+    """Which settings are tried with two values, and how many videos each side has. Who does better is
+    judged by the program that started the test."""
+    found = experiments.views()
+    running = sum(t["running"] for t in found)
+    text = f"{_s(running, 'test')} {'runs' if running == 1 else 'run'} now." if running else "No test runs now."
+    return _answer("The tests of settings", text, None, [table(["What", "Videos", "Side A", "Side B", "State", "Until", "Started by"], [
+        [t["what"], t["videos"], *(f"{s['value']} ({s['count']})" for s in t["sides"]), t["state"], t["until"], t["by"]]
+        for t in found])] if found else [], bool(found))
+
+
 def _limit(scope: dict) -> float | str:
     """A limit of $0 is one too: then nothing may be spent."""
     return "no limit" if scope["limit_usd"] is None else scope["limit_usd"]
@@ -176,4 +187,5 @@ def reports() -> list[Report]:
         Report("videos", "The videos on YouTube", "The videos that went public, with their views.", videos, ("days",)),
         Report("quality", "How good the videos are", "What the checks found, and how you rated the reels.", quality, ("days",)),
         Report("ai_cost", "What the AI cost", "Dollars by day and by what they were for, against the limits.", ai_cost, ("days",)),
+        Report("tests", "The tests of settings", "Settings that are tried with two values, with how many videos each side has.", tests),
     ]

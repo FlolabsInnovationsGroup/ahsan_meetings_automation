@@ -353,6 +353,7 @@ def _settle(video_id: str, video_kind: str, result: str) -> None:
     if not video_id or video_kind == "short":
         return
     from analytics import record
+    from publish import experiments
 
     last = None
     for old in files.read_jsonl(_experiments_path()):
@@ -363,6 +364,7 @@ def _settle(video_id: str, video_kind: str, result: str) -> None:
     files.append_jsonl(_experiments_path(), {
         "at": files.now_iso(), "video_id": video_id, "feature": "thumbnail", "arm": result})
     record.set_arm(video_id, "thumbnail", result)
+    experiments.picture(video_id, ours=result == "custom")
 
 
 # ---------------------------------------------------------------- the builder
@@ -711,7 +713,11 @@ def _last_arm(video_id: str) -> str | None:
 
 def _wants_ours(upload, cfg) -> bool:
     """Whether this posted video should carry our thumbnail: every one under
-    'custom'; under 'test' the ones in the custom arm; none when it is off."""
+    'custom'; under 'test' the ones in the custom arm; none when it is off.
+    A video in a test (publish/experiments.py) has a choice of its own."""
+    from publish import experiments
+
+    cfg = experiments.cfg_of(upload.job_id or "", upload.kind, upload.index, cfg)
     if cfg.thumbnail_mode == "custom":
         return True
     if cfg.thumbnail_mode == "test":
@@ -796,8 +802,6 @@ def sweep_missing() -> bool:
     from publish import settings as publishing_settings
 
     cfg = publishing_settings.current()
-    if cfg.thumbnail_mode == "off":
-        return True
     made = 0
     for upload in get_ledger().posted():
         if made >= SWEEP_PER_DAY:

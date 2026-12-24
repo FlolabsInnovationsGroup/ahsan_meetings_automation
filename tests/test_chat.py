@@ -20,6 +20,7 @@ from tests.console_house import NEW, OWNER, PRIVATE, House
 from tests.never_post_list import FROM_THE_PAGE
 from tests.test_buddy import PREFIX, client, hub, rt  # noqa: F401  (fixtures)
 from tests.test_budget import spend
+from tests.test_experiments import begin
 
 EVALS = Path(__file__).resolve().parent.parent / "evals"
 KEY = "test-key-of-nobody"
@@ -88,6 +89,8 @@ def test_a_sentence_ends_as_it_should(case, house, talk):
     want = case["expect"]
     if case.get("paused"):
         house.world.engine.set_paused(True)
+    if case.get("test"):
+        begin()
     before = publishing.current()
     said = talk.say(case["say"], *([[(a["tool"], a["input"]) for a in case["asks"]]] if case["asks"] else []), "Here it is.")
     sent = talk.claude.sent

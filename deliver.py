@@ -31,6 +31,7 @@ from datetime import UTC, datetime
 from fractions import Fraction
 from pathlib import Path
 
+from archive import edit_map
 from archive import keep as archive_keep
 from bundle.package import fill_file_info, sha256_file, write_bundle, write_manifest
 from core.config import get_settings
@@ -45,6 +46,7 @@ from decide.pricing import estimate_cost_usd
 from decide.prompts import RERANK_PROMPT_VERSION
 from outputs import RenderInputs, RenderOutputs, render_outputs
 from publish import settings as publishing_settings
+from publish.experiments import LONG, TOPIC, JobTests
 from quality import videos as checks
 from quality.report import OFF, Report, worst
 from reel.critic import PROMPT_VERSION as CRITIC_PROMPT_VERSION
@@ -112,6 +114,7 @@ def deliver(job: JobRecord, update: Callable[[JobRecord], None], inp: DeliverInp
     job.output_video_path = str(out.final_path)
     job.final_offset_s = round(out.final_offset_s, 6)
     job.intro_s, job.outro_s = round(out.intro_s, 6), round(out.outro_s, 6)
+    job.opening, job.intro_at_s = inp.render.opening, round(out.intro_at_s, 6)
     for name, secs in out.timings.items():
         job.stage_timings[f"render_{name}"] = secs
     _write_json(job_dir / "render_manifest.json", {
@@ -181,8 +184,8 @@ def deliver(job: JobRecord, update: Callable[[JobRecord], None], inp: DeliverInp
             *(t for r in out.shorts for t in (r.clip.title, r.hook_text, r.said or clip_text(words, r.clip.start, r.clip.end))),
             *(t for row in topics for t in (row["title"], row["hook"])), *(c.title for c in chapter_list),
             *(row[3] for row in moments)])
-        _thumbnails(job, job_dir, inp.render.source, out, moments, shorts_rows, reel=inp.reel)
-        _topic_thumbnails(job, job_dir, inp.render.source, topics)
+        _thumbnails(job, job_dir, inp.render.source, out, moments, shorts_rows, reel=inp.reel, tests=inp.render.tests)
+        _topic_thumbnails(job, job_dir, inp.render.source, topics, inp.render.tests)
 
         if settings.report_enabled:
             try:
@@ -238,7 +241,7 @@ def deliver(job: JobRecord, update: Callable[[JobRecord], None], inp: DeliverInp
         free = shutil.disk_usage(job_dir).free
         if free < needed:
             raise InsufficientDisk(f"only {free / 1024**3:.1f} GiB free, the bundle needs {needed / 1024**3:.1f} GiB")
-        manifest = _manifest(job, inp, out, moments, shorts_rows, entries, topics)
+        manifest = _manifest(job, inp, out, moments, shorts_rows, entries, topics, chapter_list)
         write_manifest(job_dir / "manifest.json", manifest)
         bundle = write_bundle(job_dir, job.artifacts, job_dir / "bundle.zip", extra=["manifest.json"])
         info = ArtifactInfo(path="manifest.json", kind="json", mandatory=True)
@@ -400,7 +403,7 @@ def shorts_manifest_rows(shorts_rows, clips, words: list[Word], results=None,
                    quality_state=r.quality_state or None, quality_notes=list(r.quality_notes),
                    own_score=(own_scores or {}).get(r.clip.moment_id), critic=r.critic or None,
                    checks=r.checks or None, boards=list(r.boards), fell_back=r.fell_back or None,
-                   render_s_per_s=_per_second(r.render_s, r.duration_s))
+                   render_s_per_s=_per_second(r.render_s, r.duration_s), edit_map=edit_map.of_short(r))
     return rows
 
 
@@ -414,7 +417,7 @@ def _final_render_s(timings: dict[str, float]) -> float:
 
 
 def _manifest(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, highlights, shorts_rows, entries,
-              topics: list[dict] | None = None) -> dict:
+              topics: list[dict] | None = None, chapters: list | None = None) -> dict:
     media = inp.render.media
     removed = inp.render.removed
     return {
@@ -438,7 +441,7 @@ def _manifest(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, highlights
                   "cleaned_s": round(out.cleaned.measured_duration_s or 0.0, 3),
                   "outro_file": out.outro_name or None, "outro_s": round(out.outro_s, 3),
                   "quality_state": job.quality_state or None, "quality_notes": list(job.quality_notes),
-                  "checks": out.quality.as_dict(),
+                  "checks": out.quality.as_dict(), "edit_map": edit_map.of_full(out, chapters or []),
                   "render_s_per_s": _per_second(_final_render_s(out.timings), out.final_duration_s)},
         "artifacts": {name: a.model_dump(exclude={"on_disk"}) for name, a in job.artifacts.items()},
         # a moment without a time in the final video is not at its start (setting full_opening)
@@ -529,7 +532,7 @@ def _write_json(path: Path, data) -> None:
 
 # ---------------------------------------------------------------- thumbnails
 def _thumbnails(job: JobRecord, job_dir: Path, source, out: RenderOutputs, highlights, shorts_rows,
-                reel: list[Moment] | None = None) -> None:
+                reel: list[Moment] | None = None, tests: JobTests | None = None) -> None:
     """Clean base frames (no text) for the full video's thumbnail candidates and
     each Short, cut while the source is still on disk; the upload-time step puts
     the words on them. Never fails the job."""
@@ -539,7 +542,7 @@ def _thumbnails(job: JobRecord, job_dir: Path, source, out: RenderOutputs, highl
     try:
         # a re-render must never leave the previous run's frames behind
         shutil.rmtree(job_dir / tf.THUMBS_DIR, ignore_errors=True)
-        cfg = publishing()
+        cfg = (tests or JobTests()).cfg(LONG, 0, publishing())
         if cfg.thumbnail_mode == "off" and not cfg.thumbnail_shorts:
             return
         with _stage(job, "thumbnails"):
@@ -670,15 +673,26 @@ def _topic_cuts(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, chapters
         if series.tier_for_job(job) != "public":
             return []
         with _stage(job, "render_topic"):
-            cuts = pick_cuts(out.cleaned, chapters, inp.moments, cfg, segments=inp.segments)
+            tests = inp.render.tests
+
+            def opening_of(number: int, both: bool) -> str:
+                tests.give(TOPIC, number, lambda key: key != "reel_opening" or both)
+                return tests.cfg(TOPIC, number, cfg).reel_opening
+
+            cuts = pick_cuts(out.cleaned, chapters, inp.moments, cfg, segments=inp.segments, opening_of=opening_of)
             for cut in cuts:
                 _to_quiet_spots(cut, inp.render)
             for cut in cuts:  # the opening is cut from the recording itself: it stops at a private line
                 window = privacy.clear_of(*cut.open_span, inp.render.private) if cut.open_span else None
                 if window != cut.open_span:
                     cut.open_span = window if window and window[1] - window[0] >= OPEN_MIN_S else None
+            if not cfg.topic_cold_open:  # then none was asked about above
+                for cut in cuts:
+                    tests.give(TOPIC, cut.index + 1, lambda key: key != "reel_opening")
             rows = [_one_topic_cut(job, inp, out, cut, chapters, clean_words, update) for cut in cuts]
-            return [row for row in rows if row is not None]
+            made = [row for row in rows if row is not None]
+            tests.after_topics(made)
+            return made
     except Exception as exc:
         if is_fatal(exc):
             raise
@@ -806,6 +820,10 @@ def _one_topic_cut(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, cut, 
     state = worst(checks.long_state(found, cfg), "warn" if dropped else "")
     checks.decided(job_dir, name, found, state)
     best = cut.best
+    # the chapters inside the cut, with times from the start of the topic itself
+    # (the video has the cold open and the card first: add open_s + card_s)
+    inside = [{"t": round(c.start - cut.cleaned_start_s, 3), "title": c.title}
+              for c in sorted(chapters, key=lambda c: c.start) if cut.cleaned_start_s <= c.start < cut.cleaned_end_s]
     return {
         "file": name,
         "source_start": round(start_s, 3), "source_end": round(end_s, 3),
@@ -813,11 +831,7 @@ def _one_topic_cut(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, cut, 
         "duration_s": round(result.duration_s, 3),
         "open_s": round(result.open_s, 3), "card_s": round(result.card_s, 3),
         "title": cut.title, "card_title": card_title, "hook": cut.hook, "screen_hook": best.screen_hook,
-        # the chapters inside the cut, with times from the start of the topic itself
-        # (the video has the cold open and the card first: add open_s + card_s)
-        "chapters": [{"t": round(c.start - cut.cleaned_start_s, 3), "title": c.title}
-                     for c in sorted(chapters, key=lambda c: c.start)
-                     if cut.cleaned_start_s <= c.start < cut.cleaned_end_s],
+        "chapters": inside, "edit_map": edit_map.of_topic(result, inside),
         "best_score": round(float(cut.score_tuple[0]), 3),
         "own_score": best.raw_score,
         "stands_alone": best.stands_alone,
@@ -845,7 +859,7 @@ def _second_opinion(render: RenderInputs, cut, number: int, text: str, clean_wor
     return render.critic.topic(number, cut.title, opening, first or text[:900]).as_dict()
 
 
-def _topic_thumbnails(job: JobRecord, job_dir: Path, source, topics: list[dict]) -> None:
+def _topic_thumbnails(job: JobRecord, job_dir: Path, source, topics: list[dict], tests: JobTests | None = None) -> None:
     """The base frame for each topic cut (thumbnails/base_topic_NN.jpg) and its
     row in thumbs.json; the upload-time step puts the words on it. Never fails
     the job."""
@@ -859,7 +873,7 @@ def _topic_thumbnails(job: JobRecord, job_dir: Path, source, topics: list[dict])
 
     try:
         cfg = publishing()
-        if cfg.thumbnail_mode == "off":
+        if all((tests or JobTests()).cfg(TOPIC, n, cfg).thumbnail_mode == "off" for n in range(1, len(topics) + 1)):
             return
         with _stage(job, "topic_thumbnails"):
             header = probe_header(Path(source))

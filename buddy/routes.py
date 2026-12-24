@@ -17,10 +17,11 @@ from api import changes
 from archive import keep as archive_keep
 from autopilot import notes as ai_notes_store
 from ledger.audit import Who
+from publish import experiments
 from publish import settings as publishing
 from reels import shelf
 
-from . import chatbot, outside_settings, reels, repeats, signing, stats
+from . import chatbot, outside_settings, outside_tests, reels, repeats, signing, stats
 from .console import console
 from .errors import BuddyError, error_body
 from .paging import CURSOR_MOST
@@ -173,10 +174,10 @@ def _list_meetings(args: dict, _claims: dict) -> dict:
     return _listed("meetings", stats.list_meetings(**_paged(args, 200)))
 
 
-def _day(args: dict) -> None:
+def _day(args: dict) -> str | None:
     raw = _text(args, "since", 64)
     try:
-        date.fromisoformat(raw or "2000-01-01")
+        return date.fromisoformat(raw).isoformat() if raw else None
     except ValueError as exc:
         raise BuddyError("INVALID_INPUT", "since must be a date such as 2026-12-01.") from exc
 
@@ -185,8 +186,7 @@ def _get_video_days(args: dict, _claims: dict) -> dict:
     ids = args.get("video_ids")
     if not isinstance(ids, list) or not 1 <= len(ids) <= 50 or not all(isinstance(i, str) for i in ids):
         raise BuddyError("INVALID_INPUT", "video_ids must be a list of 1 to 50 video ids.")
-    _day(args)
-    return stats.get_video_days()
+    return stats.get_video_days(ids, _day(args))
 
 
 def _get_video_detail(args: dict, _claims: dict) -> dict:
@@ -194,9 +194,8 @@ def _get_video_detail(args: dict, _claims: dict) -> dict:
 
 
 def _list_search_terms(args: dict, _claims: dict) -> dict:
-    _paged(args, 100)
-    _day(args)
-    return stats.list_search_terms()
+    page = _paged(args, 100)
+    return stats.list_search_terms(_day(args), page["limit"], page["cursor"])
 
 
 def _caller(claims: dict) -> str:
@@ -249,14 +248,30 @@ def _apply_setting(args: dict, claims: dict) -> dict:
         map_key=_text(args, "map_key", 200), expected={"value": args["expected_old"]} if "expected_old" in args else None)
 
 
+def _start_experiment(args: dict, claims: dict) -> dict:
+    for name in ("experiment_id", "key", "design"):
+        _text(args, name, 200, required=True)
+    return outside_tests.start(args, caller=_caller(claims), reason=_text(args, "reason", 500, required=True),
+                               source=_text(args, "source", 64, required=True))
+
+
+def _stop_experiment(args: dict, claims: dict) -> dict:
+    if "keep" not in args:
+        raise BuddyError("INVALID_INPUT", "keep is required (A, B or null).")
+    return outside_tests.stop(_text(args, "experiment_id", 64, required=True), args["keep"], caller=_caller(claims),
+                              reason=_text(args, "reason", 500, required=True))
+
+
 TOOLS = {
     "list_reels": _list_reels, "get_reel": _get_reel, "check_reel": _check_reel,
     "list_video_stats": _list_video_stats, "get_channel_stats": _get_channel_stats, "list_meetings": _list_meetings,
     "get_video_days": _get_video_days, "get_video_detail": _get_video_detail, "list_search_terms": _list_search_terms,
     "add_ai_note": _add_note, "remove_ai_note": _remove_note, "list_ai_notes": _list_notes,
-    "list_settings": _list_settings, "apply_setting": _apply_setting, "chat": lambda args, claims: {},
+    "list_settings": _list_settings, "apply_setting": _apply_setting,
+    "start_experiment": _start_experiment, "stop_experiment": _stop_experiment,
+    "list_experiments": lambda args, claims: {"experiments": experiments.listed()}, "chat": lambda args, claims: {},
 }
-CHANGES = ("add_ai_note", "remove_ai_note", "apply_setting")  # done once, however often the same call arrives
+CHANGES = ("add_ai_note", "remove_ai_note", "apply_setting", "start_experiment", "stop_experiment")  # done once, however often the same call arrives
 
 
 @router.get("/jobs/{job_id}")

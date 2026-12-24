@@ -230,9 +230,11 @@ def pull_stats(service=None) -> dict:
     watch_status = ""
     if ok:
         try:
-            from . import yta
+            from . import reach, retention, yta
 
             watch_status = yta.pull_daily().get("status", "")
+            for part in (yta.pull_where, retention.pull, reach.pull):  # each says in its status what went wrong
+                part()
         except Exception:
             logger.exception("views: the watch-time pull could not start")
     return {"ok": ok, "calls": run.calls, "units": run.units, "videos": videos, "error": error,
@@ -241,7 +243,7 @@ def pull_stats(service=None) -> dict:
 
 def purge_if_stale(connected: bool | None = None) -> bool:
     """No successful pull for 30 days, or YouTube disconnected for 30 days:
-    delete every row (the API data policy). Also records that YouTube is
+    delete everything that came from YouTube (the API data policy). Also records that YouTube is
     connected now. Returns True when it deleted. Never raises."""
     try:
         if connected is None:

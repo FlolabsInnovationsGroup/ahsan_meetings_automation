@@ -256,6 +256,59 @@ def test_what_is_private_never_comes_back_and_neither_does_a_long_silence():
     assert render.fewer_cuts(spans, FPS, 1, [], longest_pause_s=0.9) == spans
 
 
+def _lines_of_words(*lines):
+    """(transcript lines, the time of each of their words) from [(word, start, end), ...] per line."""
+    items = [Word(word=" ".join(w for w, _, _ in line), start=line[0][1], end=line[-1][2], speaker="Maya") for line in lines]
+    return items, {id(item): [(a, b) for _, a, b in line] for item, line in zip(items, lines, strict=True)}
+
+
+def _spoken(a, b, step=0.3):
+    n = round((b - a) / step)
+    return [(f"w{k}", a + k * step, a + (k + 1) * step - 0.05) for k in range(n)]
+
+
+def _frames(*seconds):
+    return [(round(a * 25), round(b * 25)) for a, b in seconds]
+
+
+def test_a_pause_in_the_middle_of_a_line_stays_out_and_a_spoken_aside_goes_back():
+    # one line, 10 to 18, that is silent around its middle; then three asides the plan left out, inside longer lines
+    lines, times = _lines_of_words(_spoken(10.0, 13.2) + _spoken(14.8, 18.0), _spoken(18.0, 23.1), _spoken(23.1, 28.2))
+    spans = _frames((10.0, 13.28), (14.72, 16.0), (17.2, 18.8), (20.0, 21.6), (22.8, 28.0))
+    got = render.fewer_cuts(spans, FPS, 3, lines, word_times=times, longest_pause_s=1.1)
+    assert len(got) == 4 and spans[0] == got[0] and got[1][0] == spans[1][0]
+    # also when more has to go back than may
+    assert render.fewer_cuts(spans, FPS, 0, lines, word_times=times, longest_pause_s=1.1) == [spans[0], (spans[1][0], spans[-1][1])]
+
+
+def test_one_word_and_two_seconds_of_thinking_stay_out():
+    said = [*_spoken(8.0, 12.0), ("Um", 12.0, 12.3), *_spoken(14.0, 26.0)]
+    spans = _frames((8.0, 12.0), (14.0, 15.5), (17.9, 19.4), (21.8, 26.0))  # the piece with "Um" is the shortest
+    for lines, times in (_lines_of_words(said), _lines_of_words(*([word] for word in said))):  # one line, or one per word
+        got = render.fewer_cuts(spans, FPS, 2, lines, word_times=times, longest_pause_s=1.1)
+        assert len(got) == 3 and got[0] == spans[0]
+
+
+def test_a_measured_pause_is_a_pause_also_where_the_word_times_are_a_guess(monkeypatch):
+    """A line the aligner could not place has its words spread over the pause in it."""
+    from slice import pipeline as slicing
+    from slice.silence import SilenceMap
+
+    line = Word(word=" ".join(["word"] * 24), start=10.0, end=18.0, speaker="Maya")
+    look = SimpleNamespace(trim_pauses=True, max_pause_s=1.0, max_cuts_per_10s=0)
+    media = SimpleNamespace(fps=FPS, total_frames=1000)
+    pauses = SilenceMap(ranges=[(13.2, 14.8)])
+    kept = render.timeline(Storyboard([(10.0, 16.0), (17.2, 18.0)]), None, media, pauses, look, [line], word_times={}).spans
+    assert kept == _frames((10.0, 13.28), (14.72, 18.0))  # the aside is back, the pause is not
+    # a pause inside what the plan left out counts as well
+    kept = render.timeline(Storyboard([(10.0, 13.0), (15.0, 18.0)]), None, media, pauses, look, [line], word_times={}).spans
+    assert kept == _frames((10.0, 13.0), (15.0, 18.0))
+    # shorter pauses are measured in the sound itself
+    monkeypatch.setattr(slicing, "_pauses", lambda *a: [(13.2, 14.8)])
+    kept = render.timeline(Storyboard([(10.0, 18.0)]), None, media, SilenceMap(), look, [line], word_times={}).spans
+    assert kept == _frames((10.0, 13.28), (14.72, 18.0))
+
+
 class _Shape:
     """The cut-out: whoever isn't grey."""
 

@@ -8,6 +8,8 @@ from fastapi.testclient import TestClient
 from analytics import db, report
 from costs.db import local_day
 
+YTA = "video_id, day, engaged_views, views, minutes_watched, avg_view_duration_s, avg_view_pct, subs_gained"
+
 
 def _ago(n: int) -> str:
     return (date.fromisoformat(local_day()) - timedelta(days=n)).isoformat()
@@ -112,11 +114,27 @@ def test_watch_time_sums_for_the_window_only():
     _snap("w1", 0, 10)
     with db.connect() as con:
         for ago, ev, mins in ((1, 5, 10.0), (2, 3, 6.0), (20, 99, 99.0)):
-            con.execute("INSERT INTO yta_daily VALUES (?,?,?,?,?,?,?,?)", ("w1", _ago(ago), ev, ev, mins, 60.0, 50.0, 1))
+            con.execute(f"INSERT INTO yta_daily ({YTA}) VALUES (?,?,?,?,?,?,?,?)", ("w1", _ago(ago), ev, ev, mins, 60.0, 50.0, 1))
     r = report.report(7)
     assert r["watch"] == {"engaged_views": 8, "minutes_watched": 16.0, "subs_gained": 2}
     assert _row(r, "w1")["watch"]["avg_view_duration_s"] == 60.0
     assert report.report(30)["watch"]["engaged_views"] == 107
+
+
+def test_the_whole_channel_and_how_often_videos_were_shown():
+    _video("w1", published=30)
+    _snap("w1", 0, 10)
+    with db.connect() as con:
+        con.executemany("INSERT INTO split_daily VALUES (?,?,?,?,?,?,?)", [
+            (_ago(2), "subscribed", "SUBSCRIBED", 1, 2, 3.0, None), (_ago(1), "subscribed", "UNSUBSCRIBED", 10, 20, 30.0, None),
+            (_ago(1), "format", "shorts", 11, 22, 33.0, 4), (_ago(20), "format", "shorts", 99, 99, 99.0, 9)])
+        con.execute("INSERT INTO end_screens VALUES ('w1', ?, 40, 3)", (_ago(1),))
+        con.executemany("INSERT INTO reach_daily VALUES ('w1', ?, '', ?, ?)", [(_ago(2), 100, 0.05), (_ago(20), 900, 0.5)])
+    r = report.report(7)
+    assert [(s["label"], s["views"], s["subs_gained"]) for s in r["splits"]] == [
+        ("Everyone else", 20, None), ("Subscribers", 2, None), ("Shorts", 22, 4)]
+    assert r["end_screens"] == {"shown": 40, "clicks": 3} and r["has_shown"]
+    assert _row(r, "w1")["shown"] == {"impressions": 100, "ctr": 5.0, "since": _ago(2)}
 
 
 def test_no_watch_block_before_the_reconnect():

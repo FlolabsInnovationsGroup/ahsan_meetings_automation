@@ -418,6 +418,10 @@ class JobRecord(BaseModel):
     # Length of the intro / outro clips in final.mp4 (0 = none).
     intro_s: float = 0.0
     outro_s: float = 0.0
+    # What final.mp4 was to open with ("highlights", "best_moment", "none"; "" = a job from before
+    # there was a choice) and where in it the intro starts (0 = first).
+    opening: str = ""
+    intro_at_s: float = 0.0
     stage_timings: dict[str, float] = Field(default_factory=dict)
     # What the job needed (core/memory.py): the most memory at once, the length of the
     # recording, and the time from the end of the download on.

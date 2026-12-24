@@ -44,6 +44,7 @@ from core.models import (
 from core.timeline import parse_rate, round_half_up
 from edl.builder import validate_edl
 from edl.highlights import second_is_as_strong
+from publish.experiments import SHORT, JobTests
 from quality import videos as checks
 from quality.report import OFF, Report, worst
 from reel.critic import STOPS as critic_stops
@@ -117,6 +118,10 @@ class RenderInputs:
     # first, and how many Shorts to make at most (None = as many as `shorts`)
     spares: list[ShortClip] = field(default_factory=list)
     shorts_most: int | None = None
+    # the tests this job's videos take part in, and for a test of openings the same moment
+    # opened in each way: moment id -> {value of reel_opening: its clip}
+    tests: JobTests = field(default_factory=JobTests)
+    openings: dict[int, dict[str, ShortClip]] = field(default_factory=dict)
 
 
 @dataclass
@@ -373,6 +378,7 @@ def render_outputs(inp: RenderInputs, *, set_status: StatusFn, on_progress: Prog
             loudness_gain_db=gain,
             full_hd=hd,
         )
+        inp.tests.after_full(out)
         for t in tracks:  # free the disk before the optional renders
             t.delete()
         cfg = publish_settings.current()
@@ -409,6 +415,7 @@ def render_outputs(inp: RenderInputs, *, set_status: StatusFn, on_progress: Prog
                 memory.release_models()  # the zip, the topic cut and the uploads don't need them
             timings["shorts"] = round(time.monotonic() - t0, 2)
             timings["shorts_analysis"] = round(sum(r.analysis_s for r in out.shorts), 2)
+        inp.tests.after_shorts(out.shorts)
         return out
     finally:
         for t in tracks:
@@ -431,8 +438,17 @@ def _render_shorts(inp: RenderInputs, out: RenderOutputs, look, flac: Path, work
     refused: list[tuple[ShortClip, str]] = []
     faulty: set[int] = set()  # the moments whose videos the checks threw away
 
+    chosen = look
+
     def make(clip: ShortClip, plain_reason: str = "") -> None:
         name = short_name(clip.index)
+        # its side of a running test, when there is one: another look, or another line to open on
+        ways, look = inp.openings.get(clip.moment_id) or {}, chosen
+        side = inp.tests.give(SHORT, clip.index, lambda key: key != "reel_opening" or bool(ways))
+        if side is not None and side.key == "reel_opening":
+            clip = ways[side.value].model_copy(update={"index": clip.index})
+        elif side is not None:
+            look = publish_settings.looks(inp.tests.cfg(SHORT, clip.index)).shorts
 
         def render(style: str, **kw) -> ShortResult:
             began = time.monotonic()
@@ -505,7 +521,8 @@ def _render_shorts(inp: RenderInputs, out: RenderOutputs, look, flac: Path, work
 
     most = len(inp.shorts) if inp.shorts_most is None else inp.shorts_most
     tries = 0  # moments turned down in a row
-    for clip in [*inp.shorts, *(inp.spares if look.style == "reel" else [])]:
+    reels = look.style == "reel" or inp.tests.compares(SHORT, "shorts_style", "reel")
+    for clip in [*inp.shorts, *(inp.spares if reels else [])]:
         if len(taken) >= most or tries >= cfg.reel_max_tries:
             break
         if refused or clip.index == 0:  # the order of selection no longer holds: look again

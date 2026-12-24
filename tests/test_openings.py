@@ -142,11 +142,27 @@ def test_chapters_start_at_the_right_frame_with_every_opening(recording, opening
     first = opening != "none" and intro != "first"
     assert final["opening_at_s"] == (0.0 if first or opening == "none" else clip)
     assert at == pytest.approx(length + clip + final["title_card_s"])
+    assert (job.opening, job.intro_at_s) == (opening, final["intro_at_s"])  # for the page
     if clip:
         assert final["intro_at_s"] == (length if first and intro == "after_opening" else 0.0)
         assert abs(_picture(video, final["intro_at_s"] + 1.0).mean() - 200) < 8
     if opening != "none":
         assert _number(video, final["opening_at_s"]) == (500 if opening == "highlights" else 750)
+
+    # the map of the edit says the same, part by part, and the cut stands at the frame after the gap
+    parts = {}
+    for part in final["edit_map"]:
+        parts.setdefault(part["kind"], []).append((part["start_s"], part["end_s"], part["label"]))
+    whole = pytest.approx(final["duration_s"], abs=0.01)
+    assert parts["body"] == [(pytest.approx(at, abs=0.01), whole, None)] and "end_card" not in parts
+    assert parts["chapter"] == [(pytest.approx(at + a, abs=0.01), pytest.approx(at + b, abs=0.05), title)
+                                for a, b, title in ((0, 14, "Soil"), (14, 32, "Pumps"), (32, final["cleaned_s"], "Next steps"))]
+    [(cut, _, gone)] = parts["cut"]
+    assert gone == "2 seconds left out" and _number(video, cut) == 300
+    assert ("intro" in parts) == (clip > 0) and ("opening" in parts) == ("card" in parts) == (opening != "none")
+    if opening != "none":
+        start = final["opening_at_s"]
+        assert parts["opening"] == [(start, start + length, "Highlights" if opening == "highlights" else "The best moment")]
 
     # what is said in the opening has its time there, in the transcript and in the captions
     lines = json.loads((folder / "transcript_clean.json").read_text(encoding="utf-8"))["lines"]
@@ -175,7 +191,28 @@ def test_the_starting_values_leave_the_video_as_it_was():
     assert (now.full_opening, now.full_intro, now.reel_opening) == ("highlights", "first", "auto")
     assert SETTINGS["full_opening"].testable and SETTINGS["full_intro"].testable and SETTINGS["reel_opening"].testable
     assert SETTINGS["reel_caption_style"].testable
-    assert {"reel_caption_style", "reel_opening", "full_opening"} <= set(now.outside_allowed_keys)
+    assert {"reel_caption_style", "reel_opening", "full_opening", "full_intro"} <= set(now.outside_allowed_keys)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_the_page_says_what_the_video_opens_with(tmp_path):
+    page = (Path(__file__).resolve().parent.parent / "web" / "app.html").read_text(encoding="utf-8")
+    js = "".join(re.search(rf"^function {name}\(.*?^}}\n", page, re.DOTALL | re.MULTILINE)[0] for name in ("clock", "finalNote"))
+    at = {"final_offset_s": 80, "intro_s": 7}
+    said = {
+        "Opens with the intro and the highlights reel; the full meeting starts at 01:20.": [at, {**at, "opening": "highlights"}],
+        "Opens with the intro and its best moment; the full meeting starts at 01:20.": [{**at, "opening": "best_moment"}],
+        "Opens with its best moment and the intro; the full meeting starts at 01:20.":
+            [{**at, "opening": "best_moment", "intro_at_s": 20}],
+        "Opens with the intro; the full meeting starts at 00:07.": [{"final_offset_s": 7, "intro_s": 7, "opening": "none"}],
+        "The cleaned meeting.": [{"opening": "none"}],
+        "The cleaned meeting. No highlights reel for this one.": [{}, {"opening": "highlights"}],
+    }
+    jobs = [job for group in said.values() for job in group]
+    script = tmp_path / "note.js"
+    script.write_text(f"{js}\nconsole.log(JSON.stringify({json.dumps(jobs)}.map(finalNote)));", encoding="utf-8")
+    done = subprocess.run(["node", str(script)], check=True, capture_output=True, text=True, encoding="utf-8")
+    assert json.loads(done.stdout) == [note for note, group in said.items() for _ in group]
 
 
 # ------------------------------------------------------------------ which moment is the best

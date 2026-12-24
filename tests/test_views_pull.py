@@ -178,7 +178,7 @@ def test_a_video_missing_twice_is_deleted():
     assert _count("snapshots") == 0
 
 
-def test_no_successful_pull_for_30_days_deletes_everything():
+def test_no_successful_pull_for_30_days_deletes_every_number_of_youtube():
     vid = _post(1)
     _channel_file()
     pull.pull_stats(FakeService({vid: 5}))
@@ -187,10 +187,12 @@ def test_no_successful_pull_for_30_days_deletes_everything():
     old = (datetime.now(UTC) - timedelta(days=31)).isoformat(timespec="seconds")
     db.set_meta("last_ok_pull", old)
     assert pull.purge_if_stale(True) is True
-    assert _count("videos") == 0 and _count("snapshots") == 0
+    assert _count("snapshots") == 0
+    row = db.get_video(vid)  # that it is ours is no news from YouTube
+    assert row["ours"] == 1 and row["title"] is None and row["published_at"] is None and row["privacy"] is None
 
 
-def test_disconnected_for_30_days_deletes_everything():
+def test_disconnected_for_30_days_deletes_every_number_of_youtube():
     vid = _post(1)
     _channel_file()
     pull.pull_stats(FakeService({vid: 5}))
@@ -200,7 +202,7 @@ def test_disconnected_for_30_days_deletes_everything():
     db.set_meta("last_connected", old)
     db.set_meta("last_ok_pull", datetime.now(UTC).isoformat(timespec="seconds"))
     assert pull.purge_if_stale(False) is True
-    assert _count("videos") == 0
+    assert _count("snapshots") == 0
 
 
 def test_record_upload_writes_the_arms(monkeypatch):
@@ -225,6 +227,45 @@ def test_record_upload_swallows_errors(monkeypatch):
     monkeypatch.setattr(db, "connect", boom)
     record.record_upload(SimpleNamespace(kind="full"), SimpleNamespace(video_id="abcdefghijk"), None)
     record.set_arm("abcdefghijk", "thumb", "B")  # neither raises
+
+
+def test_a_purge_keeps_what_we_wrote_down_ourselves():
+    """The hook, the look, the title style, the picture and the side of a test are no numbers of YouTube."""
+    ours = {"screen_hook": "Big claim", "short_style": "reel", "title_style": "topic_first", "layout": "reel", "thumb_arm": "custom",
+            "experiment_id": "7d3f9a10-2b4c-4d5e-8f61-0a1b2c3d4e5f", "arm": "B", "series_key": "robot", "job_id": "j1", "kind": "short"}
+    with db.connect() as con:
+        db.upsert_video(con, "abcdefghijk", ours=1, title="T", published_at="2026-11-03T10:00:00Z", duration_s=30.0, **ours)
+        db.upsert_video(con, "other000001", ours=0, title="An older one")
+        for video in ("abcdefghijk", "other000001"):
+            db.upsert_snapshot(con, video, "2026-11-04", 5, 1, 0)
+        con.execute("INSERT INTO reach_daily (video_id, day, impressions, ctr) VALUES ('abcdefghijk', '2026-11-04', 9, 0.1)")
+        con.execute("INSERT INTO retention (video_id, age_days, points, to_day, at) VALUES ('abcdefghijk', 3, '[]', 'd', 'd')")
+        con.execute("INSERT INTO traffic_daily VALUES ('abcdefghijk', '2026-11-04', 'YT_SEARCH', 3)")
+        con.execute("INSERT INTO search_terms VALUES ('abcdefghijk', 'garden robots', 3, 'd', 'd', 'd')")
+        con.execute("INSERT INTO split_daily VALUES ('2026-11-04', 'format', 'shorts', 1, 1, 1.0, 0)")
+    db.purge_all()
+    row = db.get_video("abcdefghijk")
+    assert {k: row[k] for k in ours} == ours and row["title"] is None and row["duration_s"] is None
+    assert db.get_video("other000001") is None
+    for table in ("snapshots", "yta_daily", "reach_daily", "retention", "traffic_daily", "search_terms", "split_daily", "meta"):
+        assert _count(table) == 0, table
+
+
+def test_a_database_from_before_gets_the_new_columns(tmp_path, monkeypatch):
+    import sqlite3
+
+    old = tmp_path / "views.sqlite"
+    con = sqlite3.connect(old)
+    con.execute("CREATE TABLE videos (video_id TEXT PRIMARY KEY, ours INTEGER, kind TEXT, first_seen TEXT, updated_at TEXT)")
+    con.execute("INSERT INTO videos VALUES ('v1', 1, 'full', 'd', 'd')")
+    con.execute("CREATE TABLE yta_daily (video_id TEXT, day TEXT, views INTEGER, PRIMARY KEY (video_id, day))")
+    con.commit()
+    con.close()
+    monkeypatch.setattr(db, "db_path", lambda: old)
+    with db.connect() as con:
+        db.upsert_video(con, "v1", experiment_id="e", arm="A")
+        con.execute("INSERT INTO yta_daily (video_id, day, likes, comments) VALUES ('v1', 'd', 1, 2)")
+    assert db.get_video("v1")["arm"] == "A"
 
 
 def test_set_arm_stores_the_thumbnail_arm_and_ignores_unknown_features():
@@ -288,7 +329,7 @@ def test_the_purge_still_runs_when_the_pull_is_off(monkeypatch, api_main):
     runs = _trigger_setup(monkeypatch, api_main, connected=True)
     _settings(monkeypatch, views_pull=False)
     api_main._daily_views_pull(sync=True)
-    assert runs == [] and _count("videos") == 0
+    assert runs == [] and _count("snapshots") == 0
 
 
 def test_a_vanished_other_video_is_purged_after_two_pulls(monkeypatch):
