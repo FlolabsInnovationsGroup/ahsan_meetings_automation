@@ -271,7 +271,8 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
                     ("new", "New"), ("classic", "Classic")),
            outside=True, test_values=("reel", "new"), aliases=("reel style", "look of the shorts", "reel look")),
         _s("shorts_hook_seconds", 1, "Hook card seconds",
-           "How long the on-screen hook shows, large, from the first frame; 0 = none (new style).",
+           "How long the on-screen hook shows, large, from the first frame; 0 = none. In the reel style it stays until the "
+           "first drawing changes, whatever the number, and 0 leaves it out.",
            low=0, high=5, unit="seconds", outside=True, test_values=(0, 2.5), aliases=("hook card", "opening card")),
         _s("shorts_top_text", 1, "Text at the top after the hook",
            "A small title at the top for the rest of the Short, or nothing (new style).",

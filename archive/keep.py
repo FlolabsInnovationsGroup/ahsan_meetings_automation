@@ -199,7 +199,7 @@ def _keep(job: JobRecord, old: bool) -> None:
         versions = manifest.get("prompt_versions") if isinstance(manifest, dict) else None
         _keep_videos(con, job, rendered, rows, old, now, private=private or job.private_in_shorts > 0, versions=versions)
         if job.private_in_shorts:  # also when the files are gone
-            con.execute("UPDATE video SET first_line=NULL WHERE job_id=?", (job.job_id,))
+            con.execute("UPDATE video SET first_line=NULL, edit_map=NULL WHERE job_id=?", (job.job_id,))
         if verdict.reason == NEVER_POST:
             _drop_text(con, job.job_id)
 
@@ -208,7 +208,7 @@ def _drop_text(con, job_id: str) -> None:
     """Take out what was said in a meeting of the never-post list."""
     db.put(con, "meeting", (job_id,), topics=None, chapters=None, text_left_out=1)
     con.execute("UPDATE reel SET excerpt=NULL WHERE job_id=?", (job_id,))
-    con.execute("UPDATE video SET description=NULL, first_line=NULL WHERE job_id=?", (job_id,))
+    con.execute("UPDATE video SET description=NULL, first_line=NULL, edit_map=NULL WHERE job_id=?", (job_id,))
 
 
 def private_text() -> None:
@@ -218,7 +218,7 @@ def private_text() -> None:
         for row in db.rows(con, "SELECT *, (topics IS NOT NULL OR chapters IS NOT NULL "
                                 "OR EXISTS (SELECT 1 FROM reel WHERE reel.job_id=meeting.job_id AND excerpt IS NOT NULL) "
                                 "OR EXISTS (SELECT 1 FROM video WHERE video.job_id=meeting.job_id "
-                                "AND (description IS NOT NULL OR first_line IS NOT NULL))"
+                                "AND (description IS NOT NULL OR first_line IS NOT NULL OR edit_map IS NOT NULL))"
                                 ") AS has_text FROM meeting"):
             if not row["has_text"] and not row["text_left_out"]:
                 continue
@@ -292,7 +292,8 @@ def _how_made(row: dict, private: bool, versions) -> dict:
     return {"quality_state": row.get("quality_state") or None, "quality_notes": _dump(row.get("quality_notes")),
             "critic": _dump(marks), "first_line": None if private else _first_line(row), "boards": _dump(row.get("boards")),
             "look": row.get("style") or None, "fell_back": row.get("fell_back") or None, "checks": _dump(found),
-            "prompt_versions": _dump(versions), "render_s_per_s": _number(row.get("render_s_per_s"))}
+            "prompt_versions": _dump(versions), "render_s_per_s": _number(row.get("render_s_per_s")),
+            "edit_map": None if private else _dump(row.get("edit_map"))}  # the chapters' titles are in it
 
 
 def _keep_videos(con, job: JobRecord, rendered: set[int], rows: dict, old: bool, now: str, *, private: bool,
@@ -427,7 +428,7 @@ def withdraw(job_id: str, *, replaced: bool = False) -> None:
                 if replaced or not reel["url"]:
                     db.put(con, "reel", (reel["reel_id"],), withdrawn_at=now, withdrawn_reason="owner", excerpt=None,
                            updated_at=now)
-                    db.put(con, "video", (job_id, "short", reel["idx"]), first_line=None)
+                    db.put(con, "video", (job_id, "short", reel["idx"]), first_line=None, edit_map=None)
             if replaced:
                 db.put(con, "meeting", (job_id,), replaced_at=now)
     except Exception:

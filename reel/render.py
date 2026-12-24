@@ -17,7 +17,7 @@ import tempfile
 import time
 import wave
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -645,9 +645,12 @@ class _Composer:
         ends, takes = self.tl.seconds, self.look.takeaway_s
         if self.board.takeaway and takes and t >= ends - takes:
             return self.board.takeaway, ends - takes
-        if self.board.hook and not board_start and t < max(3.0, self._first_ends()):
+        if self.board.hook and not board_start and t < self.hook_ends():
             return self.board.hook, -1.0
         return "", 0.0
+
+    def hook_ends(self) -> float:
+        return max(3.0, self._first_ends())
 
     def _first_ends(self) -> float:
         return self.starts[1] if len(self.starts) > 1 else self.tl.seconds
@@ -695,6 +698,8 @@ def render_reel(
     if (width, height) != (W, H):
         raise ValueError("a reel is 1080 x 1920")
     began = time.monotonic()
+    if look.hook_seconds <= 0:  # the owner wants to go straight into the talk
+        storyboard = replace(storyboard, hook="")
     work_dir.mkdir(parents=True, exist_ok=True)
     try:
         fps = media.fps
@@ -788,7 +793,9 @@ def render_reel(
             gain_db=gain, hook_text=storyboard.hook, look=look.as_dict(), analysis_s=round(found, 2),
             trimmed_s=round(max(0.0, clip.end - clip.start - tl.seconds), 3),
             speech_s=tl.seconds if card_frames else None, said=" ".join(q.text for q in cues), cues=cues,
-            joins=_joins(tl.spans, fps), boards=[b.kind for b in compose.boards])
+            joins=_joins(tl.spans, fps), boards=[b.kind for b in compose.boards],
+            drawings=[(b.kind, round(at, 3)) for b, at in zip(compose.boards, compose.starts, strict=True)],
+            hook_s=min(compose.hook_ends(), tl.seconds) if storyboard.hook else 0.0)
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 

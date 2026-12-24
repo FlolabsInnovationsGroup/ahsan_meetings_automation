@@ -149,6 +149,21 @@ def test_chapters_start_at_the_right_frame_with_every_opening(recording, opening
     if opening != "none":
         assert _number(video, final["opening_at_s"]) == (500 if opening == "highlights" else 750)
 
+    # the map of the edit says the same, part by part, and the cut stands at the frame after the gap
+    parts = {}
+    for part in final["edit_map"]:
+        parts.setdefault(part["kind"], []).append((part["start_s"], part["end_s"], part["label"]))
+    whole = pytest.approx(final["duration_s"], abs=0.01)
+    assert parts["body"] == [(pytest.approx(at, abs=0.01), whole, None)] and "end_card" not in parts
+    assert parts["chapter"] == [(pytest.approx(at + a, abs=0.01), pytest.approx(at + b, abs=0.05), title)
+                                for a, b, title in ((0, 14, "Soil"), (14, 32, "Pumps"), (32, final["cleaned_s"], "Next steps"))]
+    [(cut, _, gone)] = parts["cut"]
+    assert gone == "2 seconds left out" and _number(video, cut) == 300
+    assert ("intro" in parts) == (clip > 0) and ("opening" in parts) == ("card" in parts) == (opening != "none")
+    if opening != "none":
+        start = final["opening_at_s"]
+        assert parts["opening"] == [(start, start + length, "Highlights" if opening == "highlights" else "The best moment")]
+
     # what is said in the opening has its time there, in the transcript and in the captions
     lines = json.loads((folder / "transcript_clean.json").read_text(encoding="utf-8"))["lines"]
     pump = final["opening_at_s"] + (6.5 if opening == "highlights" else 0.5)

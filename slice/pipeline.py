@@ -573,6 +573,8 @@ class ShortResult:
     cues: list[Cue] = field(default_factory=list)
     joins: list[float] = field(default_factory=list)
     boards: list[str] = field(default_factory=list)  # the kinds of drawings in it, in order
+    drawings: list[tuple[str, float]] = field(default_factory=list)  # the same with the second each one starts at
+    hook_s: float = 0.0  # how long the words on the first frame stand there (0 = there are none)
     plan: dict | None = None  # the reel's plan as it was rendered, for changing a part of it later (reels/fix.py)
     fell_back: str = ""  # why it is not in the look that was asked for ("" = it is)
     render_s: float = 0.0  # how long it took to make
@@ -1255,6 +1257,7 @@ def _render_short_new(
                            gain_db=gain_db, hook_text=hook, look=look.as_dict(), analysis_s=analysis_s,
                            trimmed_s=round(trimmed_s, 3),
                            speech_s=float(Fraction(speech_frames) / fps) if card_frames else None,
-                           clean_path=clean_path, clean_problem=clean_problem, cues=cues, joins=_joins(spans, fps))
+                           clean_path=clean_path, clean_problem=clean_problem, cues=cues, joins=_joins(spans, fps),
+                           hook_s=min(look.hook_seconds, out_s) if subtitles and hook.strip() else 0.0)
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)

@@ -7,13 +7,15 @@ A video or meeting of a never-post (or not yet decided) team is never listed.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from datetime import UTC, datetime, timedelta
 
 from analytics import db as views
-from analytics import yta
+from analytics import missing, reach, retention, yta
 from archive import db, keep, watch
+from publish import quota
 from publish import settings as publishing
 
 from . import reels
@@ -21,8 +23,6 @@ from .errors import BuddyError
 from .paging import page, time_of
 
 log = logging.getLogger("buddy.stats")
-
-NOT_READ_YET = "The Editor does not read this from YouTube yet."
 
 
 def _when(text) -> datetime | None:
@@ -67,6 +67,11 @@ def _watch_numbers(row, engaged: bool) -> dict:
             "engaged_views": row["e"] if engaged else None}
 
 
+def _engaged_known(con) -> bool:
+    """YouTube may refuse to say which views were engaged; plain views are stored in their place then."""
+    return not con.execute("SELECT 1 FROM meta WHERE key=? AND value!=''", (yta.META_FALLBACK,)).fetchone()
+
+
 def list_video_stats(since: str | None = None, limit: int | None = None, *, changed_since: str | None = None,
                      cursor: str | None = None) -> tuple[list[dict], str | None]:
     """Our videos that are public by now, newest first; `changed_since` leaves out those YouTube was not
@@ -80,8 +85,7 @@ def list_video_stats(since: str | None = None, limit: int | None = None, *, chan
         reel_ids = {(row["job_id"], row["idx"]): row["reel_id"] for row in db.rows(con, "SELECT * FROM reel")}
     out: list[tuple[str, dict]] = []
     with views.connect() as con:
-        # YouTube may refuse to say which views were engaged; plain views are stored in their place then
-        engaged = not con.execute("SELECT 1 FROM meta WHERE key=? AND value!=''", (yta.META_FALLBACK,)).fetchone()
+        engaged, shown, counted_from = _engaged_known(con), reach.shown(con), reach.first_day(con)
         latest = {row["video_id"]: row for row in con.execute(_LATEST)}
         watched = {row["video_id"]: row for row in con.execute(_WATCHED)}
         rows = [dict(row) for row in con.execute(
@@ -96,6 +100,9 @@ def list_video_stats(since: str | None = None, limit: int | None = None, *, chan
         if read_after is not None and read_at <= read_after:
             continue
         note = made.get(row["video_id"]) or {}
+        seen = shown.get(row["video_id"]) or {}
+        # YouTube counts from the day the report was ordered: for an older video the number would be too low
+        whole = bool(counted_from) and counted_from <= quota.day_of(public)
         reel_id = reel_ids.get((note.get("job_id"), note.get("idx"))) if row["kind"] == "short" else None
         out.append((db.stamp(public), {
             "video_id": row["video_id"], "kind": row["kind"], "job_id": row["job_id"], "reel_id": reel_id,
@@ -103,7 +110,8 @@ def list_video_stats(since: str | None = None, limit: int | None = None, *, chan
             "team": reels.team_name(meeting["team_key"], meeting["team"], names) or row["series_label"] or None,
             "published_at": _iso(public), "duration_s": _round(row["duration_s"] or note.get("duration_s")),
             "views": int(snap["views"]), "likes": snap["likes"], "comments": snap["comments"],
-            "impressions": None, "ctr": None, **_watch_numbers(watched.get(row["video_id"]), engaged),
+            # how often its picture was shown, and how many of a hundred of those were clicked
+            "impressions": seen.get("impressions") if whole else None, "ctr": seen.get("ctr"), **_watch_numbers(watched.get(row["video_id"]), engaged),
             "updated_at": _iso(read_at), "source_at": _iso(read_at),
             "public": (row["privacy"] == "public") if row["privacy"] else bool(note.get("public")),
             "hook": row["screen_hook"] or note.get("hook"), "title_style": row["title_style"] or note.get("title_style"),
@@ -180,22 +188,88 @@ def list_meetings(since: str | None = None, limit: int | None = None, *,
     } for row in found], more
 
 
-# ---- what YouTube says about one video in detail: not read yet, and said so ----
+# ---- what YouTube says about one video in detail ----
 
 
-def get_video_days() -> dict:
-    return {"days": [], "unavailable": {"days": NOT_READ_YET}}
+def _allowed(video_ids: list[str]) -> dict[str, dict]:
+    """Of these videos, those that may be talked about (as in list_video_stats): {id: its row in the archive}."""
+    meetings = _meetings()
+    marks = ",".join("?" * len(video_ids))
+    with db.connect() as con:
+        return {row["video_id"]: row for row in db.rows(con, f"SELECT * FROM video WHERE video_id IN ({marks})", *video_ids)
+                if row["job_id"] in meetings}
+
+
+def get_video_days(video_ids: list[str], since: str | None = None) -> dict:
+    """What each video gained on each day (Pacific), oldest first. A video that may not be talked about, or is
+    not known, is left out."""
+    ids = sorted(_allowed(list(dict.fromkeys(video_ids))))
+    days = []
+    if ids:
+        with views.connect() as con:
+            engaged = _engaged_known(con)
+            days = [{"video_id": r["video_id"], "date": r["day"], "views": r["views"],
+                     "engaged_views": r["engaged_views"] if engaged else None, "watch_time_min": _round(r["minutes_watched"]),
+                     "avg_view_pct": _round(r["avg_view_pct"]), "subscribers_gained": r["subs_gained"], "likes": r["likes"],
+                     "comments": r["comments"]}
+                    for r in con.execute(f"SELECT * FROM yta_daily WHERE video_id IN ({','.join('?' * len(ids))}) AND day >= ? "
+                                         "ORDER BY day, video_id", (*ids, since or ""))]
+    why = missing.why()
+    return {"days": days, "unavailable": {"days": why["days"]} if "days" in why else {}}
 
 
 def get_video_detail(video_id: str) -> dict:
-    meetings = _meetings()
-    with db.connect() as con:
-        if not any(row["job_id"] in meetings for row in db.rows(con, "SELECT job_id FROM video WHERE video_id=?", video_id)):
-            raise BuddyError("NOT_FOUND", "There is no such video.")
-    return {"video_id": video_id, "curve": None, "curve_age_days": None, "traffic": [], "search_terms": [],
-            "edit_map": [], "marks": dict.fromkeys(("watched_at_3s", "watched_at_30s", "biggest_loss_at_s")),
-            "unavailable": dict.fromkeys(("curve", "traffic", "search_terms", "edit_map", "marks"), NOT_READ_YET)}
+    """Where people left one video and what stands there in our own edit, how they came to it, and what they had
+    searched for."""
+    found = _allowed([video_id]).get(video_id)
+    if found is None:
+        raise BuddyError("NOT_FOUND", "There is no such video.")
+    parts = json.loads(found["edit_map"] or "[]")
+    with views.connect() as con:
+        row = con.execute("SELECT duration_s FROM videos WHERE video_id=?", (video_id,)).fetchone()
+        points, age, asked = retention.curve_of(con, video_id)
+        traffic = [{"source": r["source"], "views": r["v"]} for r in con.execute(
+            "SELECT source, SUM(views) v FROM traffic_daily WHERE video_id=? GROUP BY source HAVING v > 0 ORDER BY v DESC, source",
+            (video_id,))]
+        terms = [{"term": r["term"], "views": r["views"]} for r in con.execute(
+            "SELECT term, views FROM search_terms WHERE video_id=? AND term!='' ORDER BY views DESC, term", (video_id,))]
+    why = missing.why()
+    lacks = {}
+    if not points:
+        lacks["curve"] = why.get("curve") or (TOO_FEW if asked else TOO_YOUNG)
+        lacks["marks"] = "They are read off the viewing curve."
+    if not traffic:
+        lacks["traffic"] = why.get("traffic") or "YouTube has not told yet how people came to this video."
+    if not terms:
+        lacks["search_terms"] = why.get("search_terms") or "Nobody came from a YouTube search lately, or too few to tell the words."
+    if not parts:
+        lacks["edit_map"] = "This video was made before the Editor wrote down what is where in it."
+    return {"video_id": video_id, "curve": [{"at": at, "watch_ratio": share, "relative": other} for at, share, other in points] or None,
+            "curve_age_days": age, "traffic": traffic, "search_terms": terms, "edit_map": parts,
+            "marks": retention.marks(points, (row["duration_s"] if row else None) or found["duration_s"], parts),
+            "unavailable": lacks}
 
 
-def list_search_terms() -> dict:
-    return {"terms": [], "as_of": None, "next_cursor": None, "unavailable": {"terms": NOT_READ_YET}}
+TOO_YOUNG = "YouTube has not told yet where viewers left. That takes a few days."
+TOO_FEW = "Too few people watched this video for YouTube to show where they left."
+
+
+def list_search_terms(since: str | None = None, limit: int | None = None, cursor: str | None = None) -> dict:
+    """What people had typed in YouTube's search before they came to our videos, the most views first. `since`
+    leaves out what was read before that day."""
+    with views.connect() as con:
+        rows = [dict(r) for r in con.execute(
+            "SELECT s.* FROM search_terms s JOIN videos v ON v.video_id=s.video_id WHERE v.ours=1 AND s.to_day >= ?", (since or "",))]
+        as_of = con.execute("SELECT MAX(at) a FROM search_terms").fetchone()["a"]
+    allowed = _allowed(list({r["video_id"] for r in rows})) if rows else {}
+    found: dict[str, dict] = {}
+    for r in sorted(rows, key=lambda r: (-r["views"], r["video_id"])):
+        if r["term"] and r["video_id"] in allowed:
+            one = found.setdefault(r["term"].casefold(), {"term": r["term"], "views": 0, "video_ids": []})
+            one["views"] += r["views"]
+            one["video_ids"].append(r["video_id"])
+    terms, more = page(list(found.values()), lambda t: (f"{t['views']:012d}", hashlib.sha256(t["term"].encode()).hexdigest()[:16]),
+                       publishing.current().buddy_stats_limit if limit is None else limit, cursor)
+    why = missing.why()
+    return {"terms": terms, "as_of": db.shown(db.when(as_of)), "next_cursor": more,
+            "unavailable": {"terms": why["search_terms"]} if "search_terms" in why else {}}

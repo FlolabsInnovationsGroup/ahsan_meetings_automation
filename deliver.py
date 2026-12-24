@@ -31,6 +31,7 @@ from datetime import UTC, datetime
 from fractions import Fraction
 from pathlib import Path
 
+from archive import edit_map
 from archive import keep as archive_keep
 from bundle.package import fill_file_info, sha256_file, write_bundle, write_manifest
 from core.config import get_settings
@@ -235,7 +236,7 @@ def deliver(job: JobRecord, update: Callable[[JobRecord], None], inp: DeliverInp
         free = shutil.disk_usage(job_dir).free
         if free < needed:
             raise InsufficientDisk(f"only {free / 1024**3:.1f} GiB free, the bundle needs {needed / 1024**3:.1f} GiB")
-        manifest = _manifest(job, inp, out, moments, shorts_rows, entries, topics)
+        manifest = _manifest(job, inp, out, moments, shorts_rows, entries, topics, chapter_list)
         write_manifest(job_dir / "manifest.json", manifest)
         bundle = write_bundle(job_dir, job.artifacts, job_dir / "bundle.zip", extra=["manifest.json"])
         info = ArtifactInfo(path="manifest.json", kind="json", mandatory=True)
@@ -396,7 +397,7 @@ def shorts_manifest_rows(shorts_rows, clips, words: list[Word], results=None,
                    quality_state=r.quality_state or None, quality_notes=list(r.quality_notes),
                    own_score=(own_scores or {}).get(r.clip.moment_id), critic=r.critic or None,
                    checks=r.checks or None, boards=list(r.boards), fell_back=r.fell_back or None,
-                   render_s_per_s=_per_second(r.render_s, r.duration_s))
+                   render_s_per_s=_per_second(r.render_s, r.duration_s), edit_map=edit_map.of_short(r))
     return rows
 
 
@@ -410,7 +411,7 @@ def _final_render_s(timings: dict[str, float]) -> float:
 
 
 def _manifest(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, highlights, shorts_rows, entries,
-              topics: list[dict] | None = None) -> dict:
+              topics: list[dict] | None = None, chapters: list | None = None) -> dict:
     media = inp.render.media
     removed = inp.render.removed
     return {
@@ -434,7 +435,7 @@ def _manifest(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, highlights
                   "cleaned_s": round(out.cleaned.measured_duration_s or 0.0, 3),
                   "outro_file": out.outro_name or None, "outro_s": round(out.outro_s, 3),
                   "quality_state": job.quality_state or None, "quality_notes": list(job.quality_notes),
-                  "checks": out.quality.as_dict(),
+                  "checks": out.quality.as_dict(), "edit_map": edit_map.of_full(out, chapters or []),
                   "render_s_per_s": _per_second(_final_render_s(out.timings), out.final_duration_s)},
         "artifacts": {name: a.model_dump(exclude={"on_disk"}) for name, a in job.artifacts.items()},
         # a moment without a time in the final video is not at its start (setting full_opening)
@@ -796,6 +797,10 @@ def _one_topic_cut(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, cut, 
     state = worst(checks.long_state(found, cfg), "warn" if dropped else "")
     checks.decided(job_dir, name, found, state)
     best = cut.best
+    # the chapters inside the cut, with times from the start of the topic itself
+    # (the video has the cold open and the card first: add open_s + card_s)
+    inside = [{"t": round(c.start - cut.cleaned_start_s, 3), "title": c.title}
+              for c in sorted(chapters, key=lambda c: c.start) if cut.cleaned_start_s <= c.start < cut.cleaned_end_s]
     return {
         "file": name,
         "source_start": round(start_s, 3), "source_end": round(end_s, 3),
@@ -803,11 +808,7 @@ def _one_topic_cut(job: JobRecord, inp: DeliverInputs, out: RenderOutputs, cut, 
         "duration_s": round(result.duration_s, 3),
         "open_s": round(result.open_s, 3), "card_s": round(result.card_s, 3),
         "title": cut.title, "card_title": card_title, "hook": cut.hook, "screen_hook": best.screen_hook,
-        # the chapters inside the cut, with times from the start of the topic itself
-        # (the video has the cold open and the card first: add open_s + card_s)
-        "chapters": [{"t": round(c.start - cut.cleaned_start_s, 3), "title": c.title}
-                     for c in sorted(chapters, key=lambda c: c.start)
-                     if cut.cleaned_start_s <= c.start < cut.cleaned_end_s],
+        "chapters": inside, "edit_map": edit_map.of_topic(result, inside),
         "best_score": round(float(cut.score_tuple[0]), 3),
         "own_score": best.raw_score,
         "stands_alone": best.stands_alone,

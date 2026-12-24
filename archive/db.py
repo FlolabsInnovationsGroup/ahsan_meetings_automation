@@ -77,6 +77,7 @@ _TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
         # measured (JSON), the versions of the prompts (JSON), and seconds of work per second of video
         "critic TEXT", "first_line TEXT", "boards TEXT", "look TEXT", "fell_back TEXT", "checks TEXT",
         "prompt_versions TEXT", "render_s_per_s REAL",
+        "edit_map TEXT",  # what is where in it (JSON, archive/edit_map.py)
         "video_id TEXT", "url TEXT", "publish_at TEXT", "posted_at TEXT", "privacy TEXT",
         "public INTEGER NOT NULL DEFAULT 0", "public_at TEXT", "checked_at TEXT",
         "updated_at TEXT",

@@ -173,10 +173,10 @@ def _list_meetings(args: dict, _claims: dict) -> dict:
     return _listed("meetings", stats.list_meetings(**_paged(args, 200)))
 
 
-def _day(args: dict) -> None:
+def _day(args: dict) -> str | None:
     raw = _text(args, "since", 64)
     try:
-        date.fromisoformat(raw or "2000-01-01")
+        return date.fromisoformat(raw).isoformat() if raw else None
     except ValueError as exc:
         raise BuddyError("INVALID_INPUT", "since must be a date such as 2026-12-01.") from exc
 
@@ -185,8 +185,7 @@ def _get_video_days(args: dict, _claims: dict) -> dict:
     ids = args.get("video_ids")
     if not isinstance(ids, list) or not 1 <= len(ids) <= 50 or not all(isinstance(i, str) for i in ids):
         raise BuddyError("INVALID_INPUT", "video_ids must be a list of 1 to 50 video ids.")
-    _day(args)
-    return stats.get_video_days()
+    return stats.get_video_days(ids, _day(args))
 
 
 def _get_video_detail(args: dict, _claims: dict) -> dict:
@@ -194,9 +193,8 @@ def _get_video_detail(args: dict, _claims: dict) -> dict:
 
 
 def _list_search_terms(args: dict, _claims: dict) -> dict:
-    _paged(args, 100)
-    _day(args)
-    return stats.list_search_terms()
+    page = _paged(args, 100)
+    return stats.list_search_terms(_day(args), page["limit"], page["cursor"])
 
 
 def _caller(claims: dict) -> str:
