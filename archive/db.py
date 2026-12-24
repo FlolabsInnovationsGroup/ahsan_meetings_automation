@@ -6,6 +6,7 @@ state-backup/; a file that can't be opened is set aside and the copy used.
 
 - meeting: one row per finished job.
 - reel: one row per Short: what it is and where its files are on the shelf.
+- experiment, experiment_item: the tests of settings, and the side each video has.
 - video: one row per video of a job (full, topic cut or Short): how it was made
   (these are our own notes, not YouTube's numbers) and where it is on YouTube.
 """
@@ -82,11 +83,27 @@ _TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
         "public INTEGER NOT NULL DEFAULT 0", "public_at TEXT", "checked_at TEXT",
         "updated_at TEXT",
     )),
+    # one setting with two values, tested on every other video (publish/experiments.py)
+    "experiment": ("PRIMARY KEY (id)", (
+        "id TEXT NOT NULL", "setting TEXT NOT NULL", "arms TEXT NOT NULL",  # JSON {"A": value, "B": value}
+        "design TEXT", "platforms TEXT", "format TEXT", "seed TEXT", "max_items INTEGER", "ends_at TEXT",
+        "caller TEXT", "source TEXT", "reason TEXT",
+        "state TEXT",  # running, stopped, full, ended
+        "started_at TEXT", "stopped_at TEXT", "stopped_by TEXT", "stopped_reason TEXT", "kept TEXT",
+    )),
+    # the side each video has: a video is in one test at most
+    "experiment_item": ("PRIMARY KEY (job_id, kind, idx)", (
+        "job_id TEXT NOT NULL", "kind TEXT NOT NULL", "idx INTEGER NOT NULL", "experiment_id TEXT NOT NULL",
+        "arm TEXT NOT NULL", "value TEXT NOT NULL", "at TEXT NOT NULL",
+        "applied INTEGER NOT NULL DEFAULT 1", "why TEXT",  # 0: it does not count in the test, and why
+    )),
     "meta": ("PRIMARY KEY (key)", ("key TEXT NOT NULL", "value TEXT NOT NULL")),
 }
 _INDEXES = ("CREATE INDEX IF NOT EXISTS reel_job ON reel(job_id)",
-            "CREATE INDEX IF NOT EXISTS video_id ON video(video_id)")
-_KEYS = {"meeting": ("job_id",), "reel": ("reel_id",), "video": ("job_id", "kind", "idx")}
+            "CREATE INDEX IF NOT EXISTS video_id ON video(video_id)",
+            "CREATE INDEX IF NOT EXISTS item_test ON experiment_item(experiment_id)")
+_KEYS = {"meeting": ("job_id",), "reel": ("reel_id",), "video": ("job_id", "kind", "idx"), "experiment": ("id",),
+         "experiment_item": ("job_id", "kind", "idx")}
 
 _lock = threading.RLock()
 _ready: set[Path] = set()

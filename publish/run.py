@@ -911,6 +911,9 @@ def _upload_topic(job: JobRecord, update: Update, cut: TopicPlan, plan: PublishP
         state.progress = max(0, min(99, pct))
         update(job)
 
+    from . import experiments
+
+    cfg = experiments.cfg_of(job.job_id, "topic", cut.index, cfg)
     item = _topic_item_of(job, cut)
     description = _cut_description(job, cut)
     try:
@@ -954,6 +957,10 @@ def _upload_topic(job: JobRecord, update: Update, cut: TopicPlan, plan: PublishP
 
 def _upload_full(job: JobRecord, update: Update, full: FullPlan, plan: PublishPlan, cfg,
                  slot: schedule.Booking | None = None) -> str | None:
+    from . import experiments
+
+    experiments.title_counts(job, full.title)
+    cfg = experiments.cfg_of(job.job_id, "full", 0, cfg)
     if slot is not None:
         # the release plan's Shorts come after it and aren't public yet: no list
         description, listed = full.description, []

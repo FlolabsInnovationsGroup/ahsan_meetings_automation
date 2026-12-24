@@ -299,7 +299,7 @@ def _how_made(row: dict, private: bool, versions) -> dict:
 def _keep_videos(con, job: JobRecord, rendered: set[int], rows: dict, old: bool, now: str, *, private: bool,
                  versions=None) -> None:
     """One row per video, with what we know of how it was made and where it is."""
-    from publish import describe
+    from publish import describe, experiments
 
     states = {("full", 0): None}
     states |= {("topic", i): job.youtube_topics.get(i) for i in describe.rendered_topics(job) | set(job.youtube_topics)}
@@ -312,6 +312,7 @@ def _keep_videos(con, job: JobRecord, rendered: set[int], rows: dict, old: bool,
             "short_style": row.get("style") or None, "layout": row.get("layout") or None,
             "own_score": _score(row.get("own_score")), "on_camera_share": _number(row.get("on_camera")),
             "duration_s": artifact.duration_s if artifact is not None else None,
+            **experiments.columns(job.job_id, kind, index),
         }
         upload = _upload_of(job, kind, index)
         if upload is not None:  # the upload list is the final word on what is on the channel
@@ -390,14 +391,14 @@ def finishing(job: JobRecord) -> None:
 def uploaded(job: JobRecord, kind: str, index: int | None, description: str = "") -> None:
     """A video of the job went up. Never raises into the upload."""
     try:
-        from publish import settings as publishing
+        from publish import experiments
 
         keep(job)
         with db.connect() as con:
             if (db.get(con, "meeting", job.job_id) or {}).get("text_left_out"):
                 description = ""
             _save_video(con, (job.job_id, kind, index or 0), db.now_iso(), description=description or None,
-                        title_style=publishing.current().title_style)
+                        title_style=experiments.cfg_of(job.job_id, kind, index).title_style)
     except Exception:
         logger.exception("job %s: an upload could not be written to the archive", job.job_id)
 

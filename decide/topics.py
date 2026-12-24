@@ -10,6 +10,7 @@ cleaned EDL for each one.
 from __future__ import annotations
 
 import bisect
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from fractions import Fraction
 
@@ -290,10 +291,13 @@ def pick_cuts(
     cfg,
     segments=None,
     never_words: list[str] | None = None,
+    opening_of: Callable[[int, bool], str] | None = None,
 ) -> list[TopicCut]:
     """The top `cfg.topic_cuts_per_meeting` non-overlapping topic cuts ([] when
     topic cuts are off). `segments` (the transcript's segments, in the order
-    the moments' peak_index counts) lets the cold open snap to sentence edges."""
+    the moments' peak_index counts) lets the cold open snap to sentence edges.
+    `opening_of(number of the cut, whether it has both a claim and a question to
+    open on)`: on which of them this one opens; None = as the owner wants."""
     if not cfg.topic_cuts or cfg.topic_cuts_per_meeting < 1 or not manifest.pieces:
         return []
     fps = parse_rate(manifest.fps)
@@ -322,6 +326,9 @@ def pick_cuts(
         if cfg.topic_cold_open:
             # from the line the owner wants an opening to start on, when the re-rank offered such a one
             lines = opening_lines(m, segments, cfg.reel_opening)
+            if opening_of is not None:
+                both = {asks for _, asks in lines} == {True, False}
+                lines = opening_lines(m, segments, opening_of(len(chosen) + 1, both))
             opens = m.model_copy(update={"short_start": lines[0][0]}) if lines else m
             opening = cold_open(opens, float(Fraction(sf) / fps), float(Fraction(ef) / fps), segments)
         chosen.append(TopicCut(

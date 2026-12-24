@@ -3,7 +3,7 @@ import hashlib
 import json
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import wraps
 from pathlib import Path
 
@@ -28,6 +28,7 @@ from core.models import (
     Word,
 )
 from core.naming import final_video_name, meeting_date
+from core.registry import SETTINGS
 from core.timeline import fade_frames_for
 from decide import build_segments, privacy
 from decide.chapters import generate_chapters
@@ -46,6 +47,7 @@ from edl.highlights import (
     SHORT_TAIL_PAD_S,
     calibrate_by_rank,
     candidate_moments,
+    clips_by_opening,
     own_score,
     ranked_shorts,
     second_is_as_strong,
@@ -58,6 +60,7 @@ from ingest.store import title_from_filename
 from ingest.validate import AVSyncError, check_length, validate_video
 from ingest.youtube import download_youtube
 from outputs import RenderInputs
+from publish import experiments
 from publish.settings import effective as effective_settings
 from publish.settings import for_job as settings_for_job
 from slice.intro_outro import find_intro_outro
@@ -173,6 +176,7 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
         _fail(job, update, exc, code="source_unsupported" if code == "internal" else None)
         return
 
+    tests = experiments.for_job(job, job_dir)
     duration = media.video_duration or video_info.duration
     job.video_s = round(duration, 1)
     caller = LazyCaller()
@@ -236,7 +240,7 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
             if repaired:
                 logger.info("job %s: kept %d sentence fragment(s) that finish kept sentences", job.job_id, repaired)
             job.decisions_path = str(job_dir / "decisions.json")
-            moments, rerank_note = _rerank(job_dir, judgments, caller, opts, settings)
+            moments, rerank_note = _rerank(job_dir, judgments, caller, opts, settings, tests)
             moments = calibrate_by_rank(privacy.split_moments(moments, judgments), settings.highlights_min_raw_score)
             job.llm_usage = _add_usage(prior_usage, caller.usage.as_dict())
             if rerank_note:
@@ -287,8 +291,17 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
                 moments = []
             reel, reel_edl, shorts, spares = _select(job, job_dir, judgments, moments, words, media, fade, duration,
                                                      opts, settings, silences, never_shown_off, quiet)
-            opening = _opening(job, publishing(), opts, moments, judgments, edl, words, media, fade, duration, settings,
-                               silences, never_shown_off, quiet)
+            openings = _both_openings(tests, moments, judgments, settings, silences, never_shown_off, quiet, duration)
+
+            def opened(cfg, on=job) -> _Opening:
+                return _opening(on, cfg, opts, moments, judgments, edl, words, media, fade, duration, settings, silences,
+                                never_shown_off, quiet)
+
+            full_cfg = publishing()
+            if not opts.decide_only:
+                tests.give(experiments.LONG, 0, lambda key: _full_fits(key, job, full_cfg, opened, reel_edl, settings, opts))
+                full_cfg = tests.cfg(experiments.LONG, 0, full_cfg)
+            opening = opened(full_cfg)
 
         if opts.decide_only:
             job.status = JobStatus.DECIDED
@@ -326,11 +339,13 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
                 shorts=shorts,
                 spares=spares,
                 shorts_most=_most_shorts(opts),
+                tests=tests,
+                openings=openings,
                 words=words,
                 title=title,
                 final_name=final_video_name(title, job.meeting_date),
-                intro=None if publishing().full_intro == "off" else clips.intro,
-                intro_after=publishing().full_intro == "after_opening",
+                intro=None if full_cfg.full_intro == "off" else clips.intro,
+                intro_after=full_cfg.full_intro == "after_opening",
                 opening=opening.kind,
                 opening_edl=opening.edl,
                 opening_moment=opening.moment,
@@ -564,7 +579,7 @@ def _load_saved_transcript(job: JobRecord, job_dir: Path):
     return words, segments
 
 
-def _rerank(job_dir: Path, judgments, caller, opts, settings) -> tuple[list[Moment], str]:
+def _rerank(job_dir: Path, judgments, caller, opts, settings, tests=None) -> tuple[list[Moment], str]:
     candidates = candidate_moments(
         judgments,
         floor=settings.highlights_candidate_floor,
@@ -578,7 +593,9 @@ def _rerank(job_dir: Path, judgments, caller, opts, settings) -> tuple[list[Mome
     shorts_criteria = opts.shorts_criteria or settings.shorts_criteria
     from publish.settings import current as publishing
 
-    question = publishing().reel_opening == "question"
+    # asked for once for the whole meeting, so also when only some of its videos may open on it
+    question = publishing().reel_opening == "question" or (tests is not None and any(
+        tests.compares(kind, "reel_opening", "question") for kind in (experiments.SHORT, experiments.TOPIC)))
     fingerprint = hashlib.sha256(
         json.dumps({
             "model": caller.model,
@@ -756,19 +773,11 @@ def _select(job, job_dir, judgments, moments, words, media, fade, duration, opts
         job.no_short_reason = (f"No {what}: the AI kept nothing of the meeting." if job.nothing_kept
                                else f"No {what}: the best moment {why}." if why
                                else f"No {what}: nothing in the meeting stood out.")
-    if silences:
-        shorts, spares = ([s.model_copy(update=dict(zip(("start", "end"), trim_to_speech(
-            s.start, s.end, silences, settings.silence_pad_after_s, settings.silence_pad_before_s,
-            min_end=s.end), strict=True)))
-            for s in clips] for clips in (shorts, spares))
-    if quiet is not None:
-        most = {"standard": max(settings.shorts_min_s, settings.shorts_max_s - card_s),
-                "long": publishing().shorts_long_max_seconds - card_s}
-        shorts, spares = ([_at_quiet_ends(s, quiet, duration, most[s.length_type]) for s in clips]
-                          for clips in (shorts, spares))
+    most = {"standard": max(settings.shorts_min_s, settings.shorts_max_s - card_s),
+            "long": publishing().shorts_long_max_seconds - card_s}
+    found = len(shorts)
+    shorts, spares = (_finished(clips, silences, private, quiet, duration, most, settings) for clips in (shorts, spares))
     if private:
-        found = len(shorts)
-        shorts, spares = _off_private(shorts, private, quiet), _off_private(spares, private, quiet)
         if len(shorts) < found:
             shorts, spares = _fill_up(shorts, spares, count)
         shorts = [s.model_copy(update={"index": k}) for k, s in enumerate(shorts, 1)]
@@ -831,6 +840,54 @@ def _opening(job: JobRecord, cfg, opts, moments: list[Moment], judgments, edl, w
             return _Opening("best_moment", m, found)
     job.warnings.append("no moment was good and long enough to start the video with; it starts with the meeting")
     return _Opening("none")
+
+
+def _full_fits(key: str, job: JobRecord, cfg, opened, reel_edl, settings, opts) -> bool:
+    """Whether both values of a tested setting can be made of this full video (publish/experiments.py)."""
+    def made(value: str) -> bool:
+        if value == "highlights":
+            return reel_edl is not None
+        # its warnings are about this video as it is made, not about what could have been
+        aside = job.model_copy(update={"warnings": []})
+        return value == "none" or opened(replace(cfg, full_opening=value), aside).kind == value
+
+    if key == "full_opening":
+        return all(made(value) for value in SETTINGS[key].test_values)
+    if key == "full_intro":
+        return cfg.full_opening != "none" and made(cfg.full_opening) and find_intro_outro(settings, opts.intro_outro).intro is not None
+    return True
+
+
+def _both_openings(tests, moments: list[Moment], judgments, settings, silences, private, quiet: Quiet | None,
+                   duration: float) -> dict[int, dict]:
+    """For a test of what Shorts open on: each moment that has a line for both, opened in both ways. {} without one."""
+    key = "reel_opening"
+    if not tests.compares(experiments.SHORT, key):
+        return {}
+    from publish.settings import current as publishing
+
+    card_s = publishing().shorts_end_card_seconds if publishing().shorts_end_card else 0.0
+    most_s = max(settings.shorts_min_s, settings.shorts_max_s - card_s)
+    out = {}
+    for m in moments:
+        ways = clips_by_opening(m, judgments, SETTINGS[key].test_values, min_s=settings.shorts_min_s, max_s=most_s)
+        done = {way: clip for way, one in ways.items()
+                for clip in _finished([one], silences, private, quiet, duration, {"standard": most_s}, settings)}
+        if ways and len(done) == len(ways):
+            out[m.id] = done
+    return out
+
+
+def _finished(clips: list, silences, private, quiet: Quiet | None, duration: float, most: dict[str, float], settings) -> list:
+    """The clips with both ends where they belong: off the pauses, in a quiet spot, and off what is private
+    (one with something private in its middle is left out). `most`: the longest each length may be."""
+    if silences:
+        clips = [s.model_copy(update=dict(zip(("start", "end"), trim_to_speech(
+            s.start, s.end, silences, settings.silence_pad_after_s, settings.silence_pad_before_s, min_end=s.end), strict=True)))
+            for s in clips]
+    if quiet is not None:
+        clips = [_at_quiet_ends(s, quiet, duration, most[s.length_type]) for s in clips]
+    return _off_private(clips, private, quiet) if private else clips
 
 
 def _at_quiet_ends(clip, quiet: Quiet, duration: float, most_s: float):
