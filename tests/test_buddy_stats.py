@@ -11,6 +11,7 @@ from core.models import JobStatus, YoutubeUpload
 from publish import settings as pub_settings
 from tests.test_buddy import _call, _job, client, hub, rt  # noqa: F401  (fixtures)
 
+YTA = "video_id, day, engaged_views, views, minutes_watched, avg_view_duration_s, avg_view_pct, subs_gained"
 DAY = (datetime.now(UTC) - timedelta(days=3)).date()
 
 
@@ -20,7 +21,7 @@ def _seed(video_id, job_id, kind="short", *, views=100, days_ago=3, **extra):
         db.upsert_video(con, video_id, ours=1, kind=kind, job_id=job_id, title=f"T {video_id}",
                         published_at=posted, duration_s=40.0, **extra)
         db.upsert_snapshot(con, video_id, DAY.isoformat(), views, 5, 1)
-        con.execute("INSERT OR REPLACE INTO yta_daily VALUES (?,?,?,?,?,?,?,?)",
+        con.execute(f"INSERT OR REPLACE INTO yta_daily ({YTA}) VALUES (?,?,?,?,?,?,?,?)",
                     (video_id, DAY.isoformat(), views, views, 20.0, 30.0, 60.0, 2))
 
 
@@ -80,7 +81,7 @@ def test_channel_stats_totals_daily_and_the_days_setting(client, hub):
     _seed("a", "pub-ok", views=100)
     _seed("b", "pub-ok", views=50, days_ago=40)
     with db.connect() as con:  # a day outside the window
-        con.execute("INSERT INTO yta_daily VALUES ('a','2020-01-01',1,9,1.0,1.0,1.0,0)")
+        con.execute(f"INSERT INTO yta_daily ({YTA}) VALUES ('a','2020-01-01',1,9,1.0,1.0,1.0,0)")
     out = _call(client, hub, "get_channel_stats").json()["result"]
     assert out["subscribers"] is None and out["videos"] == 2 and out["views"] == 150
     assert out["daily"] == [{"date": DAY.isoformat(), "views": 150, "watch_time_min": 40.0, "subscribers_gained": 4}]

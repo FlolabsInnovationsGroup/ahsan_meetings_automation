@@ -439,6 +439,12 @@ class Publishing:
     views_pull: bool = True
     views_include_other: bool = True
     views_watch_time: bool = True
+    # How often each video was shown and clicked (the bulk reports of analytics/reach.py).
+    views_reach: bool = True
+    # The ways that led to our videos, and the words people had searched for (analytics/yta.py).
+    views_search_terms: bool = True
+    # At which ages (days) the viewing curve of a video is read (analytics/retention.py); 0 = never.
+    views_retention_days: tuple[int, ...] = (3, 7, 28)
     # Rankings stay off until YouTube accepts the derived-metrics amendment.
     views_rankings: bool = False
 
@@ -486,7 +492,8 @@ class Publishing:
     outside_allowed_keys: tuple[str, ...] = (
         "title_style", "shorts_style", "shorts_hook_seconds", "thumbnail_mode", "hashtags_max", "topic_min_score",
         "shorts_min_own_score", "reel_caption_style", "reel_opening", "full_opening", "full_intro")
-    # Whether another program may run a test: half of the next videos one way, half another.
+    # Whether another program may run a test (publish/experiments.py): half of the next videos
+    # one way, half another.
     outside_tests: bool = False
 
     # --- the chat on the page and in the Command Center (buddy/chatbot.py) -------

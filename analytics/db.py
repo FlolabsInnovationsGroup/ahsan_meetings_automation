@@ -3,8 +3,9 @@
 Same pattern as costs/db.py: WAL, a short connection per call, one lock.
 Job files are deleted after a day or so, so what a video was (team, Short
 style, title style, hook, thumbnail arm) is stored here when it is uploaded.
-Everything here comes from YouTube's API, which must not be kept for long
-without a refresh: purge_all() empties it (pull.purge_if_stale calls it).
+What comes from YouTube's API must not be kept for long without a refresh:
+purge_all() deletes it (pull.purge_if_stale calls it) and leaves only what we
+wrote down ourselves about our own videos.
 """
 
 from __future__ import annotations
@@ -29,7 +30,8 @@ CREATE TABLE IF NOT EXISTS videos (
     stands_alone REAL, screen_hook TEXT,
     published_at TEXT, publish_at TEXT, privacy TEXT, duration_s REAL,
     first_seen TEXT NOT NULL, updated_at TEXT NOT NULL,
-    missing_count INTEGER NOT NULL DEFAULT 0
+    missing_count INTEGER NOT NULL DEFAULT 0,
+    experiment_id TEXT, arm TEXT
 );
 CREATE TABLE IF NOT EXISTS snapshots (
     video_id TEXT NOT NULL, day TEXT NOT NULL, at TEXT NOT NULL,
@@ -40,7 +42,47 @@ CREATE TABLE IF NOT EXISTS yta_daily (
     video_id TEXT NOT NULL, day TEXT NOT NULL,
     engaged_views INTEGER, views INTEGER, minutes_watched REAL,
     avg_view_duration_s REAL, avg_view_pct REAL, subs_gained INTEGER,
+    likes INTEGER, comments INTEGER,
     PRIMARY KEY (video_id, day)
+);
+-- how often a video's picture was shown, and the part of those that were clicked (0 to 1). source '' is
+-- all of them, else YouTube's number of the place where it was shown (analytics/reach.py)
+CREATE TABLE IF NOT EXISTS reach_daily (
+    video_id TEXT NOT NULL, day TEXT NOT NULL, source TEXT NOT NULL DEFAULT '',
+    impressions INTEGER, ctr REAL,
+    PRIMARY KEY (video_id, day, source)
+);
+CREATE TABLE IF NOT EXISTS end_screens (
+    video_id TEXT NOT NULL, day TEXT NOT NULL, shown INTEGER, clicks INTEGER,
+    PRIMARY KEY (video_id, day)
+);
+-- which of YouTube's files a day was taken from, so that an older one never replaces a newer one
+CREATE TABLE IF NOT EXISTS report_files (
+    report TEXT NOT NULL, day TEXT NOT NULL, file_id TEXT NOT NULL, created_at TEXT NOT NULL,
+    PRIMARY KEY (report, day)
+);
+CREATE TABLE IF NOT EXISTS traffic_daily (
+    video_id TEXT NOT NULL, day TEXT NOT NULL, source TEXT NOT NULL, views INTEGER,
+    PRIMARY KEY (video_id, day, source)
+);
+-- what people had typed in YouTube's search before they came, over the days from_day to to_day. A row
+-- with an empty term only says when the video was last asked about
+CREATE TABLE IF NOT EXISTS search_terms (
+    video_id TEXT NOT NULL, term TEXT NOT NULL, views INTEGER NOT NULL,
+    from_day TEXT NOT NULL, to_day TEXT NOT NULL, at TEXT NOT NULL,
+    PRIMARY KEY (video_id, term)
+);
+-- the viewing curve of a video's first age_days days: JSON [[part of the video, watching, against others]]
+CREATE TABLE IF NOT EXISTS retention (
+    video_id TEXT NOT NULL, age_days INTEGER NOT NULL, points TEXT NOT NULL, to_day TEXT NOT NULL,
+    at TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (video_id, age_days)
+);
+-- the whole channel's day, split by "subscribed" (or not) and by "format"
+CREATE TABLE IF NOT EXISTS split_daily (
+    day TEXT NOT NULL, split TEXT NOT NULL, name TEXT NOT NULL,
+    engaged_views INTEGER, views INTEGER, minutes_watched REAL, subs_gained INTEGER,
+    PRIMARY KEY (day, split, name)
 );
 CREATE TABLE IF NOT EXISTS pulls (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -54,8 +96,15 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 _VIDEO_COLUMNS = (
     "ours", "kind", "source", "job_id", "meeting", "series_key", "series_label", "category", "title",
     "title_style", "short_style", "layout", "thumb_arm", "stands_alone", "screen_hook", "published_at",
-    "publish_at", "privacy", "duration_s", "missing_count",
+    "publish_at", "privacy", "duration_s", "missing_count", "experiment_id", "arm",
 )
+# columns a database from before them gets when it is opened
+_ADDED = {"videos": ("experiment_id TEXT", "arm TEXT"), "yta_daily": ("likes INTEGER", "comments INTEGER")}
+# YouTube's numbers of one video, and of the channel
+_OF_A_VIDEO = ("snapshots", "yta_daily", "reach_daily", "end_screens", "traffic_daily", "search_terms", "retention")
+_OF_THE_CHANNEL = ("split_daily", "report_files", "meta")
+# what YouTube says of a video in its own row; everything else there is ours
+_YOUTUBES = ("title", "published_at", "publish_at", "privacy", "duration_s")
 
 _lock = threading.RLock()
 _ready: set[Path] = set()
@@ -80,6 +129,11 @@ def connect():
             try:
                 con.execute("PRAGMA journal_mode=WAL")
                 con.executescript(_SCHEMA)
+                for table, columns in _ADDED.items():
+                    have = {row[1] for row in con.execute(f"PRAGMA table_info({table})")}
+                    for column in columns:
+                        if column.split()[0] not in have:
+                            con.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
                 con.commit()
             finally:
                 con.close()
@@ -140,15 +194,18 @@ def upsert_snapshot(con: sqlite3.Connection, video_id: str, day: str, views, lik
 
 
 def delete_video(con: sqlite3.Connection, video_id: str) -> None:
-    for table in ("videos", "snapshots", "yta_daily"):
+    for table in ("videos", *_OF_A_VIDEO):
         con.execute(f"DELETE FROM {table} WHERE video_id=?", (video_id,))
 
 
 def purge_all() -> None:
-    """Delete every video, snapshot and statistic (the API data policy)."""
+    """Delete everything that came from YouTube (the API data policy). Of our own videos stays what we
+    knew without it: the team, the look, the hook, the title style, the side of a test."""
     with connect() as con:
-        for table in ("videos", "snapshots", "yta_daily", "meta"):
+        for table in (*_OF_A_VIDEO, *_OF_THE_CHANNEL):
             con.execute(f"DELETE FROM {table}")
+        con.execute("DELETE FROM videos WHERE ours=0")
+        con.execute(f"UPDATE videos SET {', '.join(f'{name}=NULL' for name in _YOUTUBES)}, missing_count=0")
 
 
 def get_meta(key: str) -> str | None:

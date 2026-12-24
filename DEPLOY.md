@@ -350,6 +350,17 @@ These were fixed in the program:
 | Let other programs run tests (`outside_tests`) | off | |
 | Keep the list of changes (`audit_keep_days`) | 730 days (30-3650) | `data/state/audit.jsonl`. Your private words are never written into it |
 
+These say which numbers are read from YouTube once a day (they need the connection with every box ticked):
+
+| Setting | Default | What it does |
+|---|---|---|
+| How often videos are shown and clicked (`views_reach`) | on | Orders YouTube's daily bulk reports once and reads the new files. The numbers begin on the day this is on for the first time, with the 30 days before. The YouTube Reporting API must be turned on in the Google Cloud project |
+| Where viewers come from (`views_search_terms`) | on | The ways that led to each video, the words people had searched for (kept 30 days), subscribed or not, and the formats |
+| Days after which the viewing curve is read (`views_retention_days`) | 3, 7, 28 (up to 5 numbers, 0-90) | At which second people leave. 0 alone = never |
+
+When YouTube was disconnected or not read for 30 days its numbers are deleted, as its rules say.
+What we wrote down ourselves about our videos (team, look, hook, title style, side of a test) stays.
+
 How a video starts:
 
 | Setting | Default | What it does |

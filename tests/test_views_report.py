@@ -8,6 +8,8 @@ from fastapi.testclient import TestClient
 from analytics import db, report
 from costs.db import local_day
 
+YTA = "video_id, day, engaged_views, views, minutes_watched, avg_view_duration_s, avg_view_pct, subs_gained"
+
 
 def _ago(n: int) -> str:
     return (date.fromisoformat(local_day()) - timedelta(days=n)).isoformat()
@@ -112,7 +114,7 @@ def test_watch_time_sums_for_the_window_only():
     _snap("w1", 0, 10)
     with db.connect() as con:
         for ago, ev, mins in ((1, 5, 10.0), (2, 3, 6.0), (20, 99, 99.0)):
-            con.execute("INSERT INTO yta_daily VALUES (?,?,?,?,?,?,?,?)", ("w1", _ago(ago), ev, ev, mins, 60.0, 50.0, 1))
+            con.execute(f"INSERT INTO yta_daily ({YTA}) VALUES (?,?,?,?,?,?,?,?)", ("w1", _ago(ago), ev, ev, mins, 60.0, 50.0, 1))
     r = report.report(7)
     assert r["watch"] == {"engaged_views": 8, "minutes_watched": 16.0, "subs_gained": 2}
     assert _row(r, "w1")["watch"]["avg_view_duration_s"] == 60.0
