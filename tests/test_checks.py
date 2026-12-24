@@ -21,6 +21,7 @@ from core.models import RenderManifest, RenderPiece
 from edl.quiet import Quiet
 from publish import describe
 from publish import settings as pub_settings
+from publish.experiments import JobTests
 from quality import checks, report, videos
 from quality.checks import Expect, Source, check_full, check_short
 from slice.captions import Cue
@@ -391,7 +392,7 @@ def test_a_short_that_ends_in_a_pause_is_cut_there_and_made_once(tmp_path, monke
     (tmp_path / "silences.json").write_text(json.dumps({"silences": [[last, 10.0]], "threshold_db": SILENCE_DB, "audio_s": 12.0}))
     clip = ShortClip(index=1, moment_id=0, start=0.0, end=last + 1.6, score=9, title="The plan")
     inp = SimpleNamespace(job_dir=tmp_path, source=source, media=probe_media(source), words=lines, title="Demo", recording_type=None,
-                          job_id="j", shorts=[clip], spares=[], shorts_most=1, critic=None, reel_plan=None, private=[])
+                          job_id="j", shorts=[clip], spares=[], shorts_most=1, critic=None, reel_plan=None, private=[], tests=JobTests(), openings={})
     out = SimpleNamespace(shorts=[], artifacts={}, warnings=[], refused=[], no_short_reason="")
     styles, real = [], outputs_module.render_short_clip
     monkeypatch.setattr(outputs_module, "render_short_clip", lambda *a, style, **k: styles.append(style) or real(*a, style=style, **k))
