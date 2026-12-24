@@ -26,6 +26,7 @@ from core.models import (
     Word,
 )
 from core.timeline import rate_str
+from publish.experiments import JobTests
 from tests.never_post_list import list_only
 
 HAVE_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
@@ -88,7 +89,7 @@ def _fixture(tmp_path, monkeypatch, *, tier="public", deploying=False, **setting
     words = [Word(word="Sensors", start=2.0, end=3.0, speaker="A"), Word(word="drift.", start=3.0, end=4.0, speaker="A"),
              Word(word="outside", start=29.0, end=29.5, speaker="A")]
     inp = deliver.DeliverInputs(render=SimpleNamespace(
-        job_dir=job_dir, words=words, private=[], critic=None, quiet=None, source=Path("meeting.mp4"),
+        job_dir=job_dir, words=words, private=[], critic=None, quiet=None, tests=JobTests(), source=Path("meeting.mp4"),
         media=SimpleNamespace(even_width=640, even_height=360)), moments=[_moment()], segments=[])
     manifest = RenderManifest(kind="full", fps="30", width=640, height=360,
                               pieces=[RenderPiece(src_start_frame=0, src_end_frame=900, out_start_frame=0)])
@@ -163,7 +164,7 @@ def test_the_manifest_row_has_the_agreed_shape(tmp_path, monkeypatch):
                         "card_s", "title", "card_title", "hook", "screen_hook", "chapters", "best_score", "own_score",
                         "stands_alone",
                         "category", "critic", "quality_state", "quality_notes", "checks", "render_s_per_s",
-                        "thumb_src_s", "text"}
+                        "thumb_src_s", "text", "edit_map"}
     assert row["quality_state"] is None and row["checks"]["state"] == "unchecked"  # no video that can be read
     assert row["file"] == "topic/topic_01.mp4"
     assert (row["source_start"], row["source_end"]) == (2.0, pytest.approx(700 / 30, abs=1e-3))
@@ -175,6 +176,10 @@ def test_the_manifest_row_has_the_agreed_shape(tmp_path, monkeypatch):
     assert (row["best_score"], row["stands_alone"], row["category"]) == (9.0, 8.0, "insight")
     assert row["thumb_src_s"] == 3.0
     assert row["text"] == "Sensors drift."  # the cut's own words, not the one after its end
+    # opening, card, the topic with its chapters, and the outro, in seconds of the file
+    assert [(p["kind"], p["start_s"], p["end_s"], p["label"]) for p in row["edit_map"]] == [
+        ("opening", 0.0, 3.0, None), ("card", 3.0, 6.0, None), ("body", 6.0, 27.0, None), ("chapter", 8.0, 21.0, "Drift"),
+        ("chapter", 21.0, 27.0, "Wrap"), ("end_card", 27.0, 30.0, "Outro")]
     json.dumps(row)
 
 

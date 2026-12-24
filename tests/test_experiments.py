@@ -20,6 +20,7 @@ from archive import db, keep, upkeep
 from core.config import get_settings
 from core.models import JobRecord, JobStatus, YoutubeUpload
 from core.registry import SETTINGS
+from decide import topics
 from ledger import audit
 from publish import describe, experiments, series, thumbnail
 from publish import settings as publishing
@@ -32,6 +33,7 @@ from tests.test_buddy import _call, _job, client, hub, rt  # noqa: F401  (fixtur
 from tests.test_openings import _lines, _two_openings
 from tests.test_pipeline import _make_job, _owner_clips, _scored_meeting
 from tests.test_reel_fix import Studio, _reel_job
+from tests.test_topic_select import cfg, moment, plain, segs
 
 ANN = audit.Who("Ann", "page")
 TEAM = "Garden Robots Meeting"
@@ -407,6 +409,29 @@ def test_a_short_opens_on_the_claim_or_on_the_question(monkeypatch):
         side = experiments.side_of(f"p{n}", "short", 1)
         assert made[1].start == ways[side.value].start and made[1].index == 1
     assert {i["arm"] for i in _items()} == {"A", "B"}
+
+
+def test_topic_videos_open_on_their_side_too():
+    begin("reel_opening", format="topic")
+    lines = [{**s, "text": "Why is that?" if i == 114 else "So it is."} for i, s in enumerate(segs())]
+    both = moment(0, 400, 1000, peak_index=117, short_start=464.0, openings=[(464.0, 9.0), (456.0, 6.0)])
+    whole, chapters = plain()
+    seen = {}
+    for n, best in enumerate((both, both, both.model_copy(update={"openings": []}))):
+        tests = _tests(f"m{n}")
+
+        def opening_of(number, has_both, tests=tests):
+            tests.give("topic", number, lambda key: key != "reel_opening" or has_both)
+            return tests.cfg("topic", number).reel_opening
+
+        [cut] = topics.pick_cuts(whole, chapters, [best], cfg(reel_opening="auto"), segments=lines, opening_of=opening_of)
+        side = experiments.side_of(f"m{n}", "topic", 1)
+        seen[n] = side and side.arm
+        assert cut.open_span[0] == (456.0 if side and side.value == "question" else 464.0)
+    assert {seen[0], seen[1]} == {"A", "B"} and seen[2] is None  # the last one has only one line to open on
+    _tests("m0").after_topics([{"file": "topic/topic_01.mp4", "open_s": 15.0}])
+    _tests("m1").after_topics([{"file": "topic/topic_01.mp4", "open_s": 0.0}])  # it lost its opening on the way
+    assert [bool(i["applied"]) for i in _items()] == [True, False]
 
 
 def test_the_re_rank_is_asked_for_the_question_only_when_a_test_needs_it(monkeypatch):
