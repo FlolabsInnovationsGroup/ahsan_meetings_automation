@@ -143,7 +143,8 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
     job.bundle_path = job.bundle_sha256 = None
     job.bundle_bytes = None
     job.chapters_path = job.output_video_path = None
-    job.final_offset_s = job.intro_s = job.outro_s = 0.0
+    job.final_offset_s = job.intro_s = job.intro_at_s = job.outro_s = 0.0
+    job.opening = ""
     job.nothing_kept, job.removed_pct, job.no_short_reason = False, None, ""
     job.private_cut = job.private_open = 0
     job.quality_state, job.quality_notes = "", []

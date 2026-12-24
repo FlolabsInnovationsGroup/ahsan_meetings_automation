@@ -485,7 +485,7 @@ class Publishing:
     # `outside`); everything else it can only propose to a person.
     outside_allowed_keys: tuple[str, ...] = (
         "title_style", "shorts_style", "shorts_hook_seconds", "thumbnail_mode", "hashtags_max", "topic_min_score",
-        "shorts_min_own_score", "reel_caption_style", "reel_opening", "full_opening")
+        "shorts_min_own_score", "reel_caption_style", "reel_opening", "full_opening", "full_intro")
     # Whether another program may run a test: half of the next videos one way, half another.
     outside_tests: bool = False
 

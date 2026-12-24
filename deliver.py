@@ -112,6 +112,7 @@ def deliver(job: JobRecord, update: Callable[[JobRecord], None], inp: DeliverInp
     job.output_video_path = str(out.final_path)
     job.final_offset_s = round(out.final_offset_s, 6)
     job.intro_s, job.outro_s = round(out.intro_s, 6), round(out.outro_s, 6)
+    job.opening, job.intro_at_s = inp.render.opening, round(out.intro_at_s, 6)
     for name, secs in out.timings.items():
         job.stage_timings[f"render_{name}"] = secs
     _write_json(job_dir / "render_manifest.json", {

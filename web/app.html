@@ -2070,6 +2070,23 @@ function addLink(parent, href, text, opts = {}) {
   return a;
 }
 
+// What the finished video consists of: intro, opening (+ title card), meeting, outro; the
+// intro may come after the opening (job.intro_at_s).
+function finalNote(job) {
+  const offset = job.final_offset_s || 0;
+  const intro = job.intro_s || 0;
+  const opens = offset - intro > 0.01;
+  const wanted = job.opening || "highlights";
+  const parts = [intro > 0 ? "the intro" : "", opens ? (wanted === "best_moment" ? "its best moment" : "the highlights reel") : ""];
+  if ((job.intro_at_s || 0) > 0) parts.reverse();
+  return (offset > 0
+    ? `Opens with ${parts.filter(Boolean).join(" and ")}; the full meeting starts at ${clock(offset)}.`
+    : "The cleaned meeting.")
+    + (!opens && wanted === "highlights" ? " No highlights reel for this one." : "")
+    + ((job.outro_s || 0) > 0 ? " Ends with the outro." : "")
+    + (job.no_short_reason ? " " + job.no_short_reason : "");
+}
+
 // Everything the job delivered, from job.artifacts (only files that are ok
 // and still on disk get a player or a link; the zip always has them all).
 function renderResults(job) {
@@ -2084,17 +2101,7 @@ function renderResults(job) {
   } else {
     videoEl.style.display = "none";
   }
-  // final.mp4 = intro + highlights reel (+ title card) + meeting + outro
-  const offset = job.final_offset_s || 0;
-  const intro = job.intro_s || 0;
-  const reel = offset - intro > 0.01;
-  const opening = [intro > 0 ? "the intro" : "", reel ? "the highlights reel" : ""].filter(Boolean).join(" and ");
-  finalNoteEl.textContent = (offset > 0
-    ? `Opens with ${opening}; the full meeting starts at ${clock(offset)}.`
-    : "The cleaned meeting.")
-    + (reel ? "" : " No highlights reel for this one.")
-    + ((job.outro_s || 0) > 0 ? " Ends with the outro." : "")
-    + (job.no_short_reason ? " " + job.no_short_reason : "");
+  finalNoteEl.textContent = finalNote(job);
 
   resultActionsEl.textContent = "";
   if (job.bundle_path) addLink(resultActionsEl, `/jobs/${id}/bundle`, "Download everything (.zip)", { download: true, primary: true });
@@ -3407,8 +3414,9 @@ pubShow.addEventListener("change", () => {
 let lookView = "all";
 function lookPreview(views) {
   const box = sideEl("div", "look"), row = sideEl("div", "choice-row"), img = sideEl("img");
-  const said = sideEl("p", "pub-help", "A sample reel, as the saved settings make it. The shaded part is where an app puts its own buttons, " +
-    "name and text. TikTok and LinkedIn publish no exact numbers, so theirs is the strictest of the others.");
+  const help = "A sample reel, as the saved settings make it. The shaded part is where an app puts its own buttons, " +
+    "name and text. TikTok and LinkedIn publish no exact numbers, so theirs is the strictest of the others.";
+  const said = sideEl("p", "pub-help", help);
   row.setAttribute("role", "group"); row.setAttribute("aria-label", "What is shown over the sample reel");
   img.loading = "lazy"; img.width = 540; img.height = 960;
   const show = (view) => {
@@ -3424,7 +3432,7 @@ function lookPreview(views) {
     row.appendChild(btn);
   });
   img.addEventListener("error", () => { img.hidden = true; said.textContent = "The sample picture can't be drawn right now."; });
-  img.addEventListener("load", () => { img.hidden = false; });
+  img.addEventListener("load", () => { img.hidden = false; said.textContent = help; });
   show(views.find((view) => view.value === lookView) || views[0]);
   box.append(said, row, img);
   return box;

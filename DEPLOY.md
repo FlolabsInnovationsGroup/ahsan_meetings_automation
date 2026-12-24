@@ -346,7 +346,7 @@ These were fixed in the program:
 | Line under the arrow on the end card (`end_card_line`) | Full meeting on our channel | Empty = none. Promise no link unless you set the related video by hand in YouTube Studio |
 | Tell YouTube that videos hold altered or synthetic content (`altered_content`) | off | On: YouTube labels every new video |
 | Videos are made for children (`made_for_kids`) | off | |
-| Settings another program may change (`outside_allowed_keys`) | 10 of them: title style, Shorts style, hook card, thumbnails, hashtags, two score bars, captions in a reel, what Shorts open on, what a full video starts with | Everything else it can only propose. Privacy, costs, models, teams, visibility and the checks can never be put on this list |
+| Settings another program may change (`outside_allowed_keys`) | 11 of them: title style, Shorts style, hook card, thumbnails, hashtags, two score bars, captions in a reel, what Shorts open on, what a full video starts with, where its intro plays | Everything else it can only propose. Privacy, costs, models, teams, visibility and the checks can never be put on this list |
 | Let other programs run tests (`outside_tests`) | off | |
 | Keep the list of changes (`audit_keep_days`) | 730 days (30-3650) | `data/state/audit.jsonl`. Your private words are never written into it |
 
