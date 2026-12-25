@@ -3691,7 +3691,6 @@ try { choicesSection.open = localStorage.getItem("hc_side_choicesSection") === "
 choicesSection.addEventListener("toggle", () => {
   try { localStorage.setItem("hc_side_choicesSection", choicesSection.open ? "open" : "closed"); } catch (e) { /* not important */ }
   if (choicesSection.open) loadChoices();
-  loadTests();
 });
 loadChoices(); // also closed: the summary says how many are waiting
 
