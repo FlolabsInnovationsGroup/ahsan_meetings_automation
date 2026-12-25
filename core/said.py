@@ -64,6 +64,14 @@ _LITTLE = {
     "gets", "got", "has", "have", "had", "own", "too", "very", "go", "goes", "make", "makes", "made", "stop", "use",
     "works", "work", "really", "never", "always", "every", "without", "between", "through", "back", "down",
 }
+# words that carry no meaning of their own: their first letters in a row are chance, not a name said in full
+_FILLER = _LITTLE | {
+    "the", "and", "but", "for", "with", "this", "that", "these", "those", "what", "when", "where", "which", "who", "why", "how",
+    "all", "any", "our", "your", "his", "her", "their", "its", "they", "she", "can", "could", "will", "would", "should", "not",
+    "then", "than", "there", "here", "just", "like", "also", "well", "now", "yes", "yeah", "okay", "some", "into", "from",
+    "about", "because", "saw", "see", "say", "said", "know", "think", "want", "let", "put", "take", "come", "came", "went",
+}
+_INNER = {"per", "of", "and"}  # may stand inside a name said in full: "frames per second"
 
 
 # ------------------------------------------------------------------ numbers
@@ -77,6 +85,16 @@ _FIGURES = [(re.compile(rf"\b(?:{word})\b", re.IGNORECASE), re.compile(rf"\b(?:{
     ("thrice|tripl(?:e[sd]?|ing)|threefold", r"thrice|tripl|threefold|(?:3|three)[ -]?(?:x\b|times|fold)"),
     ("quadrupl(?:e[sd]?|ing)|fourfold", r"quadrupl|fourfold|(?:4|four)[ -]?(?:x\b|times|fold)"),
     ("tenfold", r"tenfold|(?:10|ten)[ -]?(?:x\b|times|fold)"),
+    # "a third of the cost" is a figure; "this quarter the team" and "the third option" are not
+    (r"(?:a|one|two)[ -]thirds?|thirds? (?:of|the|less|more|cheaper|faster)", r"third|(?:33|66|67) ?(?:%|percent)"),
+    ((r"(?:a|one|three)[ -]quarters?|(?<!this )(?<!last )(?<!next )(?<!per )(?<!each )(?<!every )(?<!first )(?<!second )"
+     r"(?<!third )(?<!fourth )quarters? (?:of|the|less|more|cheaper|faster)"),
+     r"quarter|(?:25|75|twenty[ -]five|seventy[ -]five) ?(?:%|percent)"),
+    (r"(?:a|one|two|three|four)[ -]fifths?|fifths? of", r"fifth|(?:20|twenty) ?(?:%|percent)"),
+    (r"(?:a|one)[ -]tenth|tenths? of", r"tenth|(?:10|ten) ?(?:%|percent)"),
+    *((rf"{word}[ -]?fold", rf"(?:{number}|{word})[ -]?(?:x\b|times|fold)") for word, number in (
+        ("five", 5), ("six", 6), ("seven", 7), ("eight", 8), ("nine", 9), ("twelve", 12), ("fifteen", 15), ("twenty", 20),
+        ("fifty", 50), ("hundred", 100))),
     ("dozens?", "dozen"), ("hundreds", "hundreds"), ("thousands", "thousands"), ("millions", "millions"),
     ("billions", "billions"))]
 
@@ -181,7 +199,7 @@ class Spoken:
         self._low = unicodedata.normalize("NFKC", text).lower().replace("’", "'")
         words = [w.split("'")[0] for w in _WORD.findall(self._low)]
         self._words = set(words)
-        self._initials = "".join(w[0] for w in words if w)
+        self._row = [w for w in words if w]
         self._stems = {_stem(w) for w in self._words}
         self._compact = re.sub(r"[\W_]", "", self._low)
 
@@ -194,7 +212,19 @@ class Spoken:
         if shaped(word) and len(low) >= 3:
             if any(c.isdigit() for c in low) or not word.isupper():
                 return low in self._compact
-            return low in self._initials
+            return self._in_full(low)
+        return False
+
+    def _in_full(self, low: str) -> bool:
+        """Its letters were spelled out ("m c p"), or are the first ones of words with a meaning ("frames per
+        second"). "As we saw" is no AWS."""
+        n = len(low)
+        for i in range(len(self._row) - n + 1):
+            run = self._row[i: i + n]
+            if all(w[0] == c for w, c in zip(run, low, strict=True)) and (all(len(w) == 1 for w in run) or (
+                    run[0] not in _INNER and run[-1] not in _INNER
+                    and all(w in _INNER or (len(w) >= 3 and w not in _FILLER) for w in run))):
+                return True
         return False
 
 

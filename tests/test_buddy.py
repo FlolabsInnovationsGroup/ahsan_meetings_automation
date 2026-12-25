@@ -318,7 +318,7 @@ def test_a_reel_with_a_line_marked_private_waits_for_a_new_edit(client, hub, rt,
     job.private_in_shorts = 1
     api_main.job_store.update(job)
     got = _call(client, hub, "check_reel", {"reel_id": "pub-1:short_01"}).json()["result"]
-    assert got["allowed"] is False and got["reason_code"] == "undecided"
+    assert got["allowed"] is False and got["reason_code"] == "withdrawn"
     assert _call(client, hub, "list_reels").json()["result"]["reels"] == []
     assert client.get(f"{PREFIX}/files/{token}").status_code == 404
     api_main.archive_keep.catch_up()

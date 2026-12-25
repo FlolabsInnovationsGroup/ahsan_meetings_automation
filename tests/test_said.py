@@ -55,3 +55,29 @@ def test_numbers_said_one_after_the_other_are_not_added_up():
 def test_a_title_states_nothing_that_was_not_said(title):
     assert not _grounded(title, "This makes the builds cheaper by some percent.")
     assert _grounded("How This Makes Builds Cheaper", "This makes the builds cheaper by some percent.")
+
+
+@pytest.mark.parametrize("title", ["A Third of the Cost", "Quarter the Cost", "Sixfold Faster", "Tenth of the Cost",
+                                   "Two Thirds Less Code", "Three Quarters of It", "Twenty-Fold Faster"])
+def test_a_fraction_or_a_fold_nobody_said_is_a_figure_nobody_said(title):
+    assert unsaid(title, "we made the build cost much less and it is faster now")
+
+
+@pytest.mark.parametrize(("title", "spoken"), [
+    ("A Third of the Cost", "it is about a third of the cost now"), ("A Third of the Cost", "that is 33 percent of the cost"),
+    ("Quarter the Cost", "a quarter of the cost"), ("Sixfold Faster", "six times faster"), ("Tenth of the Cost", "ten percent of the cost"),
+    ("What We Built This Quarter", "what we built in these months"), ("The Third Option", "the other option we have"),
+    ("Scaffold the Service", "we scaffold the service")])
+def test_a_fraction_that_was_said_and_ordinary_words_are_fine(title, spoken):
+    assert unsaid(title, spoken) == ""
+
+
+@pytest.mark.parametrize(("text", "spoken"), [
+    ("We Run It on AWS Now", "so as we saw last week we run it on that now"), ("IAM Rules We Fixed", "it all made sense and we fixed the rules")])
+def test_first_letters_of_little_words_are_no_name(text, spoken):
+    assert unsaid(text, spoken)
+
+
+@pytest.mark.parametrize("spoken", ["sixty frames per second", "f p s", "the FPS went up", "f.p.s. is what counts"])
+def test_a_name_said_in_full_or_spelled_out_was_said(spoken):
+    assert unsaid("More FPS", f"we get more {spoken}") == ""
