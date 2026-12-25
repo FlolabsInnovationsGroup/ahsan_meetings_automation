@@ -11,6 +11,11 @@ shown on the page, and is tried again until it is private, no longer on the
 list, or gone. A video older than the setting "pull_back_days" is not changed:
 it is an open problem a person settles in YouTube Studio.
 
+An upload of such a meeting that was cut off is settled here as well: YouTube may
+have had the whole file already, and there is no next try that would ask (every
+upload looks at the never-post list first). A finished one goes on the posted
+list and is taken back in the same pass; one that is partly there is closed.
+
 State: storage_dir/state/pull_back.json. "open" = what could not be done yet,
 "done" = settled (private or gone); a video a person makes public again after
 that is left alone, as long as its meeting stays on the list, however long ago
@@ -47,6 +52,10 @@ NO_PERMISSION = ("The app may not change videos on the channel. Reconnect YouTub
 NOT_SHOWN_YET = "YouTube does not show this video yet; tried again until it does."
 TOO_OLD = ('It was posted more than {days} days ago, further back than the app changes videos. Make it private in '
            'YouTube Studio, or raise "Take down videos posted in the last (days)" under Publishing (0 = no limit).')
+
+CUT_OFF = ("Its upload was cut off, YouTube no longer knows the link, and the video isn't among the channel's latest. Look in "
+           "YouTube Studio, then tell the app under Posted whether it is there; the app keeps looking too.")
+CLOSED = "Cut off, and closed by the app because its meeting must not be on the channel: nothing of it is on YouTube."
 
 _running = threading.Lock()
 _file_lock = threading.Lock()
@@ -118,7 +127,7 @@ def _parse(raw: str | None) -> datetime | None:
 def _read() -> dict:
     data = files.read_json(files.state_dir() / FILE, {})
     data = data if isinstance(data, dict) else {}
-    record = {name: dict(data[name]) if isinstance(data.get(name), dict) else {} for name in ("open", "done")}
+    record = {name: dict(data[name]) if isinstance(data.get(name), dict) else {} for name in ("open", "done", "cut_off")}
     made = data.get("made") if isinstance(data.get("made"), list) else []
     record["made"] = [row for row in made if isinstance(row, dict)]
     return record
@@ -130,8 +139,11 @@ def _write(before: dict, after: dict) -> None:
 
 
 def open_problems() -> list[dict]:
-    """The videos that should be private and could not be made so yet, oldest first."""
-    rows = [{"video_id": vid, **row} for vid, row in _read()["open"].items() if isinstance(row, dict)]
+    """The videos that should be private and could not be made so yet, oldest first. One without
+    a `video_id` is a cut-off upload that may have become a video."""
+    record = _read()
+    rows = [{"video_id": vid, **row} for vid, row in record["open"].items() if isinstance(row, dict)]
+    rows += [{"video_id": None, "key": key, **row} for key, row in record["cut_off"].items() if isinstance(row, dict)]
     return sorted(rows, key=lambda row: row.get("since") or "")
 
 
@@ -207,11 +219,77 @@ def _wanted() -> tuple[dict[str, tuple[Upload, str]], set[str]]:
     return wanted, allowed - set(wanted)
 
 
+def _wait(tries: int) -> timedelta:
+    return min(FIRST_WAIT * 2 ** min(tries - 1, 10), MAX_WAIT)
+
+
+def _cut_off(record: dict, now: datetime) -> dict[str, dict]:
+    """Settle the cut-off uploads of meetings that must not be on the channel. Returns what is
+    left: the key -> its open problem."""
+    from autopilot import never_post
+
+    listed, left = never_post.entries(), {}
+    for upload in get_ledger().needing_check():
+        why = why_private(upload, listed)
+        if why is None:
+            continue
+        row = record["cut_off"].get(upload.key) if isinstance(record["cut_off"].get(upload.key), dict) else {}
+        next_try = _parse(row.get("next_try_at"))
+        if next_try is not None and next_try > now:
+            left[upload.key] = row
+            continue
+        outcome = optional.call("upload", 0, lambda u=upload: _settle(u), essential=True)
+        if outcome.status == optional.DONE and outcome.value:
+            continue
+        tries = row.get("tries", 0) + 1
+        since = row.get("since") or now.isoformat(timespec="seconds")
+        # not found: YouTube may only be slow to show it; after a day once a day is enough
+        wait = _wait(tries) if outcome.status != optional.DONE or _new(upload.updated_at or since, now) else SHOWS_WITHIN
+        reason = CUT_OFF if outcome.status == optional.DONE else outcome.reason or "YouTube could not be asked about it."
+        logger.error("the cut-off upload %s must not be on the channel and is not settled: %s", upload.key, reason)
+        left[upload.key] = {"title": upload.title, "meeting": upload.meeting, "url": None, "why": why, "since": since,
+                            "tries": tries, "reason": reason, "next_try_at": (now + wait).isoformat(timespec="seconds")}
+    return left
+
+
+def _settle(upload: Upload) -> bool:
+    """Ask YouTube where a cut-off upload stands. True: it is on the posted list now, or it can never
+    become a video. False: nobody can tell."""
+    where, value = "gone", None
+    if upload.session_uri:
+        where, value = youtube.session_status(upload.session_uri, _size(upload))
+    if where == "partial":
+        youtube.close_session(upload.session_uri)
+        get_ledger().resolve(upload.key, on_youtube=False, why=CLOSED)
+        logger.warning("closed the cut-off upload %s: its meeting must not be on the channel", upload.key)
+        return True
+    found = value if where == "done" else youtube.find_by_marker(upload.marker)
+    if not found:
+        return False
+    logger.warning("the cut-off upload %s is on the channel after all: %s", upload.key, found)
+    get_ledger().published(upload.key, str(found))
+    return True
+
+
+def _size(upload: Upload) -> int | str:
+    name = {"full": "final.mp4", "short": f"shorts/short_{upload.index or 0:02d}.mp4",
+            "topic": f"topic/topic_{upload.index or 0:02d}.mp4"}.get(upload.kind, "")
+    try:
+        return (get_settings().jobs_dir / upload.job_id / name).stat().st_size if upload.job_id and name else "*"
+    except OSError:  # the job's files are gone
+        return "*"
+
+
 def _pass(now: datetime) -> dict:
     from publish import series
 
     series.remember_never()
     record = _read()
+    try:
+        cut_off = _cut_off(record, now)
+    except Exception:  # the videos that are on the channel for certain come first
+        logger.exception("the cut-off uploads could not be looked at")
+        cut_off = record["cut_off"]
     wanted, allowed = _wanted()
     days = publishing.current().pull_back_days
     oldest = now - timedelta(days=days) if days else None  # None: no limit
@@ -255,7 +333,7 @@ def _pass(now: datetime) -> dict:
                 _not_public(vid)
             continue
         tries = problem["tries"] + 1
-        wait = now + min(FIRST_WAIT * 2 ** min(tries - 1, 10), MAX_WAIT)
+        wait = now + _wait(tries)
         reason = NOT_SHOWN_YET if not_shown else outcome.reason or "YouTube did not accept the change."
         logger.error("%s (%s) should be private and could not be changed: %s", vid, upload.key, reason)
         changed[vid] = {**problem, "tries": tries, "reason": reason, "next_try_at": wait.isoformat(timespec="seconds")}
@@ -268,7 +346,7 @@ def _pass(now: datetime) -> dict:
         after = {"open": {v: r for v, r in before["open"].items() if v in wanted},
                  # allowed again: forgotten, so putting the meeting back on the list takes the video back again
                  "done": {v: at for v, at in before["done"].items() if v not in allowed},
-                 "made": before["made"] + made}
+                 "made": before["made"] + made, "cut_off": cut_off}
         for vid, problem in changed.items():
             if problem is None:
                 after["open"].pop(vid, None)
@@ -276,7 +354,7 @@ def _pass(now: datetime) -> dict:
             elif vid not in after["done"]:
                 after["open"][vid] = problem
         _write(before, after)
-    return {"made_private": len(made), "open": len(after["open"])}
+    return {"made_private": len(made), "open": len(after["open"]) + len(cut_off)}
 
 
 def _not_public(video_id: str) -> None:

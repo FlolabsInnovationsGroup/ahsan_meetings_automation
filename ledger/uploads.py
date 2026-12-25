@@ -291,7 +291,7 @@ class Ledger:
                 upload.by = "person"
             else:  # a person checked: it is not on the channel, so a new upload is safe
                 upload.state, upload.session_uri = "failed", None
-                upload.error = "Checked by a person: not on YouTube."
+                upload.error = event.get("error") or "Checked by a person: not on YouTube."
         else:
             raise ValueError(f"unknown event {kind!r}")
 
@@ -466,10 +466,10 @@ class Ledger:
         with self._lock:
             self._active.discard(key)
 
-    def resolve(self, key: str, *, on_youtube: bool, url: str = "") -> Upload:
+    def resolve(self, key: str, *, on_youtube: bool, url: str = "", why: str = "") -> Upload:
         """A person checked YouTube for an item waiting for a check (or one
         whose upload was cut off): it is there (`url`), or it is not, and then
-        it may be uploaded again."""
+        it may be uploaded again. `why`: how the app itself knows that it is not there."""
         with self._lock:
             upload = self._uploads.get(key)
             if upload is None:
@@ -484,7 +484,7 @@ class Ledger:
                     raise ValueError("That doesn't look like a YouTube link.")
                 fields = {"outcome": "posted", "video_id": video_id, "url": video_url(upload.kind, video_id)}
             else:
-                fields = {"outcome": "not_posted"}
+                fields = {"outcome": "not_posted", **({"error": why[:500]} if why else {})}
             record = files.append_jsonl(self.journal_path, {
                 "at": files.now_iso(), "event": "resolved", "key": key, **fields})
             self._apply(record)

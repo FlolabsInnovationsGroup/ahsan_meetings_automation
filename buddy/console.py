@@ -140,6 +140,7 @@ _WHERE_TO_LOOK = {
     "ai_budget": 'Raise a limit in the settings under "What the AI may cost", or wait until it starts anew.',
     "no_zoom_accounts": 'Add them under "From Zoom" on the Editor\'s page.',
     "refused_events": 'Look under "The server" on the Editor\'s page.',
+    "waiting_events": "Look whether the Command Center runs; the Editor keeps trying. Restart the Editor if it goes on.",
     "unreadable_meetings": 'Look under "The server" on the Editor\'s page.',
 }
 
@@ -343,8 +344,13 @@ def inbox() -> list[dict]:
     keep_for = timedelta(days=publishing.current().held_keep_days)
     out = []
     for p in pullback.open_problems():
-        out.append(_item("pull_back_failed", p["video_id"], "A video that must be private is still on the channel",
-                         "It belongs to a meeting that must never be posted, and YouTube did not let the Editor make it private yet.",
+        cut = p["video_id"] is None  # an upload that was cut off: it may have become a video
+        ref = hashlib.sha256(str(p.get("key")).encode()).hexdigest()[:16] if cut else p["video_id"]
+        out.append(_item("pull_back_failed", ref, "A cut-off upload that must be private may be on the channel" if cut
+                         else "A video that must be private is still on the channel",
+                         "It belongs to a meeting that must never be posted, and " + (
+                             "YouTube could not tell the Editor yet whether it arrived." if cut
+                             else "YouTube did not let the Editor make it private yet."),
                          "The Editor keeps trying. Make it private in YouTube Studio to be sure.",
                          [_choice("Check the channel again", "check_channel", "main")], platform="youtube",
                          version=str(p.get("since") or "")))

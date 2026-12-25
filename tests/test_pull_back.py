@@ -11,6 +11,7 @@ import api.main as api_main
 from autopilot import never_post
 from autopilot.store import Meeting
 from autopilot.store import store as autopilot_store
+from buddy import console
 from core.config import get_settings
 from ledger import files, uploads
 from ledger.uploads import get_ledger
@@ -403,3 +404,82 @@ def test_the_videos_the_app_made_private_stay_listed_for_the_owner(channel):
     [video] = TestClient(api_main.app).get("/autopilot").json()["taken_down"]
     assert video["title"] == "Moving the store to Redis" and video["url"] == "https://youtu.be/vid-m1"
     assert "never" in video["why"] and video["at"]
+
+
+# ------------------------------------------------------------------ cut-off uploads
+
+
+def _cut_off(uuid="m1", topic="Monday catch-up"):
+    """The connection went away while YouTube answered the last piece."""
+    item = uploads.Item(f"zoom:{uuid}|full", f"zoom:{uuid}", "full", f"job-{uuid}", topic, topic=topic, meeting_id=WANTED_ID)
+    get_ledger().begin(item, title="Moving the store to Redis", privacy="public", by="autopilot")
+    get_ledger().session_started(item.key, "https://upload.example/link-1")
+    get_ledger().stopped(item.key, "network trouble")
+    get_ledger().end(item.key)
+    return item.key
+
+
+@pytest.fixture
+def link(monkeypatch):
+    """What YouTube says about the upload link, and what was asked."""
+    said = SimpleNamespace(status=("gone", None), found=None, asked=[], closed=[], searched=[])
+
+    def status(uri, size):
+        said.asked.append((uri, size))
+        if isinstance(said.status, Exception):
+            raise said.status
+        return said.status
+    monkeypatch.setattr(yt, "session_status", status)
+    monkeypatch.setattr(yt, "find_by_marker", lambda marker: said.searched.append(marker) or said.found)
+    monkeypatch.setattr(yt, "close_session", said.closed.append)
+    return said
+
+
+def test_a_cut_off_upload_that_had_arrived_is_made_private(channel, link):
+    key = _cut_off()
+    link.status = ("done", "vid-late")
+    assert pullback.run(NOW) == {"made_private": 0, "open": 0}
+    assert link.asked == [] and get_ledger().get(key).state == "interrupted"  # the next try of its meeting finishes it
+    never_post.set_entries([*never_post.DEFAULT_ENTRIES, WANTED_ID])
+    assert pullback.run(NOW) == {"made_private": 1, "open": 0}
+    assert channel == ["vid-late"] and link.asked == [("https://upload.example/link-1", "*")]
+    assert get_ledger().get(key).video_id == "vid-late"
+    _again()
+    assert pullback.run(NOW + timedelta(hours=1)) == {"made_private": 0, "open": 0} and len(link.asked) == 1
+
+
+def test_a_cut_off_upload_that_is_partly_there_can_never_finish(channel, link):
+    key = _cut_off()
+    never_post.set_entries([*never_post.DEFAULT_ENTRIES, WANTED_ID])
+    link.status = ("partial", 5000)
+    assert pullback.run(NOW) == {"made_private": 0, "open": 0}
+    assert link.closed == ["https://upload.example/link-1"] and get_ledger().needing_check() == []
+    _again()
+    assert get_ledger().get(key).error == pullback.CLOSED and get_ledger().get(key).session_uri is None
+
+
+def test_a_cut_off_upload_nobody_can_find_stays_an_open_problem(channel, link):
+    _cut_off()
+    never_post.set_entries([*never_post.DEFAULT_ENTRIES, WANTED_ID])
+    link.status = ConnectionResetError("no line")
+    assert pullback.run(NOW)["open"] == 1
+    link.status = ("gone", None)
+    assert pullback.run(NOW + timedelta(minutes=1))["open"] == 1 and len(link.asked) == 1  # not every pass
+    assert pullback.run(NOW + timedelta(minutes=6))["open"] == 1 and len(link.searched) == 1
+    [problem] = pullback.open_problems()
+    assert problem["video_id"] is None and problem["reason"] == pullback.CUT_OFF
+    [shown] = TestClient(api_main.app).get("/autopilot").json()["problems"]
+    assert shown["kind"] == "must_be_private" and "YouTube Studio" in shown["text"]
+    [waits] = [i for i in console.inbox() if i["kind"] == "pull_back_failed"]
+    assert "cut-off upload" in waits["title"] and "Monday catch-up" not in str(waits)
+    link.found = "vid-late"  # YouTube was only slow to show it
+    assert pullback.run(NOW + timedelta(hours=2)) == {"made_private": 1, "open": 0}
+    assert channel == ["vid-late"] and pullback.open_problems() == []
+
+
+def test_a_meeting_that_is_allowed_again_is_no_open_problem(channel, link):
+    _cut_off()
+    never_post.set_entries([*never_post.DEFAULT_ENTRIES, WANTED_ID])
+    assert pullback.run(NOW)["open"] == 1
+    never_post.set_entries([*never_post.DEFAULT_ENTRIES])
+    assert pullback.run(NOW + timedelta(minutes=1)) == {"made_private": 0, "open": 0}

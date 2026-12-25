@@ -515,8 +515,20 @@ def _start_session(request) -> str:
         raise HttpError(resp, content, uri=request.uri)
 
 
-def session_status(session_uri: str, size: int) -> tuple[str, "str | int | None"]:
-    """Where an upload link stands: ("done", video_id) when YouTube has the
+def close_session(session_uri: str) -> None:
+    """End an upload link: what was sent is thrown away and no video can come of it any
+    more. Raises when YouTube does not say so: try again later."""
+    from googleapiclient.errors import HttpError
+
+    http = _authorized_http(_load_credentials())
+    resp, content = http.request(session_uri, "DELETE", headers={"Content-Length": "0"})
+    if resp.status not in (200, 204, 404, 410, 499):  # 499 is what Google's upload servers answer to a cancelled upload
+        raise HttpError(resp, content, uri=session_uri)
+
+
+def session_status(session_uri: str, size: int | str) -> tuple[str, "str | int | None"]:
+    """`size` is the file's, "*" when it is not known any more. Where an upload link
+    stands: ("done", video_id) when YouTube has the
     whole video, ("partial", next_byte) when it has part of it, ("gone",
     None) when YouTube no longer knows the link (it expired). Raises on a
     network error or any other answer: try again later."""

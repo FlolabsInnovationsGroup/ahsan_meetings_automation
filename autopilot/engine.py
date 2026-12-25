@@ -609,8 +609,10 @@ class Engine:
             logger.warning("autopilot: not posting %r (%s): %s", m.topic, uuid, why)
             m.state, m.next_try_at = "skipped", None
             m.error = explain(m, f"Never posted: {why}", why=f"{why}, found in the last check right before upload",
-                              done="it was processed, but none of its videos were uploaded; its files stay on the "
-                                   "server until the retention hours are up",
+                              done=("nothing more of it is uploaded, and what is on YouTube or was cut off on the way there is "
+                                    "taken back" if already_on_youtube(f"zoom:{uuid}")
+                                    else "it was processed, but none of its videos were uploaded")
+                              + "; its files stay on the server until the retention hours are up",
                               todo="nothing, unless it is a real team meeting: then take the entry off the never-post "
                                    "list and press Retry")
             m.updated_at = iso(self.clock())
