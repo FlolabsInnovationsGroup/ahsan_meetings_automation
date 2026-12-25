@@ -66,12 +66,14 @@ PRIVATE = "a new team's meeting. Open Needs you to see which one"
 _FILLER = re.compile(r"^(?:please )+|(?: (?:please|right now|for now|now))+$")
 _PAUSE = re.compile(r"pause(?: (?:it|(?P<what>.+)))?")
 _ALL = {"everything", "all", "it all", "all of them", "all of it", "everybody", "everyone"}
-_STATUS = re.compile(r"(?:the )?status(?: report)?(?: of (?:the )?(?P<of>.+))?|(?P<whose>.+?)(?:'s)? status")
-_GOING_ON = {"what is going on", "what's going on", "how do things stand"}
-_WAITS = {"what waits for me", "what is waiting for me", "what needs me"}
-_DECIDE = {"what do i still have to decide", "what do i have to decide"}
-_COST = {"what did the ai cost", "what did the ai cost this month"}
-_HAPPENED = {f"what {has}happened {when}": days for has in ("", "has ") for when, days in (("since yesterday", 1), ("today", 0))}
+_WHAT_IS = re.compile(r"\bwhat'?s\b")  # as most people type it
+_STATUS = re.compile(r"(?:what is )?(?:the )?status(?: report)?(?: of (?:the )?(?P<of>.+))?|(?P<whose>.+?)(?:'s)? status")
+_GOING_ON = {"what is going on", "how do things stand"}
+_WAITS = {"what waits for me", "what is waiting for me", "what needs me", "what do you need from me"}
+_DECIDE = {"what do i still have to decide", "what do i have to decide", "what is left to decide"}
+_COST = {"what did the ai cost", "what did the ai cost this month", "what does the ai cost"}
+_HAPPENED = {f"{what} {when}".strip(): days for what in ("what happened", "what has happened", "what is new")
+             for when, days in (("since yesterday", 1), ("today", 0), ("", 1)) if when or what == "what is new"}
 _FIRST = {"failed": 0, "public": 1, "change": 2}  # of what happened; the work of every day comes last
 LISTED = 10  # things of one buddy in an answer that code gives; the rest is counted
 _HELP = {"help", "help me", "what can you do", "what can i ask", "what can i say"}
@@ -402,7 +404,7 @@ class Chat:
         if not run.config.enabled:
             run.answer.configured = False
             return self._finish(run, SWITCHED_OFF)
-        if (answer := self._without_the_model(run, _FILLER.sub("", word.rstrip(" ?")))) is not None:
+        if (answer := self._without_the_model(run, _WHAT_IS.sub("what is", _FILLER.sub("", word.rstrip(" ?"))))) is not None:
             return answer
         if not self.model.configured():
             run.answer.configured = False
