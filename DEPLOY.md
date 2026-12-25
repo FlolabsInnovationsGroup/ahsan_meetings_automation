@@ -420,7 +420,13 @@ title. Publishing panel, "What is posted":
 | Setting | Default | What it does |
 |---|---|---|
 | How strict the bar for a Short is (`shorts_min_own_score`) | 7 (0-10) | The score a moment needs. Lower = more Shorts, higher = fewer and better |
+| How well a Short must make sense without the meeting (`shorts_min_stands_alone`) | 7 (0-10) | The AI's mark for whether a stranger can follow the moment. It counts beside the bar above; 0 = not looked at |
+| The same for moments of other kinds (`shorts_min_stands_alone_other`) | 8 (0-10) | For example funny ones |
 | Score a second reel needs (`second_reel_min_own_score`) | 8 (0-10) | A second reel is only made of a moment this good... |
+| How well a second reel must make sense without the meeting (`second_reel_min_stands_alone`) | 8 (0-10) | |
+| Score and mark a long Short needs (`shorts_long_min_score`) | 8 (0-10) | Group "Shorts look": both the score and the mark for making sense alone |
+| How well the best moment of a topic cut must make sense without the meeting (`topic_min_stands_alone`) | 6 (0-10) | Group "Topic cuts" |
+| Score a topic cut needs when its best moment is only for the team (`topic_outsider_min_score`) | 8 (0-10) | Group "Topic cuts" |
 | How far the second reel may be behind the first (`second_reel_max_gap`) | 1 point (0-10) | ...and about as good as the first |
 | When the AI says a meeting has no reel in it (`reel_no_plan`) | `skip` | `skip`: no reel, and the reason. `plain`: a reel of the best moment without drawings |
 | Moments tried for one reel (`reel_max_tries`) | 3 (1-6) | One short AI call each |

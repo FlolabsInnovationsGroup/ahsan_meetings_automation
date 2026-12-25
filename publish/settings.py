@@ -87,9 +87,14 @@ class Publishing:
     # How strict the bar is: a moment becomes a Short only when the AI itself
     # scored it at least this (0-10). Its rank in the meeting only orders them.
     shorts_min_own_score: float = 7.0
+    # The other half of the bar: the AI's mark (0-10) for whether a stranger can follow the
+    # moment, for the kinds Shorts are taken from first and for all others. 0 = not looked at.
+    shorts_min_stands_alone: float = 7.0
+    shorts_min_stands_alone_other: float = 8.0
     # A second reel needs this score, and may be at most this far behind the first.
     second_reel_min_own_score: float = 8.0
     second_reel_max_gap: float = 1.0
+    second_reel_min_stands_alone: float = 8.0
     # When the AI turns down every moment tried for the reel: "skip" makes no
     # reel and says why; "plain" makes one of the best moment, without drawings.
     reel_no_plan: str = "skip"
@@ -332,6 +337,8 @@ class Publishing:
     # that needs more may run long, up to this many seconds (end card included;
     # YouTube allows 3 minutes)
     shorts_long: bool = True
+    # its score and its mark for standing alone
+    shorts_long_min_score: float = 8.0
     shorts_long_max_seconds: float = 180.0
     shorts_end_card: bool = True
     shorts_end_card_seconds: float = 4.5
@@ -431,6 +438,10 @@ class Publishing:
     topic_min_minutes: float = 5.0
     topic_max_minutes: float = 20.0
     topic_min_score: float = 7.0
+    # ...and the AI's mark for making sense to a stranger (0 = not looked at); a moment that is
+    # only for the team can carry a topic video from this score on.
+    topic_min_stands_alone: float = 6.0
+    topic_outsider_min_score: float = 8.0
     topic_cold_open: bool = True
     topic_front_door: bool = True
     shorts_link_target: str = "topic"

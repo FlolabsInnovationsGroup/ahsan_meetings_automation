@@ -21,14 +21,11 @@ from edl.highlights import LEARNING_CATEGORIES, opening_lines
 
 ALLOWED_CATEGORIES = tuple(LEARNING_CATEGORIES) + ("decision",)
 MIN_OVERLAP_SHARE = 0.6  # of the moment's own length
-MIN_STANDS_ALONE = 6.0
 GOOD_MOMENT_SCORE = 5.0  # "worth watching" for the coverage share
 OPEN_MIN_S = 15.0
 OPEN_TARGET_S = 30.0
 OPEN_MAX_S = 40.0
 OPEN_PAYOFF_S = 15.0  # the open's best moment plays within this many seconds of its first frame
-# A moment the re-rank marked "not for a stranger" (n) is not a topic unless it scored this high.
-OUTSIDER_MIN_SCORE = 8.0
 
 
 @dataclass
@@ -201,11 +198,11 @@ def qualify(
     m = best.moment
     if _score(m) < cfg.topic_min_score or m.category not in ALLOWED_CATEGORIES:
         return None
-    if m.stands_alone is not None and m.stands_alone < MIN_STANDS_ALONE:
+    if m.stands_alone is not None and m.stands_alone < cfg.topic_min_stands_alone:
         return None
     # the re-rank gives moments that only matter inside the company (tasks, budgets,
     # access, clients) a low score and "n"; such a moment can't carry a topic video
-    if m.reranked and not m.short_worthy and _score(m) < OUTSIDER_MIN_SCORE:
+    if m.reranked and not m.short_worthy and _score(m) < cfg.topic_outsider_min_score:
         return None
     if any(match_words(title, never_words) for title in cand.titles):
         return None

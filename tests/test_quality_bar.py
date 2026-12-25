@@ -67,6 +67,30 @@ def test_the_owner_sets_how_strict_the_bar_is():
     assert select_shorts(moments, js) == []
 
 
+def test_the_owner_sets_how_well_a_short_must_stand_alone():
+    js = _lines(80)
+    moments = [m.model_copy(update={"stands_alone": 6.9}) for m in _moments(js, [9.5, 8])]
+    assert select_shorts(moments, js) == [] and why_no_short(moments) == "needs the meeting to make sense"
+    pub_settings.save({"shorts_min_stands_alone": 6, "second_reel_max_gap": 2})
+    assert [s.moment_id for s in select_shorts(moments, js)] == [0]  # the second reel has a mark of its own to reach
+    pub_settings.save({"second_reel_min_stands_alone": 6})
+    assert [s.moment_id for s in select_shorts(moments, js)] == [0, 1]
+    funny = [m.model_copy(update={"category": "funny"}) for m in moments]
+    assert select_shorts(funny, js) == []
+    pub_settings.save({"shorts_min_stands_alone_other": 0})
+    assert [s.moment_id for s in select_shorts(funny, js)] == [0, 1]
+
+
+def test_the_owner_sets_what_a_long_short_needs():
+    js = _lines(20)
+    long = Moment(id=0, start=js[0].start, end=js[9].end, first_index=0, last_index=9, score=10, raw_score=8, category="concept",
+                  short_worthy=True, reranked=True, stands_alone=7.5)
+    pub_settings.save({"shorts_style": "new"})
+    assert select_shorts([long], js, long_max_s=180)[0].length_type == "standard"
+    pub_settings.save({"shorts_long_min_score": 7})
+    assert select_shorts([long], js, long_max_s=180)[0].length_type == "long"
+
+
 def test_the_reason_names_what_was_missing():
     js = _lines(30)
     assert why_no_short(_moments(js, [9, 8], )) == "can't be cut to a length that starts and ends on whole sentences"

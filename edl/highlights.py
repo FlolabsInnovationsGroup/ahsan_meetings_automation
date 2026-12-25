@@ -253,20 +253,10 @@ def _overlaps(a, b) -> bool:
 _JUNK = {"filler", "greeting_small_talk", "housekeeping", "crosstalk", "dead_air"}
 # what shorts are mainly for (owner, 2026-09-25): moments people learn from
 LEARNING_CATEGORIES = ("concept", "new_architecture", "new_feature", "insight")
-# the re-rank's stands_alone (0-10): from this a Short comes first; another
-# category (e.g. funny) needs the higher bar
-_STANDS_ALONE = 7.0
-_OTHER_STANDS_ALONE = 8.0
 # a Short ends on a line that finishes a sentence
 _SENTENCE_END = re.compile(r"[.!?][\"')\]]*$")
 # seconds kept after the last line's end (its end time is an estimate)
 SHORT_TAIL_PAD_S = 0.5
-# a Short longer than the normal cap needs this own score and stands_alone
-_LONG_MIN_SCORE = 8.0
-
-
-# a second reel must stand alone at least this well
-_REEL_STANDS_ALONE = 8.0
 
 
 def own_score(item) -> float:
@@ -282,17 +272,18 @@ def second_is_as_strong(first, candidate, *, min_score: float | None = None, max
     ShortClips): with the reel style a second one is only worth making when it
     is about as strong. Its own score is at least `min_score` and at most
     `max_gap` behind the first one's (default: the owner's settings), and it
-    stands alone (>= 8). An unknown stands_alone only counts when the first
-    one's is unknown too (no re-rank to judge by)."""
+    stands alone (second_reel_min_stands_alone). An unknown stands_alone only
+    counts when the first one's is unknown too (no re-rank to judge by)."""
     from publish.settings import current as publishing
 
     min_score = publishing().second_reel_min_own_score if min_score is None else min_score
     max_gap = publishing().second_reel_max_gap if max_gap is None else max_gap
     if own_score(candidate) < min_score or own_score(first) - own_score(candidate) > max_gap:
         return False
+    need = publishing().second_reel_min_stands_alone
     if candidate.stands_alone is None:
-        return first.stands_alone is None
-    return candidate.stands_alone >= _REEL_STANDS_ALONE
+        return first.stands_alone is None or need <= 0
+    return candidate.stands_alone >= need
 
 
 def _ends_sentence(j: SegmentJudgment) -> bool:
@@ -335,8 +326,9 @@ def _bar(moments: list[Moment], preferred_categories, min_score: float) -> list[
     """The moments good enough for a Short. Without a re-rank (no moment is
     marked reranked) preferred-category moments stand in for the missing
     short-worthy flag. A moment that only works with the rest of the meeting is
-    not a Short: it must stand on its own (>= 7), one of another category (e.g.
-    funny) even more so (>= 8); an unknown stands_alone changes nothing."""
+    not a Short: it must stand on its own (shorts_min_stands_alone; one of
+    another category, e.g. funny, has a bar of its own); an unknown stands_alone
+    changes nothing."""
     if any(m.reranked for m in moments):
         pool = [m for m in moments if m.short_worthy]
     else:
@@ -345,7 +337,10 @@ def _bar(moments: list[Moment], preferred_categories, min_score: float) -> list[
 
 
 def _stands_alone(m: Moment, preferred_categories) -> bool:
-    need = _STANDS_ALONE if m.category in preferred_categories else _OTHER_STANDS_ALONE
+    from publish.settings import current as publishing
+
+    cfg = publishing()
+    need = cfg.shorts_min_stands_alone if m.category in preferred_categories else cfg.shorts_min_stands_alone_other
     return m.stands_alone is None or m.stands_alone >= need
 
 
@@ -394,7 +389,7 @@ def ranked_shorts(
     ends on removed filler/small talk/housekeeping. `long_max_s` (speech
     seconds, the end card already taken off): a moment that needs more than
     `max_s` to be a complete thought may run up to it, only when it is
-    high quality (own score >= 8 and stands_alone >= 8); the Short is then marked
+    high quality (shorts_long_min_score, for both marks); the Short is then marked
     length_type "long". Every other moment is trimmed to its last full
     sentence within `max_s`, or dropped.
 
@@ -413,11 +408,12 @@ def ranked_shorts(
     reel = publishing().shorts_style == "reel"
     if reel:
         long_max_s = None  # a reel is never longer than the standard maximum
+    alone = publishing().shorts_min_stands_alone
     pool = _bar(moments, preferred_categories, publishing().shorts_min_own_score if min_score is None else min_score)
 
     def rank(m: Moment):
         # stands-alone moments first, then learning categories, then the score
-        tier = 0 if m.stands_alone is not None and m.stands_alone >= _STANDS_ALONE else 1
+        tier = 0 if m.stands_alone is not None and m.stands_alone >= alone else 1
         return (tier, m.category not in preferred_categories, -m.score, m.start)
 
     shorts: list[ShortClip] = []
@@ -447,9 +443,10 @@ def clips_by_opening(m: Moment, judgments: list[SegmentJudgment], openings, *, m
 def _short_clip(m: Moment, judgments: list[SegmentJudgment], min_s: float, max_s: float, long_max_s: float | None,
                 tail_pad_s: float, opening: str | None = None) -> ShortClip | None:
     """The window of one moment, or None when none fits (see ranked_shorts). `opening`: None = the owner's."""
-    cap = max_s
-    if (long_max_s and long_max_s > max_s and own_score(m) >= _LONG_MIN_SCORE
-            and m.stands_alone is not None and m.stands_alone >= _LONG_MIN_SCORE
+    from publish.settings import current as publishing
+
+    cap, need = max_s, publishing().shorts_long_min_score
+    if (long_max_s and long_max_s > max_s and own_score(m) >= need and m.stands_alone is not None and m.stands_alone >= need
             and judgments[m.last_index].end - judgments[m.first_index].start > max_s):
         cap = long_max_s
     window = _fit_window(m.first_index, m.last_index, judgments, min_s, cap, m.peak_index)
