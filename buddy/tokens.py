@@ -12,17 +12,18 @@ import jwt
 from jwt.algorithms import ECAlgorithm
 
 from .errors import BuddyError
+from .kit.config import PLATFORM_ISSUER
 
 log = logging.getLogger("buddy.tokens")
 
-ISSUER = "flobrain-hub"
 MAX_LIFETIME_S = 90
 LEEWAY_S = 5
 
 
 class TokenVerifier:
-    def __init__(self, buddy_id: str, jwks_fetch: Callable[[], dict], *, cache_s: int = 300,
+    def __init__(self, buddy_id: str, jwks_fetch: Callable[[], dict], *, issuer: str = PLATFORM_ISSUER, cache_s: int = 300,
                  refetch_min_s: int = 15) -> None:
+        self.issuer = issuer
         self.audience = f"buddy:{buddy_id}"
         self._fetch = jwks_fetch
         self._cache_s = cache_s
@@ -64,7 +65,7 @@ class TokenVerifier:
             key = self._key_for(header.get("kid"))
             if key is None or header.get("alg") != "ES256":
                 raise BuddyError("UNAUTHENTICATED", "The call token is not valid.")
-            claims = jwt.decode(token, key, algorithms=["ES256"], audience=self.audience, issuer=ISSUER,
+            claims = jwt.decode(token, key, algorithms=["ES256"], audience=self.audience, issuer=self.issuer,
                                 leeway=LEEWAY_S, options={"require": ["exp", "jti", "aud", "iss"]})
         except BuddyError:
             raise

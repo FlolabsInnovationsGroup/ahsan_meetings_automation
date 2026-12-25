@@ -33,8 +33,8 @@ def register(settings: BuddySettings, keys: BuddyKeys, transport: httpx.BaseTran
         raise BuddyError("NOT_CONFIGURED", "REGISTRATION_SECRET is not set.")
     payload = {"manifest": load_manifest(), "base_url": settings.base_url, "public_jwk": keys.public_jwk}
     try:
-        with httpx.Client(base_url=settings.hub_url, transport=transport, timeout=15.0) as http:
-            resp = http.post("/hub/api/v2/buddies/", json=payload,
+        with httpx.Client(transport=transport, timeout=15.0) as http:
+            resp = http.post(settings.platform.api("/buddies/"), json=payload,
                              headers={"X-Registration-Secret": settings.registration_secret})
     except httpx.HTTPError as exc:
         raise BuddyError("UNAVAILABLE", "The hub is not reachable.") from exc

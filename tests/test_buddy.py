@@ -5,8 +5,10 @@ import json
 import os
 import re
 import stat
+import threading
 import time
 import uuid
+from datetime import timedelta
 from pathlib import Path
 
 import httpx
@@ -20,7 +22,7 @@ import api.main as api_main
 from buddy import reels as buddy_reels
 from buddy import runtime as buddy_runtime
 from buddy import signing
-from buddy.config import BuddySettings
+from buddy.config import BuddySettings, load_settings
 from buddy.errors import BuddyError
 from buddy.keys import load_or_create_keys
 from buddy.tokens import TokenVerifier
@@ -322,7 +324,7 @@ def test_a_reel_with_a_line_marked_private_waits_for_a_new_edit(client, hub, rt,
     api_main.archive_keep.catch_up()
     monkeypatch.setattr(buddy_reels.job_store, "get", lambda job_id: None)  # also when the job is long gone
     got = _call(client, hub, "check_reel", {"reel_id": "pub-1:short_01"}).json()["result"]
-    assert got["allowed"] is False and got["reason_code"] == "undecided"
+    assert got["allowed"] is False and got["reason_code"] == "withdrawn"  # who has it already must take it down
 
 
 def test_get_reel_bad_ids(client, hub):
@@ -524,3 +526,71 @@ def test_an_undecided_team_is_held_under_the_allow_list_but_served_under_allow_a
     assert "pub-new" not in ids()
     pub_settings.save({"series_mode": "allow_all"})
     assert "pub-new" in ids()
+
+
+# ---- the background thread, and another platform ----
+
+def test_one_bad_moment_does_not_end_the_buddys_thread(rt, hub, monkeypatch):
+    real, tries = pub_settings.current, []
+
+    def current():
+        tries.append(1)
+        if len(tries) < 3:
+            raise PermissionError("the settings file is being put back")
+        return real()
+    monkeypatch.setattr(buddy_runtime.publishing, "current", current)
+    monkeypatch.setattr(buddy_runtime, "FALLBACK_WAIT_S", 0.01)
+    rt.start()
+    until = time.monotonic() + 10
+    while hub.registered is None and time.monotonic() < until:
+        time.sleep(0.01)
+    assert hub.registered is not None and not buddy_runtime.stopped()
+    rt.close()
+    rt.threads[0].join(10)
+
+
+def test_news_that_does_not_leave_is_shown_on_the_page(rt, hub, monkeypatch):
+    rt.outbox.add("media.reel.withdrawn.v1", {"reel_id": "pub-1:short_01", "reason_code": "owner"})
+
+    def shown():
+        return [p["text"] for p in api_main._open_problems() if p["kind"] == "waiting_events"]
+    assert shown() == []  # it is new
+    monkeypatch.setattr(buddy_runtime, "LATE_AFTER", timedelta(seconds=-1))
+    assert ["1 message(s)" in text and "keeps trying" in text for text in shown()] == [True]
+    dead = threading.Thread(target=lambda: None)
+    dead.start()
+    dead.join()
+    rt.threads.append(dead)
+    assert ["restart the Editor" in text for text in shown()] == [True]
+    rt.settings = BuddySettings(data_dir=rt.settings.data_dir)  # an Editor of its own, without a hub
+    assert buddy_runtime.late_events() == []
+
+
+def test_another_platform_needs_only_its_four_addresses(hub, tmp_path, monkeypatch):
+    for name, value in {"PLATFORM_URL": "http://other:9000/base/", "PLATFORM_ISSUER": "other-platform",
+                        "PLATFORM_AUDIENCE": "other-platform-in", "PLATFORM_JWKS_URL": "http://keys:9100/jwks.json",
+                        "REGISTRATION_SECRET": "reg-secret"}.items():
+        monkeypatch.setenv(name, value)
+    other = buddy_runtime.build_runtime(load_settings(), hub_transport=httpx.MockTransport(hub.handler))
+    assert other.try_register() is True
+    other.outbox.add("media.reel.withdrawn.v1", {"reel_id": "pub-1:short_01", "reason_code": "owner"})
+    assert other.pump_once() == 1
+    with pytest.raises(BuddyError):  # this stand-in takes no usage; the address is what counts
+        other.platform.report_usage({})
+    assert other.verifier.verify(hub.token(iss="other-platform"))["sub"] == "buddy:social"
+    with pytest.raises(BuddyError):
+        other.verifier.verify(hub.token())  # signed with the same key, but in the old platform's name
+    assert [str(r.url) for r in hub.requests] == [
+        "http://other:9000/base/api/v2/buddies/", "http://other:9000/base/api/v2/platform/token",
+        "http://other:9000/base/api/v2/platform/events", "http://other:9000/base/api/v2/platform/usage", "http://keys:9100/jwks.json"]
+    signed = json.loads(hub.requests[1].content)["client_assertion"]
+    assert jwt.decode(signed, options={"verify_signature": False})["aud"] == "other-platform-in"
+
+
+def test_without_those_variables_everything_goes_to_the_hub(monkeypatch):
+    for name in ("PLATFORM_URL", "PLATFORM_ISSUER", "PLATFORM_AUDIENCE", "PLATFORM_JWKS_URL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HUB_URL", "http://hub:8000/")
+    where = load_settings().platform
+    assert where.api("/buddies/") == "http://hub:8000/hub/api/v2/buddies/" and where.jwks_url == "http://hub:8000/hub/.well-known/jwks.json"
+    assert (where.issuer, where.audience) == ("flobrain-hub", "flobrain-hub")

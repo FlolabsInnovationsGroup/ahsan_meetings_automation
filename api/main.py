@@ -834,6 +834,14 @@ def _open_problems() -> list[dict]:
                    "text": f"The hub refused {len(parked)} message(s) of the Editor; they are kept and offered again "
                            f"when the Editor joins the hub anew. The first reason: {parked[0]['reason']}"}
 
+    def waiting_events():
+        late = buddy_runtime.late_events()
+        if late or buddy_runtime.stopped():
+            yield {"kind": "waiting_events", "since": late[0]["since"] if late else None, "url": None,
+                   "text": (f"{len(late)} message(s) of the Editor to the other buddies wait to be sent. " if late else "")
+                   + ("The part of the Editor that sends them has stopped: restart the Editor." if buddy_runtime.stopped()
+                      else "The Command Center does not take them at the moment; the Editor keeps trying.")}
+
     def ai_budget():
         why = budget.new_work()
         if why:
@@ -846,7 +854,7 @@ def _open_problems() -> list[dict]:
             yield {"kind": "not_carried_over" if carry_over.waiting() else "no_zoom_accounts", "since": None, "url": None, "text": why}
 
     found = []
-    for source in (not_carried_over, taken_back, unreadable, refused_events, ai_budget):
+    for source in (not_carried_over, taken_back, unreadable, refused_events, waiting_events, ai_budget):
         try:
             found.extend(source())
         except Exception:

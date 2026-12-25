@@ -7,6 +7,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 
 import httpx
 
@@ -22,6 +23,10 @@ from .registration import register
 from .tokens import TokenVerifier
 
 log = logging.getLogger("buddy.runtime")
+
+
+FALLBACK_WAIT_S = 60.0  # between two passes when even the settings could not be read
+LATE_AFTER = timedelta(minutes=15)  # an event that still waits after this is shown on the page
 
 
 @dataclass
@@ -73,20 +78,22 @@ class Runtime:
     def _loop(self) -> None:
         last_register = last_usage = float("-inf")
         while not self.stop.is_set():
-            now = time.monotonic()
-            cfg = publishing.current()  # read each pass: a change on the page applies without a restart
-            wait_minutes = cfg.buddy_rejoin_minutes if self.registered else cfg.buddy_register_minutes
-            if self.settings.configured and now - last_register >= wait_minutes * 60:
-                last_register = now
-                try:
+            wait_s = FALLBACK_WAIT_S
+            try:
+                now = time.monotonic()
+                cfg = publishing.current()  # read each pass: a change on the page applies without a restart
+                wait_s = cfg.buddy_events_seconds
+                wait_minutes = cfg.buddy_rejoin_minutes if self.registered else cfg.buddy_register_minutes
+                if self.settings.configured and now - last_register >= wait_minutes * 60:
+                    last_register = now
                     self.try_register(again=True)
-                except Exception:
-                    log.exception("registration attempt crashed")
-            self.pump_once()
-            if self.registered and now - last_usage >= cfg.buddy_usage_minutes * 60:
-                last_usage = now
-                self.report_usage()
-            self.stop.wait(cfg.buddy_events_seconds)
+                self.pump_once()
+                if self.registered and now - last_usage >= cfg.buddy_usage_minutes * 60:
+                    last_usage = now
+                    self.report_usage()
+            except Exception:  # a file that cannot be read for a moment must not end this thread for good
+                log.exception("a pass of the buddy side failed; the next one tries again")
+            self.stop.wait(wait_s)
 
     def start(self) -> None:
         t = threading.Thread(target=self._loop, name="buddy", daemon=True)
@@ -105,10 +112,9 @@ def build_runtime(settings: BuddySettings | None = None, *, hub_transport: httpx
                   jwks_fetch: Callable[[], dict] | None = None) -> Runtime:
     settings = settings or load_settings()
     keys = load_or_create_keys(settings.data_dir)
-    platform = PlatformClient(hub_url=settings.hub_url, buddy_id=settings.buddy_id, keys=keys,
-                              transport=hub_transport)
+    platform = PlatformClient(settings.platform, keys, transport=hub_transport)
     return Runtime(settings=settings, keys=keys, platform=platform,
-                   verifier=TokenVerifier(settings.buddy_id, jwks_fetch or platform.jwks),
+                   verifier=TokenVerifier(settings.buddy_id, jwks_fetch or platform.jwks, issuer=settings.platform.issuer),
                    outbox=Outbox(settings.data_dir / "outbox", settings.buddy_id),
                    file_key=signing.load_or_create_key(settings.data_dir), hub_transport=hub_transport)
 
@@ -147,6 +153,22 @@ def parked_events() -> list[dict]:
     rt = _runtime
     return [{"type": entry["event"]["type"], "reason": entry.get("error") or "", "since": entry.get("parked_at")}
             for entry in rt.outbox.parked()] if rt is not None else []
+
+
+def late_events() -> list[dict]:
+    """The events that should have left long ago: [{type, since}], oldest first. None without a hub to send them to."""
+    rt = _runtime
+    if rt is None or not rt.settings.configured:
+        return []
+    limit = (datetime.now(UTC) - LATE_AFTER).isoformat()
+    return [{"type": entry["event"]["type"], "since": entry["event"]["time"]} for entry in rt.outbox.pending()
+            if str(entry["event"].get("time") or "") < limit]
+
+
+def stopped() -> bool:
+    """The buddy side was started and its thread is not there any more."""
+    rt = _runtime
+    return rt is not None and bool(rt.threads) and not rt.stop.is_set() and not any(t.is_alive() for t in rt.threads)
 
 
 def queue_event(event: str, data: dict) -> bool:
