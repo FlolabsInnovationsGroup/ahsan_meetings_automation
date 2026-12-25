@@ -45,6 +45,7 @@ from reel.storyboard import plan_reel
 from report.text import clean_lines, write_clean_transcript
 from slice.pipeline import _reel_storyboard
 from tests.test_pipeline import _fake_media, _make_job, _patch_common
+from tests.test_reel_storyboard import meeting as reel_meeting
 
 MODEL = "claude-sonnet-5-5"
 LEAST = 512  # tokens a text needs before Claude keeps it ready
@@ -405,6 +406,29 @@ def test_the_plans_of_the_reels_outlive_the_clean_up_too(monkeypatch):
     deliver._cleanup(job, path, path / "none.mp4")
     assert [p.name for p in (path / "shorts").iterdir()] == ["reel_01.json"]
     assert _reel_storyboard(clip, [], {}, plan, path / "shorts" / "short_01.mp4", 55).as_dict() == first.as_dict() and len(asked) == 1
+
+
+def test_a_saved_reel_plan_is_of_these_words_and_this_model(tmp_path):
+    """The plan stays on the server now. A name put right in the transcript is drawn on the screen, so the plan with
+    the old spelling must not come back, and neither must the one of a model the owner has left."""
+    clip, words, *_ = reel_meeting()
+    asked = []
+
+    def plan(clip, words, word_times, max_s):
+        asked.append([w.word for w in words])
+        return Storyboard(keep=[(clip.start, clip.end)], boards=[], hook="h")
+
+    def make(said):
+        _reel_storyboard(clip, said, {}, plan, tmp_path / "shorts" / "short_01.mp4", 55)
+        return len(asked)
+
+    plan.model = "model-one"
+    assert [make(words), make(words)] == [1, 1]
+    right = [w.model_copy(update={"word": w.word.replace(words[0].word.split()[0], "Corrected")}) for w in words]
+    assert [make(right), make(right)] == [2, 2]
+    assert make(words) == 2  # the earlier plan is still known
+    plan.model = "model-two"
+    assert make(words) == 3
 
 
 @pytest.mark.parametrize("serve", ["true", "false"], ids=["every file stays", "only the zip stays"])

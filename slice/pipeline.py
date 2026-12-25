@@ -926,17 +926,18 @@ def _plain_storyboard(clip: ShortClip, words: list[Word]):
 def _reel_storyboard(clip: ShortClip, words: list[Word], word_times: dict, reel_plan: Callable, out_path: Path,
                      max_s: float):
     """The reel's storyboard, from the file next to the Short (shorts/reel_NN.json)
-    when it was planned for this very window and prompt: a re-render costs
-    nothing. "This is no reel" is saved too (and raised as NotForReel), so are the
+    when it was planned for this very window, its words, prompt and model: a re-render
+    costs nothing, and a name put right in the transcript is not drawn as it was. "This is no reel" is saved too (and raised as NotForReel), so are the
     plans of the moments tried before this one. Nothing else lists or uploads the
     file (only registered artifacts are bundled)."""
     from reel.model import Storyboard
     from reel.prompt import PROMPT_VERSION
-    from reel.storyboard import NotForReel
+    from reel.storyboard import NotForReel, question_for
 
     cache = out_path.parent / f"reel_{clip.index:02d}.json"
     key = {"version": PROMPT_VERSION, "start": round(clip.start, 3), "end": round(clip.end, 3),
-           "max_s": round(max_s, 1)}
+           "max_s": round(max_s, 1), "model": getattr(reel_plan, "model", ""),
+           "asked": hashlib.sha256(question_for(clip, words, word_times, max_s=max_s).encode()).hexdigest()[:24]}
     notes_hash = getattr(reel_plan, "notes_hash", "")
     if notes_hash:  # only with notes, so plans saved before them stay valid
         key["notes"] = notes_hash

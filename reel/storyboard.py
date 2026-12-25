@@ -731,6 +731,13 @@ def _board(kind: str, raw: dict, start: float, at, toks: list[_Tok], names: froz
 # ------------------------------------------------------------------ the entry point
 
 
+def question_for(clip: ShortClip, words: list[Word], word_times: dict | None, *, max_s: float,
+                 min_s: float = 15.0) -> str:
+    """What plan_reel asks about this clip, without the rules and the owner's notes: a saved plan is of these very words."""
+    toks = _tokens(clip, words, word_times)
+    return _payload(toks, min_s, max_s, _opening_question(clip, toks)) if toks else ""
+
+
 def plan_reel(clip: ShortClip, words: list[Word], word_times: dict | None, *, caller, min_s: float = 15.0,
               max_s: float, notes: str = "") -> Storyboard | None:
     """The storyboard for `clip`: which stretches to keep and what to draw when

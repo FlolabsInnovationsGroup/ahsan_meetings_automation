@@ -387,6 +387,8 @@ def _reel_planner(job: JobRecord, caller, settings, prior_usage: dict):
     own it is added to the job's usage when that runs on the same model, and
     otherwise recorded in the cost meter under its own model, so no call is
     priced at another model's rate."""
+    from decide.gemini_client import model_of
+
     ask = _side_calls(job, caller, settings, prior_usage, lambda: _reel_caller(caller, settings))
     planned: dict[int, float] = {}  # Short number -> where the first moment planned for it starts
 
@@ -399,8 +401,9 @@ def _reel_planner(job: JobRecord, caller, settings, prior_usage: dict):
         return ask(key, lambda rc: plan_reel(clip, words, word_times, caller=rc, max_s=max_s,
                                              notes=job.options.ai_notes))
 
-    # slice/pipeline.py puts this in the saved plan's key, so a changed note plans again
+    # slice/pipeline.py puts these in the saved plan's key, so a changed note or model plans again
     reel_plan.notes_hash = ai_notes.digest(job.options.ai_notes)
+    reel_plan.model = model_of("reel") if _has_claude(settings) else caller.model
     return reel_plan
 
 
