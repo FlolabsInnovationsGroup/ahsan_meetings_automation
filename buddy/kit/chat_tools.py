@@ -7,6 +7,7 @@ import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import zip_longest
 from typing import Any, Protocol
 
 from .console import PAGE_ROWS, Console, Who
@@ -385,15 +386,17 @@ class Reader:
         return out
 
     def _rows(self, found: dict[str, dict], name: str, in_a_list: Callable[[dict], dict] | None = None) -> str:
-        """`in_a_list`: how a row is told when there are more than a few."""
-        rows, total, silent = [], 0, {}
+        """`in_a_list`: how a row is told when there are more than a few. Of several buddies one row in turn: a long list
+        loses its end, and one after the other that would be all of the last ones."""
+        lists, total, silent = [], 0, {}
         for id, part in found.items():
             if "error" in part:
                 silent[self.all[id].name] = part["error"]
                 continue
-            rows += [({"buddy": id} if len(self.all) > 1 else {}) | r for r in part["rows"]]
+            lists.append([({"buddy": id} if len(self.all) > 1 else {}) | r for r in part["rows"]])
             count = part.get("total", len(part["rows"]))
             total = None if count is None or total is None else total + count
+        rows = [r for turn in zip_longest(*lists) for r in turn if r is not None]
         if in_a_list and len(rows) > FEW:
             rows = [in_a_list(r) for r in rows]
         out: dict = {name: rows}
