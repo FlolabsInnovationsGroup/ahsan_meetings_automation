@@ -9,7 +9,8 @@
 # One of the other services on this server (another compose project), reached by its
 # name over the flobrain network. It handles its own prefix. It believes the name in
 # X-Forwarded-User only beside the secret in X-Front-Door; both replace whatever the
-# browser sent, so nobody can name himself. The password stays here.
+# browser sent, so nobody can name himself. The password stays here. The second value is
+# the secret of this one service: with it no other service can pass itself off as this door.
 (service) {
 	redir /{args[0]} /{args[0]}/ 308
 
@@ -22,7 +23,7 @@
 		}
 		reverse_proxy {args[0]}:8000 {
 			header_up X-Forwarded-User {http.auth.user.id}
-			header_up X-Front-Door "{$FRONT_DOOR_SECRET}"
+			header_up X-Front-Door "{args[1]}"
 			header_up -Authorization
 		}
 	}
@@ -86,9 +87,9 @@
 		}
 	}
 
-	import service hub
-	import service social
-	import service growth
+	import service hub "{$FRONT_DOOR_SECRET_HUB}"
+	import service social "{$FRONT_DOOR_SECRET_SOCIAL}"
+	import service growth "{$FRONT_DOOR_SECRET_GROWTH}"
 
 	# Zoom's webhook calls are a few KB; the public route takes no more.
 	handle /zoom/webhook {

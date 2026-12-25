@@ -1,11 +1,14 @@
 """deploy/Caddyfile in a real Caddy, with one stand-in for all four services behind it.
-Needs Docker: skipped without it, an error when REQUIRE_DOCKER is set (CI)."""
+Needs Docker, or a Caddy program named in CADDY_BIN: skipped without either, an error when
+REQUIRE_DOCKER is set (CI)."""
 
 import json
 import os
 import re
 import shutil
+import socket
 import subprocess
+import sys
 import time
 import uuid
 
@@ -15,7 +18,8 @@ import pytest
 from tests.server_stand_in import ROOT
 
 CADDYFILE = ROOT / "deploy" / "Caddyfile"
-SECRET = "front-door-secret-of-this-test"
+SECRETS = {name: f"front-door-secret-of-{name}" for name in ("hub", "social", "growth")}
+SECRET = SECRETS["hub"]
 
 # Answers with what it was sent, and how many bytes of a body arrived.
 UPSTREAM = r'''
@@ -42,7 +46,7 @@ class Echo(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
     do_GET = do_POST = answer
     def log_message(self, *a): pass
-http.server.ThreadingHTTPServer(("0.0.0.0", 8000), Echo).serve_forever()
+http.server.ThreadingHTTPServer(("0.0.0.0", PORT), Echo).serve_forever()
 '''
 
 
@@ -73,33 +77,73 @@ def python_image() -> str:
     return re.search(r"^FROM (python:3\.\d+\.\d+-\S+@sha256:[0-9a-f]{64})$", text, re.MULTILINE).group(1)
 
 
+def opened(client, why):
+    for _ in range(60):
+        try:
+            if client.get("/privacy").status_code == 200:
+                return client
+        except httpx.TransportError:
+            pass
+        time.sleep(0.5)
+    pytest.fail("Caddy did not start: " + why())
+
+
 @pytest.fixture(scope="module")
-def front_door():
+def own_caddy(tmp_path_factory):
+    """The same file in a Caddy on this machine: only the addresses behind it, the port and the log differ."""
+    here, caddy = tmp_path_factory.mktemp("caddy"), os.environ["CADDY_BIN"]
+    ports = []
+    for _ in range(2):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            ports.append(s.getsockname()[1])
+    door, behind = ports
+    text = CADDYFILE.read_text(encoding="utf-8").replace("/data/access.log", (here / "access.log").as_posix())
+    text, changed = re.subn(r"(app|hub|\{args\[0\]\}):8000", f"127.0.0.1:{behind}", text)
+    assert changed == 4
+    (here / "Caddyfile").write_text("{\n\tadmin off\n}\n" + text, encoding="utf-8")
+    hashed = subprocess.run([caddy, "hash-password", "--plaintext", "password"], check=True, capture_output=True, text=True).stdout.strip()
+    env = {**os.environ, "DOMAIN": f"http://localhost:{door}", "BASIC_AUTH_USER": "mia", "BASIC_AUTH_HASH": hashed,
+           **{f"FRONT_DOOR_SECRET_{name.upper()}": secret for name, secret in SECRETS.items()}}
+    config = ["--config", str(here / "Caddyfile"), "--adapter", "caddyfile"]
+    up = subprocess.Popen([sys.executable, "-I", "-c", UPSTREAM.replace("PORT", str(behind)).replace("0.0.0.0", "127.0.0.1")])
+    with (here / "out.txt").open("wb") as out:
+        running = subprocess.Popen([caddy, "run", *config], env=env, stdout=out, stderr=out)
+    try:
+        with httpx.Client(base_url=f"http://localhost:{door}", timeout=120) as client:
+            client.validate = lambda: subprocess.run([caddy, "validate", *config], env=env, check=True, capture_output=True)
+            client.log = lambda: (here / "access.log").read_text(encoding="utf-8")
+            yield opened(client, lambda: (here / "out.txt").read_text(encoding="utf-8"))
+    finally:
+        for process in (running, up):
+            process.kill()
+            process.wait()
+
+
+@pytest.fixture(scope="module")
+def front_door(request):
+    if os.environ.get("CADDY_BIN"):
+        yield request.getfixturevalue("own_caddy")
+        return
     need_docker()
     tag = f"front-door-{uuid.uuid4().hex[:8]}"
     hashed = docker("run", "--rm", caddy_image(), "caddy", "hash-password", "--plaintext", "password")
     env = ["-e", "DOMAIN=http://localhost", "-e", "BASIC_AUTH_USER=mia", "-e", f"BASIC_AUTH_HASH={hashed}",
-           "-e", f"FRONT_DOOR_SECRET={SECRET}"]
+           *(a for name, secret in SECRETS.items() for a in ("-e", f"FRONT_DOOR_SECRET_{name.upper()}={secret}"))]
     docker("network", "create", tag)
     try:
         aliases = [a for name in ("app", "hub", "social", "growth") for a in ("--network-alias", name)]
-        docker("run", "-d", "--name", f"{tag}-up", "--network", tag, *aliases, python_image(), "python", "-c", UPSTREAM)
+        docker("run", "-d", "--name", f"{tag}-up", "--network", tag, *aliases, python_image(), "python", "-c",
+               UPSTREAM.replace("PORT", "8000"))
         docker("create", "--name", f"{tag}-caddy", "--network", tag, "-p", "127.0.0.1::80", *env, caddy_image())
         docker("cp", str(CADDYFILE), f"{tag}-caddy:/etc/caddy/Caddyfile")
         docker("start", f"{tag}-caddy")
         port = docker("port", f"{tag}-caddy", "80/tcp").splitlines()[0].rsplit(":", 1)[1]
         with httpx.Client(base_url=f"http://127.0.0.1:{port}", headers={"Host": "localhost"}, timeout=120) as client:
-            for _ in range(60):
-                try:
-                    if client.get("/privacy").status_code == 200:
-                        break
-                except httpx.TransportError:
-                    pass
-                time.sleep(0.5)
-            else:
-                pytest.fail("Caddy did not start: " + docker("logs", f"{tag}-caddy"))
-            client.container = f"{tag}-caddy"
-            yield client
+            caddy = f"{tag}-caddy"
+            client.validate = lambda: docker("exec", caddy, "caddy", "validate", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile")
+            client.log = lambda: docker("exec", caddy, "cat", "/data/access.log")
+            yield opened(client, lambda: docker("logs", caddy))
     finally:
         for name in (f"{tag}-caddy", f"{tag}-up"):
             subprocess.run(["docker", "rm", "-f", name], check=False, capture_output=True)
@@ -110,7 +154,7 @@ ME = ("mia", "password")
 
 
 def test_caddy_accepts_the_file(front_door):
-    docker("exec", front_door.container, "caddy", "validate", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile")
+    front_door.validate()
 
 
 @pytest.mark.parametrize("service", ["hub", "social", "growth"])
@@ -119,7 +163,7 @@ def test_a_faked_name_is_replaced(front_door, service):
     assert front_door.get(f"/{service}/ui/", headers=forged).status_code == 401
     seen = front_door.get(f"/{service}/ui/", headers=forged, auth=ME).json()
     assert seen["path"] == f"/{service}/ui/"
-    assert seen["headers"]["x-forwarded-user"] == "mia" and seen["headers"]["x-front-door"] == SECRET
+    assert seen["headers"]["x-forwarded-user"] == "mia" and seen["headers"]["x-front-door"] == SECRETS[service]
     assert "authorization" not in seen["headers"]
 
 
@@ -190,14 +234,24 @@ def test_the_access_log_keeps_no_codes_and_no_keys(front_door):
     front_door.get("/youtube/callback?code=SECRETCODE&state=SECRETSTATE&access_token=SECRETTOKEN&scope=shown",
                    headers={"X-API-Key": "SECRETKEY", "Referer": "https://example.com/?code=SECRETREF"}, auth=ME)
     time.sleep(1)
-    log = docker("exec", front_door.container, "cat", "/data/access.log")
+    log = front_door.log()
     lines = [json.loads(line) for line in log.splitlines()]
     assert any(line["request"]["uri"].startswith("/youtube/callback") and "scope=shown" in line["request"]["uri"]
                for line in lines)
-    assert "SECRET" not in log and SECRET not in log
+    assert "SECRET" not in log and not any(secret in log for secret in SECRETS.values())
 
 
 # ------------------------------------------------------------------ read from the files, everywhere
+
+
+def test_every_service_has_a_secret_of_its_own():
+    """One value for all would let each of them be any signed-in person at the others."""
+    text = CADDYFILE.read_text(encoding="utf-8")
+    names = {name: f"FRONT_DOOR_SECRET_{name.upper()}" for name in SECRETS}
+    assert dict(re.findall(r'import service (\w+) "\{\$(\w+)\}"', text)) == names
+    assert text.count("{$FRONT_DOOR_SECRET") == 3
+    example = (ROOT / "deploy" / "caddy.env.example").read_text(encoding="utf-8")
+    assert re.findall(r"^(FRONT_DOOR\w+)=(.*)$", example, re.MULTILINE) == [(name, "") for name in names.values()]
 
 
 def test_no_service_holds_up_the_front_door():

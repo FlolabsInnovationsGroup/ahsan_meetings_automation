@@ -630,8 +630,11 @@ Caddy (`deploy/Caddyfile`) is the front door of every service on this server and
 waits for none of them. It asks for the password, and:
 
 - tells the other services (`/hub`, `/social`, `/growth`) who is signed in. They
-  believe it because of `FRONT_DOOR_SECRET` in `deploy/caddy.env`, the same value as in
-  their `.env`. Whatever name a browser sends is replaced, and the password stays here;
+  believe it because of a secret, one for each: `FRONT_DOOR_SECRET_HUB`,
+  `FRONT_DOOR_SECRET_SOCIAL` and `FRONT_DOOR_SECRET_GROWTH` in `deploy/caddy.env`, each the
+  same value as `FRONT_DOOR_SECRET` in that service's own `.env`. Never use one value for
+  two services: one of them could then pass itself off as a signed-in person at the other.
+  Whatever name a browser sends is replaced, and the password stays here;
 - takes at most 1 MB for them, 256 KB for Zoom's webhook and 4 GB for this app;
 - writes who asked for what to `/data/access.log` (5 files of 20 MB), without sign-in
   codes and keys: `docker compose exec caddy tail -n 50 /data/access.log`.
