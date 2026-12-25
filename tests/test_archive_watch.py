@@ -1,6 +1,7 @@
 # ruff: noqa: F811  (the fixtures come from test_buddy)
 """"Published" means that YouTube says public, and "withdrawn" is said once. Fake YouTube only."""
 
+import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -11,6 +12,7 @@ from api import keys
 from api.jobs import job_store
 from api.queue import delete_job_files
 from archive import db, keep, upkeep, watch
+from core.config import get_settings
 from decide import privacy
 from ledger import files
 from ledger.uploads import get_ledger, source_of
@@ -330,3 +332,37 @@ def test_a_private_line_of_an_older_meeting_without_files_stays_inside(rt, clien
     assert told() == []
     keep.keep(job)
     assert told() == [] and not keep.known(job.job_id)["chapters"]
+
+
+@pytest.mark.parametrize("waits", ["private_open", "private_in_shorts"])
+def test_a_private_line_of_a_meeting_whose_job_is_gone_stays_inside(rt, waits):
+    """Only the archive knows the meeting any more, and it knows about the line too."""
+    job = _finished_job("pub-9")
+    keep.keep(job)
+    with db.connect() as con:  # as the older code left it: the chapters are still there
+        db.put(con, "meeting", (job.job_id,), **{waits: 1})
+    gone, = keep.gone_jobs(set())
+    assert getattr(gone, waits) == 1 and keys.is_private(gone)
+    with db.connect() as con:
+        db.put(con, "meeting", (job.job_id,), **{waits: 0})
+    gone, = keep.gone_jobs(set())
+    assert not keys.holds_a_private_line(gone)
+
+
+def test_a_held_line_is_not_left_in_the_hook_of_a_video_that_is_not_up(rt):
+    """The answer was "private", nothing was made again, and then the files go: the line goes with them."""
+    def hooks():
+        return {v["kind"]: v["hook"] for v in keep.known("pub-9")["videos"] if v["kind"] != "short"}
+
+    job = _finished_job("pub-9")
+    manifest = get_settings().jobs_dir / "pub-9" / "manifest.json"
+    rows = json.loads(manifest.read_text())
+    manifest.write_text(json.dumps({**rows, "final": {"file": "final.mp4", "screen_hook": "What the kite costs us"}}))
+    keep.keep(job)
+    assert hooks() == {"full": "What the kite costs us"}
+    privacy.answer(source_of(job), ["a-line"], "private")
+    keep.before_delete(job)
+    assert hooks() == {"full": None}
+    privacy.answer(source_of(job), ["a-line"], "fine")
+    keep.keep(job)
+    assert hooks() == {"full": "What the kite costs us"}

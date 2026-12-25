@@ -210,6 +210,9 @@ def _keep(job: JobRecord, old: bool) -> None:
         _keep_videos(con, job, rendered, rows, old, now, private=private or job.private_in_shorts > 0, versions=versions)
         if job.private_in_shorts:  # also when the files are gone
             con.execute("UPDATE video SET first_line=NULL, edit_map=NULL WHERE job_id=?", (job.job_id,))
+        if held:  # the line may be in the words of a longer video, too (never in a Short: it waits)
+            con.execute("UPDATE video SET hook=NULL, first_line=NULL, edit_map=NULL WHERE job_id=? AND kind!='short' "
+                        "AND url IS NULL", (job.job_id,))
         if verdict.reason == NEVER_POST:
             _drop_text(con, job.job_id)
 
@@ -550,7 +553,7 @@ def as_job(row: dict, videos: list[dict]) -> JobRecord:
         zoom_meeting={"topic": row["topic"], "meeting_id": row["meeting_id"]},
         artifacts={name: ArtifactInfo(path=name, on_disk=False, **about) for name, about in made.items()},
         created_at=datetime.fromisoformat(row["created_at"]), updated_at=datetime.fromisoformat(row["finished_at"]),
-        files_deleted=True)
+        files_deleted=True, private_open=row["private_open"], private_in_shorts=row["private_in_shorts"])
     for video in videos:
         if not video["url"]:
             continue
