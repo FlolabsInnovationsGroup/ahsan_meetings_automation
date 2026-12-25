@@ -186,6 +186,11 @@ def clean(view: SettingView, value: Any) -> Any:
     raise ValueError("it cannot be changed here")
 
 
+def _entry(view: SettingView, value: Any) -> str:
+    """One entry of a list, by the name that its choices give it."""
+    return next((label for v, label in view.choices or () if same(v, value)), str(value))
+
+
 def say(view: SettingView, value: Any) -> str:
     """A value in words, for a person."""
     if is_secret_name(view.key):
@@ -205,10 +210,10 @@ def say(view: SettingView, value: Any) -> str:
     if isinstance(value, str):
         return f'"{value if len(value) <= 120 else value[:117] + "..."}"' if value else "nothing"
     if isinstance(value, Mapping):
-        return ", ".join(f"{k} {'on' if v is True else 'off' if v is False else v}" for k, v in value.items()) or "nothing"
+        return ", ".join(f"{_entry(view, k)} {'on' if v is True else 'off' if v is False else v}" for k, v in value.items()) or "nothing"
     if isinstance(value, list | tuple):
         parts = [f"{str(v.get('day', '')).capitalize()} {v.get('time', '')}".strip()
-                 if isinstance(v, Mapping) and "time" in v else str(v) for v in value]
+                 if isinstance(v, Mapping) and "time" in v else _entry(view, v) for v in value]
         return ", ".join(parts[:12]) + (f" and {len(parts) - 12} more" if len(parts) > 12 else "") or "nothing"
     return json.dumps(value, default=str)
 

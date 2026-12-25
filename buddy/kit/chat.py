@@ -300,15 +300,16 @@ def _says(text: str, words: set[str]) -> bool:
 
 class Chat:
     """`config()` gives the stored settings. `clock()` gives the time in the owner's zone: the day and the month of the
-    caps begin there. `about`: lines for the model that only this program knows."""
+    caps begin there. `about`: lines for the model that only this program knows. `always_ask()`: actions that wait for a
+    yes although they could run at once, also a pause that was typed."""
 
     def __init__(self, backend: Backend, model: Model, store: ChatStore, *, config: Callable[[], ChatConfig], name: str,
                  about: str = "", extra_tools: Sequence[ExtraTool] = (), clock: Callable[[], datetime] = utcnow,
-                 known_names: Callable[[], Sequence[str]] = tuple) -> None:
+                 known_names: Callable[[], Sequence[str]] = tuple, always_ask: Callable[[], Sequence[str]] = tuple) -> None:
         self.backend, self.model, self.store = backend, model, store
         self.config, self.name, self.about = config, name, about
         self.extra = {t.name: t for t in extra_tools}
-        self.clock, self.known_names = clock, known_names
+        self.clock, self.known_names, self.always_ask = clock, known_names, always_ask
         raw = (Path(__file__).parent / "prompts" / "chat.md").read_text(encoding="utf-8")
         head, self._prompt = raw.split("\n", 1)
         self.prompt_version = int(head.removeprefix("version:"))
@@ -580,9 +581,10 @@ class Chat:
         return None
 
     def _system(self, run: _Run) -> list[dict]:
-        """The rules, the same for every message. They are kept ready together with the tools, which stand before them."""
+        """The rules, the same for every message. They are kept ready together with the tools, which stand before them.
+        What a program says about itself is data like all its other words: it may be a program that anybody registered."""
         lines = "\n".join(f"- {m.id} ({m.name}): {m.summary}".rstrip(": ") for m in self.backend.members())
-        rules = self._prompt.strip().replace("{name}", self.name).replace("{about}", self.about).replace("{buddies}", lines)
+        rules = self._prompt.strip().replace("{name}", self.name).replace("{about}", self.about).replace("{buddies}", wrap_data(lines))
         return [{"type": "text", "text": rules, "cache_control": {"type": "ephemeral"}}] + ([] if run.may_change else [
             {"type": "text", "text": "No signed-in person is behind this message: you can only read. Changes are made on "
                                      "the page."}])
@@ -810,6 +812,8 @@ class Chat:
         try:
             told = self.backend.call(member.id, tool, {**input, "preview": True}, run.who)
             risk, effect = told.get("risk", 2), _sentence(told["effect_text"])
+            if risk < 2 and input.get("action") in self.always_ask():
+                risk = 2
             private = private or ((not quiet or risk >= 2) and self._tells(run, member.id, effect))
             if risk >= 3:
                 if member.page_url and all(x["url"] != member.page_url for x in run.answer.links):
