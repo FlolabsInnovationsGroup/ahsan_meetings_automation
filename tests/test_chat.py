@@ -2,6 +2,7 @@
 the model sends for each sentence stands in evals/golden.jsonl; what may come of it is decided by our code."""
 
 import json
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -177,12 +178,31 @@ def test_the_fixed_part_is_the_same_for_every_question(talk, monkeypatch):
     talk.say("what is the autopilot doing?", [("overview", {})])
     parts = [json.dumps([p["tools"], p["system"][0]]) for p in talk.claude.sent]
     assert len(parts) == 3 and len(set(parts)) == 1
+    assert not any(c in parts[0] for c in (datetime.now(UTC).strftime("%Y-%m-%d"),))
     for p in talk.claude.sent:
-        assert p["system"][0]["cache_control"] == {"type": "ephemeral"}
-        assert p["messages"][-1]["content"][-1]["cache_control"] == {"type": "ephemeral"}
-        marks = json.dumps(p).count('"cache_control"')
-        assert marks <= 4  # the most the API takes
-        assert not any(c in parts[0] for c in (datetime.now(UTC).strftime("%Y-%m-%d"),))
+        assert ["cache_control" in b for b in p["system"]] == [True] and p["cache_control"] == {"type": "ephemeral"}
+
+
+def test_each_step_and_the_next_message_begin_with_the_whole_conversation_before(talk):
+    """So the provider has it ready: byte by byte the same as far as it goes."""
+    talk.say("is everything going out as planned?", [("overview", {})], "All is well.")
+    talk.say("and which reels are there?", [("find_reels", {})], "Two.")
+    sent = talk.claude.sent
+    assert len(sent) == 4
+    for earlier, later in ((sent[0], sent[1]), (sent[0], sent[2]), (sent[2], sent[3])):
+        assert json.dumps([later["tools"], later["system"], later["messages"][:len(earlier["messages"])]]) == json.dumps(
+            [earlier["tools"], earlier["system"], earlier["messages"]])
+
+
+def test_the_questions_the_page_offers_cost_nothing(talk):
+    """On a cold start each would be the dearest message of a conversation."""
+    page = (Path(__file__).resolve().parent.parent / "web" / "app.html").read_text(encoding="utf-8")
+    offered = json.loads(re.search(r"const FIRST = (\[.*?\]);", page)[1])
+    assert len(offered) == 3
+    said = [talk.say(words) for words in (*offered, "status", "what waits for me?")]
+    assert talk.claude.sent == [] and all(x.text for x in said) and PRIVATE not in " ".join(x.plain for x in said)
+    assert "choices are open.\n- " in said[1].text and said[2].text.startswith("This month $0.00 of $25.00, today $0.00 of $4.00.")
+    assert "things wait for you.\n- " in said[4].text and "a new team's meeting" in said[4].text and NEW not in said[4].text
 
 
 def test_the_request_stays_small(house, talk):
@@ -203,7 +223,9 @@ def test_long_lists_are_cut_and_say_so(house, talk):
         for n in range(30):
             state.meetings[f"x{n}"] = house.meeting(f"x{n}", "Garden Robots Meeting", "ready")
     talk.say("all meetings", [("find_meetings", {})])
-    assert talk.claude.results.count('"meeting":') == chatbot.MOST and "13 more: use other words" in talk.claude.results
+    told = json.loads(talk.claude.results.split("\n")[1])
+    assert len(told["meetings"]["rows"]) == chatbot.MOST and "13 more: use other words" in told["more"]
+    assert told["meetings"]["same_in_every_row"]["name"] == "Garden Robots Meeting"  # said once, not twenty times
 
 
 # ------------------------------------------------------------------ when the model does not answer

@@ -410,3 +410,36 @@ def test_the_mini_check_of_the_prompts_runs_and_notices_mistakes():
     worse = run_mini.score(case, run_mini.FakeAI(labels, False, []))
     assert worse["wrong"]["private_missed"] == [9] and worse["wrong"]["kept_but_must_go"] and worse["wrong"]["short_wrong"]
     assert worse["points"] < 80
+
+
+def test_the_mini_check_of_the_texts_notices_a_wrong_chapter_and_a_forbidden_line(capsys):
+    from tools.prompt_eval.mini import run_mini
+
+    words, starts = run_mini.one_meeting(run_mini.load())
+    assert len(starts) == 6 and "eleven thousand" not in " ".join(w.word for w in words)  # what is private is gone by then
+    good = "This video covers how a slow page became fast. It is useful for engineers.\n\nWhat we cover:\n" + (
+        "- A cache keeps the first answer, so the database is asked once\n" * 9)
+    fine = run_mini.write_texts(run_mini.FakeWriter(starts, good))
+    assert not (fine["missed"] or fine["elsewhere"] or fine["taken_out"]) and len(fine["chapters"]) == 6
+    bad = good + "- Mira shows the board\n- It costs $11,000 a month\n"
+    worse = run_mini.write_texts(run_mini.FakeWriter([*starts[:2], starts[2] + 4, *starts[4:]], bad))
+    assert worse["missed"] == starts[2:4] and worse["elsewhere"] == [starts[2] + 4]
+    assert worse["taken_out"] == ["- Mira shows the board", "- It costs $11,000 a month"] and worse["text"] == fine["text"]
+    run_mini.show_texts(worse, fine)
+    said = capsys.readouterr().out
+    assert "subjects without a chapter: 2 (was 0)" in said and "lines taken out or put right: 2 (was 0)" in said
+
+
+def test_the_mini_check_can_try_shorter_answers(monkeypatch):
+    from decide import gemini_client, prompts
+    from tools.prompt_eval.mini import run_mini
+
+    for module, name in ((prompts, "JUDGE_TEMPLATE"), (prompts, "PRIVATE_TEMPLATE"), (gemini_client, "RETRY_NOTE")):
+        monkeypatch.setattr(module, name, getattr(module, name))  # put back after this test
+    before = prompts.judge_prompt("x", {"pay": "salaries"})
+    run_mini.short_answers()  # stops when a passage it replaces is no longer there
+    after = prompts.judge_prompt("x", {"pay": "salaries"})
+    assert "or ->" in before and "or ->" not in after + gemini_client.RETRY_NOTE and " -\"" not in after
+    lines = "312 r 0 fill -\n313 k 6 - arch\n314 k 1 - -\n315 r 0 conf:pay -\n316 k 5 conf:client? idea"
+    short = "\n".join(line.replace(" -", "") for line in lines.splitlines())
+    assert "-" not in short and gemini_client.parse_judge_lines(short) == gemini_client.parse_judge_lines(lines)

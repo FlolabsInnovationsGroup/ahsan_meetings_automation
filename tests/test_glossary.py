@@ -144,7 +144,7 @@ def test_chapters_get_sentences_when_the_transcript_is_our_own(monkeypatch):
 
     got = []
 
-    def chapters(words, duration, caller=None, notes=""):
+    def chapters(words, duration, **asked):
         got.append([w.word for w in words])
         return ChapterResult([], False, ["too short"])
 

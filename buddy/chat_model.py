@@ -15,29 +15,16 @@ from decide.openai_client import _redact
 from publish import settings as publishing
 
 from .errors import BuddyError
-from .kit.chat import Turn, read_turn, request_options
+from .kit.chat import Turn, chat_request, read_turn
 
 logger = get_logger(__name__)
 
 KEY = "ai:chat:"
 TIMEOUT_S = 60.0
-_MARK = {"type": "ephemeral"}
 
 
 def _key() -> str:
     return (get_settings().anthropic_api_key or "").strip()
-
-
-def request(model: str, system: list[dict], messages: list[dict], tools: list[dict], max_output_tokens: int) -> dict:
-    """What is sent. The tools and the rules come first and are the same for every question, so
-    they are read from the cache; the last message is marked too, so that the next step of the same
-    question pays only for what is new in it."""
-    *before, last = messages
-    content = last["content"]
-    blocks = [{"type": "text", "text": content}] if isinstance(content, str) else [dict(b) for b in content]
-    blocks[-1] = {**blocks[-1], "cache_control": _MARK}
-    return {"model": model, "max_tokens": max_output_tokens, "system": system, "tools": tools,
-            "messages": [*before, {**last, "content": blocks}], **request_options(model)}
 
 
 def _send(params: dict) -> dict:
@@ -66,7 +53,7 @@ class ChatModel:
                  request_id: str) -> Turn:
         model = publishing.current().chat_model
         try:
-            answer = _send(request(model, system, messages, tools, max_output_tokens))
+            answer = _send(chat_request(model, system, messages, tools, max_output_tokens=max_output_tokens))
         except anthropic.AnthropicError as exc:
             raise _plain(exc) from None
         turn = read_turn(model, answer)

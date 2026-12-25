@@ -691,8 +691,8 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
            "0-100. At this share the second opinion stops; the other extras follow one by one until the limit.",
            low=0, high=100, unit="%", advanced=True, live=True, aliases=("extras stop",)),
         _s("ai_model", 2, "AI model that cuts the meetings",
-           "It decides what is kept, scores the moments and writes the chapters. By far the most of the cost. "
-           "Choosing the moments and finding private lines is where a stronger model pays; a cheaper one misses more.",
+           "It decides what is kept, finds what is private and chooses the moments: more than half of the cost. That is where "
+           "a stronger model pays; a cheaper one misses more.",
            choices=_models("As set up on the server"), owner_choice=True,
            aliases=("anthropic_model", "Claude model", "main model")),
         _s("reel_model", 2, "AI model that plans the reels",
@@ -702,8 +702,9 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
            "Another model than the one that chose sees other things. A cheaper one still finds a weak opening, but judges less "
            "surely whether a reel can be understood alone.",
            choices=_models("The same as the one that cuts"), owner_choice=True, aliases=("second opinion model",)),
-        _s("texts_model", 2, "AI model for descriptions, cards and translations",
-           "Used when a video is uploaded. Descriptions, cards and translations come out as well with the cheapest model.",
+        _s("texts_model", 2, "AI model for chapters, descriptions, cards and translations",
+           "Used for the words a video is uploaded with, about a third of the cost. Code checks every line, so a cheaper one is "
+           "worth a try: read the chapters and descriptions of two meetings before you keep it.",
            choices=_models("The same as the one that cuts"), owner_choice=True, aliases=("description model",)),
     )),
     ("Autopilot", (
@@ -809,7 +810,8 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
     )),
     ("Translations", (
         _s("translations", 2, "Translate titles and descriptions",
-           "Sent with the upload, one AI call per video. YouTube's rules require your consent to add translations.",
+           "Sent with the upload, one AI call per video, which costs about as much as cutting the meeting unless a cheap "
+           "model writes the texts. YouTube's rules require your consent to add translations.",
            owner_choice=True, quieter="off", aliases=("translate", "other languages")),
         _s("translation_languages", 1, "Languages",
            "1-10 codes separated by commas (es, pt, hi, id, ja, de = Spanish, Portuguese, Hindi, Indonesian, Japanese, German); "

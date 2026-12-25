@@ -25,7 +25,7 @@ import json
 import shutil
 import time
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from fractions import Fraction
@@ -157,7 +157,11 @@ def deliver(job: JobRecord, update: Callable[[JobRecord], None], inp: DeliverInp
             job.artifacts[name] = ArtifactInfo(path=name, kind="json" if name.endswith(".json") else "text",
                                                mandatory=True)
 
-        chapters_text, chapter_list = _chapters(job, job_dir, inp.chapter_fn, clean_words, out)
+        chapters_text, chapter_list, ready = _chapters(job, job_dir, inp.chapter_fn, clean_words, out)
+        if ready:  # now, while the AI can read the whole meeting again for a twentieth of the price
+            from publish import describe
+
+            describe.full_body(job, ready)
         topics = _topic_cuts(job, inp, out, chapter_list, clean_words, update)
         best = [inp.render.opening_moment] if inp.render.opening_moment is not None else []
         highlights = _reel_rows(out.highlights, best if out.opening == "best_moment" else inp.reel, offset_s=out.opening_at_s)
@@ -259,13 +263,14 @@ def deliver(job: JobRecord, update: Callable[[JobRecord], None], inp: DeliverInp
 
 
 def _chapters(job: JobRecord, job_dir: Path, chapter_fn: ChapterFn | None, clean_words: list[Word],
-              out: RenderOutputs) -> tuple[str, list]:
+              out: RenderOutputs) -> tuple[str, list, str]:
     """Topic chapters on the cleaned meeting, placed on final.mp4 (after the
     intro and the reel: shifted, with "00:00 Highlights" first when there is
-    a reel; the intro belongs to the first chapter). Optional. Returns the text and the chapters
-    themselves (cleaned timeline) for the topic cuts."""
+    a reel; the intro belongs to the first chapter). Optional. Returns the text, the chapters
+    themselves (cleaned timeline) for the topic cuts, and the transcript when the AI still
+    has it ready for the long description (ChapterResult.ready)."""
     if chapter_fn is None:
-        return "", []
+        return "", [], ""
     cleaned_s = out.cleaned.measured_duration_s or 0.0
     try:
         result = chapter_fn(clean_words, cleaned_s)
@@ -275,7 +280,7 @@ def _chapters(job: JobRecord, job_dir: Path, chapter_fn: ChapterFn | None, clean
         job.warnings.append(f"chapters skipped: {exc}")
         job.artifacts["chapters.txt"] = ArtifactInfo(path="chapters.txt", kind="text", status="failed",
                                                      reason=str(exc)[:300])
-        return "", []
+        return "", [], ""
     if not result.ok:
         # the problems are phrased for the model's retry ("... — split it where
         # the topic changes"); the owner only needs the part before the dash
@@ -283,14 +288,14 @@ def _chapters(job: JobRecord, job_dir: Path, chapter_fn: ChapterFn | None, clean
         job.warnings.append("chapters skipped: " + reason)
         job.artifacts["chapters.txt"] = ArtifactInfo(path="chapters.txt", kind="text", status="skipped",
                                                      reason=reason[:300])
-        return "", []
+        return "", [], result.ready
     entries, problems = finalize_chapters(result.chapters, final_duration_s=out.final_duration_s,
                                           reel_s=out.reel_s, intro_s=out.intro_s)
     if problems:
         job.warnings.append("chapters skipped: " + "; ".join(problems))
         job.artifacts["chapters.txt"] = ArtifactInfo(path="chapters.txt", kind="text", status="skipped",
                                                      reason="; ".join(problems)[:300])
-        return "", []
+        return "", [], result.ready
     text = format_chapters(entries, out.final_duration_s)
     _write_json(job_dir / "chapters.json", {
         "timeline": "final",
@@ -302,7 +307,7 @@ def _chapters(job: JobRecord, job_dir: Path, chapter_fn: ChapterFn | None, clean
     (job_dir / "chapters.txt").write_text(text, encoding="utf-8")
     job.chapters_path = str(job_dir / "chapters.txt")
     job.artifacts["chapters.txt"] = ArtifactInfo(path="chapters.txt", kind="text")
-    return text, list(result.chapters)
+    return text, list(result.chapters), result.ready
 
 
 def _reel_rows(manifest: RenderManifest | None, reel: list[Moment],
@@ -491,7 +496,13 @@ def _cleanup(job: JobRecord, job_dir: Path, source: Path) -> None:
                 continue
             (job_dir / info.path).unlink(missing_ok=True)
             info.on_disk = False
-        shutil.rmtree(job_dir / "shorts", ignore_errors=True)
+        for path in (job_dir / "shorts").glob("*"):
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            elif not path.match("reel_*.json"):  # the AI's plans: making the videos again reads them, not the AI
+                path.unlink(missing_ok=True)
+        with suppress(OSError):  # there were no plans, or never a folder
+            (job_dir / "shorts").rmdir()
     if settings.delete_source_when_done:
         for path in (source, Path(job.native_transcript_path) if job.native_transcript_path else None):
             if path is not None and _inside(path, job_dir):

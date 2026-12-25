@@ -45,9 +45,12 @@ def _settings():
     get_settings.cache_clear()
 
 
-def test_lines_are_numbered_sentences_with_cleaned_time():
+def test_lines_are_numbered_sentences_and_the_cleaned_time_stands_there_once_a_minute():
     assert chapter_lines(_words(3, step=65.0)).splitlines() == [
-        "[0 00:00] sentence 0.", "[1 01:05] sentence 1.", "[2 02:10] sentence 2."]
+        "(00:00)", "0 sentence 0.", "(01:05)", "1 sentence 1.", "(02:10)", "2 sentence 2."]
+    lines = chapter_lines(_words(30, step=10.0)).splitlines()
+    assert [x for x in lines if x.startswith("(")] == ["(00:00)", "(01:00)", "(02:00)", "(03:00)", "(04:00)"]
+    assert lines[lines.index("(02:00)") + 1] == "12 sentence 12."  # the line that begins then
 
 
 def test_count_range_scales_with_length():

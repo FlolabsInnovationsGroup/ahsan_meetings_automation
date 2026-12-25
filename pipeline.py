@@ -308,16 +308,21 @@ def run_pipeline(job: JobRecord, update: "callable[[JobRecord], None]") -> None:
             update(job)
             return
 
+        texts = _side_calls(job, caller, settings, prior_usage, lambda: _texts_caller(caller, settings))
+
         def chapter_fn(clean_words: list[Word], cleaned_s: float):
-            # chapters get their own time budget: the decide one is long gone
-            # after rendering
-            caller.start_stage("chapters", settings.chapters_max_wall_s)
             if job.transcript_source == "asr":  # one line per sentence, not per word
                 clean_words = segments_to_words(build_segments(clean_words))
-            try:
-                return generate_chapters(clean_words, cleaned_s, caller=caller, notes=opts.ai_notes)
-            finally:
-                job.llm_usage = _add_usage(prior_usage, caller.usage.as_dict())
+
+            def ask(rc):
+                # chapters get their own time budget: the decide one is long gone
+                # after rendering
+                rc.start_stage("chapters", settings.chapters_max_wall_s)
+                return generate_chapters(clean_words, cleaned_s, caller=rc, notes=opts.ai_notes,
+                                         share=_description_follows(job, caller),
+                                         persist_path=job_dir / "chapters_asked.json")
+
+            return texts(f"chapters:{job.job_id}", ask)
 
         reel_plan = _reel_planner(job, caller, settings, prior_usage)
         critic = _critic(job, job_dir, caller, settings, prior_usage)
@@ -399,6 +404,17 @@ def _reel_planner(job: JobRecord, caller, settings, prior_usage: dict):
     return reel_plan
 
 
+def _description_follows(job: JobRecord, caller) -> bool:
+    """Whether the long description of the full video is asked for right after the chapters
+    (deliver.py), which Claude then reads the transcript for from its cache."""
+    from autopilot import never_post
+    from costs import budget
+    from publish.settings import current as publishing
+
+    return (publishing().ai_descriptions and _is_anthropic(get_settings()) and never_post.match_job(job) is None
+            and budget.allows("description", live=budget.Live(job.job_id, job.llm_usage, caller.model)))
+
+
 def _private_lines(job: JobRecord, job_dir: Path, judgments) -> privacy.Review:
     """The privacy pass (decide/privacy.py) over what the AI judged, written down for
     the page and on the job. An error here fails the job: a meeting nobody checked is
@@ -470,8 +486,12 @@ def _critic(job: JobRecord, job_dir: Path, caller, settings, prior_usage: dict):
                   allowed=lambda: budget.allows("critic", live=budget.Live(job.job_id, job.llm_usage, caller.model)))
 
 
+def _is_anthropic(settings) -> bool:
+    return (settings.llm_provider or "").strip().lower() == "anthropic"
+
+
 def _has_claude(settings) -> bool:
-    return (settings.llm_provider or "").strip().lower() == "anthropic" or bool((settings.anthropic_api_key or "").strip())
+    return _is_anthropic(settings) or bool((settings.anthropic_api_key or "").strip())
 
 
 def _reel_caller(caller, settings, what: str = "reel"):
@@ -480,7 +500,7 @@ def _reel_caller(caller, settings, what: str = "reel"):
     from publish.settings import current as publishing
 
     model, chosen = model_of(what), getattr(publishing(), f"{what}_model")
-    if (settings.llm_provider or "").strip().lower() == "anthropic" and chosen in ("", caller.model):
+    if _is_anthropic(settings) and chosen in ("", caller.model):
         return caller, False
     if (settings.anthropic_api_key or "").strip():
         from decide.anthropic_client import AnthropicCaller
@@ -491,6 +511,12 @@ def _reel_caller(caller, settings, what: str = "reel"):
             settings.anthropic_rpm, settings.reels_max_wall_s, timeout_s=settings.anthropic_request_timeout_s,
             max_output_tokens=settings.reels_max_output_tokens), True
     return caller, False
+
+
+def _texts_caller(caller, settings):
+    """(the caller for the chapters, whether it is a separate one). They are made by the model for the texts, as
+    the long description that reads the same transcript after them; with another provider by the job's own."""
+    return _reel_caller(caller, settings, "texts") if _is_anthropic(settings) else (caller, False)
 
 
 def _transcribe(job: JobRecord, source_path: Path, duration: float) -> tuple[list[Word], list[Segment]]:

@@ -27,6 +27,7 @@ from pathlib import Path
 from core.errors import is_fatal
 from core.logging import get_logger
 from core.models import ShortClip, Word
+from decide.reuse import Once
 
 from .model import Storyboard
 from .storyboard import NotForReel, _parse, _tokens, kept_words, trim
@@ -198,7 +199,7 @@ class Critic:
             if not self._allowed():
                 return Verdict("not_checked", "the AI budget has no room for it")
             self.calls += 1
-            data = _parse(getattr(self._call(key, lambda caller: caller.generate(SYSTEM, contents, SCHEMA)), "text", ""))
+            data = _parse(getattr(self._call(key, lambda caller: caller.generate(Once(SYSTEM), contents, SCHEMA)), "text", ""))
             if data is None:
                 return Verdict("not_checked", "the answer could not be read")
             verdict = judge(data, self.cfg)

@@ -11,15 +11,29 @@ import hashlib
 import logging
 import re
 import uuid
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
 from . import prices, result
 from .chat_store import Card, ChatStore, Message
-from .chat_tools import Backend, ExtraTool, Member, Private, Reader, definitions, fit, private_names
+from .chat_tools import (
+    ROWS_TOLD,
+    Backend,
+    ExtraTool,
+    Member,
+    Private,
+    Reader,
+    definitions,
+    every_setting,
+    fit,
+    private_names,
+    too_long,
+)
 from .clock import utcnow
 from .console import Who
 from .errors import BuddyError
@@ -27,11 +41,14 @@ from .safety import canonical, looks_secret, wrap_data
 from .schema import first_error
 from .tokens import is_person
 from .values import SettingView, full_name, platform_name
+from .values import say as in_words
 
 log = logging.getLogger("kit.chat")
 
 MAX_MESSAGE = 4000
 UNDO_FOR = timedelta(hours=24)
+STEP = 6  # messages: so long the beginning of what the model reads again stays the same (Chat.say)
+PAUSE, AFTER_A_PAUSE = timedelta(hours=1), 4  # after so long, only so many of the messages before it are read again
 YES = {"yes", "yes please", "confirm", "do it", "go ahead"}
 NO = {"no", "no thanks", "no thank you", "cancel", "never mind", "nevermind", "don't", "dont", "do not"}
 # Words that also mean "I see". They never count as a yes; the card is shown again.
@@ -40,14 +57,32 @@ HALF_YES = {"ok", "okay", "k", "kk", "y", "yep", "yeah", "yup", "sure", "fine", 
 UNSURE = {"TIMEOUT", "UNAVAILABLE", "UPSTREAM_INVALID", "INTERNAL_ERROR"}
 SECRET = ("I don't take passwords, keys or tokens in the chat. I did not keep your message and did not send it on. Please "
           "enter it on the page.")
-NO_MODEL = "The AI is not set up, so I can only answer yes, no and pause. The pages work for everything."
+NO_MODEL = "The AI is not set up, so I can only answer yes, no, pause, status and help. The pages work for everything."
 SWITCHED_OFF = "The chat is switched off. You can switch it on in the settings. The pages work for everything."
+TOLD_PRIVATE = ("A new team's meeting has that name, and I don't take it here. I did not keep the name and did not send it on. "
+                "Please open Needs you and decide it there.")
 BROKE = "Something went wrong. It may or may not have happened."
 PRIVATE = "a new team's meeting. Open Needs you to see which one"
 _FILLER = re.compile(r"^(?:please )+|(?: (?:please|right now|for now|now))+$")
 _PAUSE = re.compile(r"pause(?: (?:it|(?P<what>.+)))?")
 _ALL = {"everything", "all", "it all", "all of them", "all of it", "everybody", "everyone"}
+_WHAT_IS = re.compile(r"\bwhat'?s\b")  # as most people type it
+_STATUS = re.compile(r"(?:what is )?(?:the )?status(?: report)?(?: of (?:the )?(?P<of>.+))?|(?P<whose>.+?)(?:'s)? status")
+_GOING_ON = {"what is going on", "how do things stand"}
+_WAITS = {"what waits for me", "what is waiting for me", "what needs me", "what do you need from me"}
+_DECIDE = {"what do i still have to decide", "what do i have to decide", "what is left to decide"}
+_COST = {"what did the ai cost", "what did the ai cost this month", "what does the ai cost"}
+_HAPPENED = {f"{what} {when}".strip(): days for what in ("what happened", "what has happened", "what is new")
+             for when, days in (("since yesterday", 1), ("today", 0), ("", 1)) if when or what == "what is new"}
+_FIRST = {"failed": 0, "public": 1, "change": 2}  # of what happened; the work of every day comes last
+LISTED = 10  # things of one buddy in an answer that code gives; the rest is counted
+_HELP = {"help", "help me", "what can you do", "what can i ask", "what can i say"}
+EXAMPLES = ("What waits for me?", "What happened since yesterday?", "What do I still have to decide?", "What did the AI cost?")
+HELP = ("Ask in your own words, or say what should change. What could do harm waits for your yes. For example:\n"
+        + "\n".join(f"- {x}" for x in EXAMPLES) + '\n"Pause", "status" and "help" work at any time, also without the AI.')
 _LINK = re.compile(r"https?://[^\s<>\"')\]]+", re.I)
+_AT = "[%a %d %b %Y, %H:%M %z] "
+WRITTEN_AT = re.compile(r"\[\w{3} \d\d \w{3} \d{4}, \d\d:\d\d [+-]\d{4}\] ")  # so a person's message begins for the model
 
 
 # ---- what the chat needs
@@ -69,7 +104,7 @@ class Model(Protocol):
 
     def converse(self, system: list[dict], messages: list[dict], tools: list[dict], *, max_output_tokens: int,
                  request_id: str) -> Turn:
-        """BuddyError when there is no answer. `request_options(model)` belongs in the request."""
+        """BuddyError when there is no answer. `chat_request(model, ...)` is the body of the request."""
 
     def spent_usd(self, since: datetime) -> float:
         """What the chat (not the program's other work) cost since then."""
@@ -84,6 +119,22 @@ def request_options(model: str) -> dict:
     if model.startswith("claude-sonnet-5-5"):
         options["thinking"] = {"type": "between_tools"}
     return options
+
+
+def answer_limit(model: str, tokens: int) -> int:
+    """`max_tokens` for an answer of so many tokens. What a model thinks before it answers counts against the same limit, and
+    an answer that is cut off is paid for and no use: so one that thinks gets room for it."""
+    options = request_options(model)
+    return tokens + (2000 if options and "thinking" not in options else 0)
+
+
+def chat_request(model: str, system: list[dict], messages: list[dict], tools: list[dict], *, max_output_tokens: int) -> dict:
+    """The whole body of a chat request. Two things are kept ready by the provider for some minutes, and cost a twentieth
+    when they are read again: the tools with the rules (`system` carries that mark), and the conversation as far as it
+    goes, which the next step of an answer and the person's next message send again (the mark here goes to the last
+    block). It holds only as long as nothing before it changes by a single byte."""
+    return {"model": model, "max_tokens": answer_limit(model, max_output_tokens), "system": system, "messages": messages,
+            "tools": tools, "cache_control": {"type": "ephemeral"}, **request_options(model)}
 
 
 def read_turn(model: str, answer: Mapping) -> Turn:
@@ -148,7 +199,7 @@ def chat_settings(values: Mapping[str, Any] | None = None, *, model: str = "clau
         one("chat_max_output_tokens", "int", 700, "Chat: length of an answer", "The longest answer in one step. 700 is "
             "about 500 words.", min=200, max=4000, unit="tokens"),
         one("chat_history_turns", "int", 12, "Chat: messages it remembers", "How many of the last messages the AI reads "
-            "again. More costs more.", min=0, max=50, unit="messages"),
+            f"again. After a pause of an hour only the last {AFTER_A_PAUSE}. More costs more.", min=0, max=50, unit="messages"),
         one("chat_max_changes_message", "int", 5, "Chat: changes per message", "The most changes one message may make. "
             "Pausing is never limited.", min=1, max=50, quieter="lower", risk=2),
         one("chat_max_changes_hour", "int", 30, "Chat: changes per hour", "The most changes the chat may make for one "
@@ -222,6 +273,27 @@ def _sentence(text: str) -> str:
     return text if not text or text[-1] in ".!?:" or _LINK.fullmatch(text.split()[-1]) else f"{text}."
 
 
+def _of_now(history: list[Message], now: datetime) -> list[Message]:
+    """What belongs to this conversation: the messages since the last long pause, and the end of the one before it."""
+    times = [*(m.at for m in history), now]
+    for n in range(len(history), 0, -1):
+        if times[n] and times[n - 1] and times[n] - times[n - 1] > PAUSE:
+            return history[max(0, n - AFTER_A_PAUSE):]
+    return history
+
+
+def _now_is(row: Mapping) -> str:
+    """The value of a setting in words, from what its console gave."""
+    view = SettingView(row["key"], row["label"], "", "", row["type"], row["value"], None, unit=row.get("unit"),
+                       choices=tuple((c["value"], c["label"]) for c in row["choices"] or ()), none_label="no limit")
+    return in_words(view, row["value"])
+
+
+def _listing(head: str, lines: list[str], count: int) -> str:
+    more = [f"- and {count - LISTED} more"] if count > LISTED else []
+    return "\n".join([head, *(f"- {line}" for line in lines[:LISTED]), *more])
+
+
 def _says(text: str, words: set[str]) -> bool:
     return any(re.search(rf"(?<!\w){re.escape(w.lower())}(?!\w)", text.lower()) for w in words if w)
 
@@ -249,9 +321,12 @@ class Chat:
         if run is None:
             return self._refuse_secret()
         count = run.config.history_turns
-        history = self.store.last_messages(chat, person, max(count, 1))
+        # A few more than `count`, so that the first of them changes only now and then: one that goes with every
+        # message would make all that follows it new to the provider.
+        more = max(0, self.store.count_messages(chat, person) - count) % STEP if count else 0
+        history = self.store.last_messages(chat, person, max(count + more, 1))
         shown = history[-1].card_id if history and history[-1].role == "assistant" else None
-        return self._answer(run, history if count else [], shown)
+        return self._answer(run, _of_now(history, run.now) if count else [], shown)
 
     def click(self, card_id: str, choice: str, *, person: str, chat: str, request_id: str) -> Answer:
         """A button of a card: `yes`, `no` or `undo`."""
@@ -316,20 +391,38 @@ class Chat:
         return Answer(text=SECRET, links=links, note="\n".join(f"{x['label']}: {x['url']}" for x in links))
 
     def _answer(self, run: _Run, history: list[Message], shown: str | None) -> Answer:
-        run.earlier = [m.text for m in reversed(history) if m.role == "user"]
         word = _norm(run.message)
         if run.may_change:
             if (answer := self._by_word(run, word, shown)) is not None:
                 return answer
             if (answer := self._pause(run, word)) is not None:
                 return answer
+        if named := self._hide_private(run, history):
+            run.answer.links = [{"label": m.name, "url": m.page_url} for m in named if m.page_url]
+            return self._finish(run, TOLD_PRIVATE)
+        run.earlier = [m.text for m in reversed(history) if m.role == "user"]
         if not run.config.enabled:
             run.answer.configured = False
             return self._finish(run, SWITCHED_OFF)
+        if (answer := self._without_the_model(run, _WHAT_IS.sub("what is", _FILLER.sub("", word.rstrip(" ?"))))) is not None:
+            return answer
         if not self.model.configured():
             run.answer.configured = False
             return self._finish(run, NO_MODEL)
         return self._finish(run, self._loop(run, history))
+
+    def _hide_private(self, run: _Run, history: list[Message]) -> list[Member]:
+        """Private titles are taken out of what the person wrote and of what was said before. Answers whose meeting this
+        message names. A buddy that does not say what is private does not stop the chat about the others."""
+        named = []
+        for member in self.backend.members():
+            if (private := self._private(run, member.id)) is None:
+                continue
+            if private.told(run.message):
+                named.append(member)
+                run.message = private.hide(run.message)
+            history[:] = [replace(m, text=private.hide(m.text), note=private.hide(m.note)) for m in history]
+        return named
 
     def _by_word(self, run: _Run, word: str, shown: str | None) -> Answer | None:
         """Yes and no, answered by code. None: the message is for the model, which cannot say yes to anything."""
@@ -385,6 +478,96 @@ class Chat:
         said = [line for line in lines if line]
         return self._finish(run, "\n".join(said) if said else "Paused." if len(members) == 1 else "All paused.")
 
+    def _without_the_model(self, run: _Run, word: str) -> Answer | None:
+        """How things stand, what one can ask, and the questions that the pages offer themselves: said by code, so they cost
+        nothing and also work at the limit. Any other words are for the model."""
+        if word in _HELP:
+            run.answer.choices = [{"label": x, "say": x} for x in (*EXAMPLES, "Status")]
+            return self._finish(run, HELP)
+        if word in _COST:
+            said = self.backend.costs(30).get("sentence")
+            return self._finish(run, said, told=True) if said else None
+        members, tell = list(self.backend.members()), {
+            **dict.fromkeys(_WAITS, self._waiting), **dict.fromkeys(_DECIDE, self._undecided),
+            **dict.fromkeys(_GOING_ON, self._status),
+            **{asked: partial(self._happened, days) for asked, days in _HAPPENED.items()}}.get(word)
+        if tell is None:
+            found = _STATUS.fullmatch(word)
+            what = found and (found["of"] or found["whose"] or "").removeprefix("the ")
+            members = [m for m in members if not what or what in _ALL or what in {
+                m.id.lower(), m.name.lower(), *(w.lower() for w in m.words)}]
+            if found is None or not members:
+                return None
+            tell = self._status
+        return self._finish(run, "\n".join(self._named({"buddy": m.id}, self._told_by(run, m, tell)) for m in members), told=True)
+
+    def _told_by(self, run: _Run, member: Member, tell: Callable[[_Run, Member], str]) -> str:
+        """These words are kept, so no private title is among them, whichever buddy tells about it."""
+        try:
+            text = tell(run, member)
+            for private in [self._private(run, m.id) for m in self.backend.members()]:
+                text = private.hide(text) if private else text
+            return text
+        except BuddyError as exc:
+            return _sentence(exc.message)
+        except Exception:  # noqa: BLE001 - one broken buddy must not hide the others
+            log.exception("%s could not be asked how it is", member.id)
+            return "Something went wrong, so I do not know how it is."
+
+    def _status(self, run: _Run, member: Member) -> str:
+        now = self.backend.call(member.id, "console_overview", {}, run.who)
+        waiting, warnings = now["inbox_count"], now["warnings"]
+        said = [_sentence(now["state_text"]), *(_sentence(w["text"]) for w in warnings[:3])]
+        if len(warnings) > 3:
+            said.append(f"{len(warnings) - 3} more warnings are on its page.")
+        if waiting:
+            said.append("1 thing waits for you." if waiting == 1 else f"{waiting} things wait for you.")
+        return " ".join(said)
+
+    def _waiting(self, run: _Run, member: Member) -> str:
+        out = self.backend.call(member.id, "console_inbox", {"limit": LISTED}, run.who)
+        if not out["items"]:
+            return "Nothing waits for you."
+        if member.page_url:
+            run.answer.links.append({"label": member.name, "url": member.page_url})
+        n = out["total"]
+        return _listing("1 thing waits for you." if n == 1 else f"{n} things wait for you.", [
+            f"{PRIVATE}." if i["private_title"] else f"{full_name(i['title'], i.get('platform'))}: {_sentence(i['why'])}"
+            for i in out["items"]], n)
+
+    def _happened(self, days: int, run: _Run, member: Member) -> str:
+        """What failed first, then what went out. A line that comes again and again is told once."""
+        since = (run.now - timedelta(days=days)).replace(hour=0, minute=0, second=0, microsecond=0)
+        rows, cursor = [], None
+        while len(rows) < 250:
+            out = self.backend.call(member.id, "console_activity", {
+                "since": since.isoformat(), **({"cursor": cursor} if cursor else {})}, run.who)
+            rows += out["entries"]
+            if not (cursor := out["next_cursor"]):
+                break
+        when = "since yesterday" if days else "today"
+        if not rows:
+            return f"Nothing happened {when}."
+        times, newest = Counter(e["text"] for e in rows), {e["text"]: e for e in reversed(rows)}
+        lines = [f"{_sentence(e['text'])} ({f'{times[text]} times' if times[text] > 1 else self._at(run, e['at'])})"
+                 for text, e in sorted(newest.items(), key=lambda x: (_FIRST.get(x[1]["kind"], 3), rows.index(x[1])))]
+        if len(lines) > LISTED and member.page_url:
+            run.answer.links.append({"label": member.name, "url": member.page_url})
+        many = "1 thing" if len(rows) == 1 else f"{'More than ' if cursor else ''}{len(rows)} things"
+        return _listing(f"{many} happened {when}.", lines, len(lines))
+
+    @staticmethod
+    def _at(run: _Run, at: str) -> str:
+        """In the owner's zone: "Tue 09:05"."""
+        return datetime.fromisoformat(at).astimezone(run.now.tzinfo).strftime("%a %H:%M")
+
+    def _undecided(self, run: _Run, member: Member) -> str:
+        rows = [s for s in every_setting(self.backend, member.id, {}, run.who) if s.get("owner_choice") and not s.get("chosen")]
+        if not rows:
+            return "Nothing is left to decide."
+        return _listing("1 choice is open." if len(rows) == 1 else f"{len(rows)} choices are open.", [
+            f"{full_name(s['label'], s['platform'])}: {_now_is(s)}." for s in rows], len(rows))
+
     # ================================================================ the loop
     def _capped(self, config: ChatConfig, now: datetime) -> str | None:
         day = now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -397,22 +580,28 @@ class Chat:
         return None
 
     def _system(self, run: _Run) -> list[dict]:
-        """The rules, the same for every message, are cached together with the tools before them; the time is not."""
+        """The rules, the same for every message. They are kept ready together with the tools, which stand before them."""
         lines = "\n".join(f"- {m.id} ({m.name}): {m.summary}".rstrip(": ") for m in self.backend.members())
         rules = self._prompt.strip().replace("{name}", self.name).replace("{about}", self.about).replace("{buddies}", lines)
-        return [{"type": "text", "text": rules, "cache_control": {"type": "ephemeral"}},
-                {"type": "text", "text": f"Now: {run.now.strftime('%A %d %B %Y, %H:%M')} ({run.now.tzname()}, "
-                                         f"{run.now.strftime('%z')})."
-                                         + ("" if run.may_change else " No signed-in person is behind this message: you "
-                                            "can only read. Changes are made on the page.")}]
+        return [{"type": "text", "text": rules, "cache_control": {"type": "ephemeral"}}] + ([] if run.may_change else [
+            {"type": "text", "text": "No signed-in person is behind this message: you can only read. Changes are made on "
+                                     "the page."}])
+
+    @staticmethod
+    def _told(run: _Run, m: Message) -> dict:
+        """A message as the model reads it, in the same words each time it is sent again. So the time stands here, at what
+        the person wrote, and not in the rules: there it would make the whole conversation new with every message."""
+        text = f"{m.text}\n{wrap_data(m.note)}".strip() if m.note else m.text
+        if m.role == "user" and m.at is not None:
+            text = m.at.astimezone(run.now.tzinfo).strftime(_AT) + text
+        return {"role": m.role, "content": text}
 
     def _loop(self, run: _Run, history: list[Message]) -> str:
         """The model asks for tools, we run them, until it answers in words. Returns those words."""
-        messages: list[dict] = [{"role": m.role, "content": f"{m.text}\n{wrap_data(m.note)}".strip() if m.note else m.text}
-                                for m in history if m.text or m.note]
+        messages = [self._told(run, m) for m in history if m.text or m.note]
         while messages and messages[0]["role"] != "user":
             messages.pop(0)
-        messages.append({"role": "user", "content": run.message})
+        messages.append(self._told(run, Message("user", run.message, at=run.now)))
         system, tools = self._system(run), definitions(self.backend.members(), list(self.extra.values()))
         run.tools = {t["name"]: t for t in tools}
         reader, out = Reader(self.backend, run.who), run.answer
@@ -462,7 +651,7 @@ class Chat:
             return f"The input does not fit: {wrong}.", True, False
         try:
             if name in self.extra:
-                return fit(self.extra[name].run(given, run.who.id)), False, False
+                return fit(self.extra[name].run(given, run.who.id), max_rows=ROWS_TOLD), False, False
             if name not in ("change_setting", "run_action"):
                 return getattr(reader, name)(given), False, False
             member = self._member(given)
@@ -576,6 +765,8 @@ class Chat:
                 some = ", ".join(names[:30]) + (f" and {len(names) - 30} more" if len(names) > 30 else "")
                 return {"error": f"Name one entry with map_key. There are: {some or 'none yet'}."}
             old = old[map_key]
+        if too_long(old):
+            return {"error": "This list is too long for the chat: entries nobody has read here would be lost. It is changed on the page."}
         input = {"key": row["key"], "value": given["value"], "expected_old": old, "reason": "Asked in the chat"}
         if given.get("reason"):
             input["reason"] = f"Asked in the chat: {given['reason']}"[:500]
@@ -800,9 +991,10 @@ class Chat:
 
         return _LINK.sub(keep, text)
 
-    def _finish(self, run: _Run, text: str, *, kept: str | None = None, again: Card | None = None) -> Answer:
+    def _finish(self, run: _Run, text: str, *, kept: str | None = None, again: Card | None = None, told: bool = False) -> Answer:
         """Make the card, say it in plain words, and store the two messages. `kept`: the text to store when the shown one
-        holds something private. `again`: a card that is shown once more."""
+        holds something private. `again`: a card that is shown once more. `told`: our code put the text together from what
+        the buddies say. Titles are in it, so it is stored as a note: the model reads it as data, not as its own words."""
         out, card = run.answer, again
         if run.steps:
             minutes = min(max(run.config.confirm_minutes, 1), 10)
@@ -831,8 +1023,8 @@ class Chat:
             self.store.show(card.id, _digest(out.plain))
         if run.keep:
             self.store.add_message(run.chat, run.who.id, Message("user", run.message), run.now)
-            self.store.add_message(run.chat, run.who.id, Message("assistant", out.text if kept is None else kept, out.note,
-                                                                 card.id if card else None), run.now)
+            said, note = ("", out.plain) if told else (out.text if kept is None else kept, out.note)
+            self.store.add_message(run.chat, run.who.id, Message("assistant", said, note, card.id if card else None), run.now)
         elif kept is not None:
             out.text = kept  # another program stores what it gets
         return out

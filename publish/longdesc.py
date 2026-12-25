@@ -8,11 +8,17 @@ takeaways list. Nothing it writes goes out as it comes: clean_body() proofreads
 it in code (no em dashes, emojis, markdown, links, hashtags or timestamps), drops
 every line that gives away money, credentials or access or names a person, and caps the length.
 
+The body of the full video is asked for right after its chapters (deliver.py), because
+the AI has just read the whole meeting for them and reads it again from its cache for a
+twentieth of the price. When that did not work, the publish panel asks later.
+
 The body is cached per job and video in jobs/<id>/descriptions.json, keyed by a
 hash of its inputs, so a retry or a re-upload never calls the AI again (and the
 text is the same every time, which the "is this still the suggested text?" checks
-in publish/run.py rely on). Any failure gives "" and the caller keeps the short
-template summary it always had.
+in publish/run.py rely on). An answer that is no use is paid for as well, so the same
+question is asked again only after a while, and at most MOST_TRIES times (the publish
+panel asks for every description each time it is opened). Any failure gives "" and the
+caller keeps the short template summary it always had.
 """
 
 from __future__ import annotations
@@ -20,8 +26,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from core import ai_notes
@@ -29,11 +37,19 @@ from core.config import get_settings
 from core.logging import get_logger
 from costs import budget
 from decide import privacy
+from decide.prompts import MEETING_SYSTEM
+from decide.reuse import Once, Shared
 
 logger = get_logger(__name__)
 
-PROMPT_VERSION = "1"
+# One question about a video at a time: the page and other programs ask for the same texts in the same
+# second, and whoever comes second reads the answer of the first instead of paying for another one.
+_ASKING = tuple(threading.Lock() for _ in range(16))
+_WRITING = threading.Lock()  # the texts of one job are in one file
+PROMPT_VERSION = "2"
 TIMEOUT_S = 150
+MOST_TRIES, TRY_AGAIN_AFTER = 3, timedelta(hours=1)  # of the same question, when its answer was no use
+LATE = "(no answer in time)"  # paid for all the same, so it counts as an answer that was no use
 # kind -> (hard cap of the body in characters, the least a usable body has, transcript characters sent)
 LIMITS = {"full": (3500, 600, 60_000), "topic": (2400, 350, 30_000), "short": (800, 120, 6_000)}
 _BULLETS = {"full": "6 to 12", "topic": "4 to 8", "short": "2 to 4"}
@@ -43,8 +59,8 @@ _TARGET = {"full": "about 2,800 to 3,200 characters", "topic": "about 1,800 to 2
 BUZZWORDS = ("game-changer", "revolutionize", "unlock", "leverage", "seamless", "cutting-edge", "delve", "dive into",
              "in today's fast-paced world", "elevate", "empower")
 
-SYSTEM = (
-    "You write the body of the YouTube description of a video of a company's team meeting. Answer with plain text "
+RULES = (
+    "Write the body of the YouTube description of {video}. Answer with plain text "
     "only: no preface, no title, no markdown, no code fence.\n"
     "Be detailed. Structure: first 2 or 3 plain sentences saying what the video covers and who it is useful for; "
     "then a line 'What we cover:' followed by {bullets} bullet points, each on its own line starting with '- ' "
@@ -57,9 +73,9 @@ SYSTEM = (
     "prices, salaries, API keys, passwords, credentials, access or permission details, client names or anything "
     "that sounds internal-only; leave such a point out. No links, no hashtags and no timestamps: the app adds the "
     "chapters, links and hashtags itself. Proofread before you answer: remove any wording that sounds like "
-    "generated text.\n"
-    "The user message is JSON with the video's kind, title, team, chapter titles and what was said."
+    "generated text."
 )
+AS_JSON = "\nThe user message is JSON with the video's kind, title, team, chapter titles and what was said."
 
 _FENCE = re.compile(r"^```[a-z]*\s*|\s*```$")
 _URL = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
@@ -169,10 +185,14 @@ def _job_id(job) -> str:
 
 def meeting_text(job, limit: int) -> str:
     """Everything said in the full video (the kept transcript, else the raw
-    one), spread evenly when it is longer than `limit` characters."""
+    one), spread evenly when it is longer than `limit` characters. From the job's own
+    clean_transcript.json, which stays: transcript_clean.json goes once the zip is written
+    (SERVE_INDIVIDUAL_ARTIFACTS=false), and with other words at the upload than at the
+    render the same description would be asked and paid for again."""
     folder = get_settings().jobs_dir / _job_id(job)
-    rows: list = []
-    clean = _read_json(folder / "transcript_clean.json")
+    kept = _read_json(folder / "clean_transcript.json")
+    rows = [{"text": r.get("word")} for r in kept if isinstance(r, dict)] if isinstance(kept, list) else []
+    clean = None if rows else _read_json(folder / "transcript_clean.json")
     if isinstance(clean, dict) and isinstance(clean.get("lines"), list):
         rows = [r for r in clean["lines"] if isinstance(r, dict) and r.get("section", "meeting") != "highlights"]
     if not rows:
@@ -198,13 +218,14 @@ def _cache_read(job) -> dict:
 
 def _cache_write(job, key: str, entry: dict) -> None:
     try:
-        data = _cache_read(job)
-        data[key] = entry
-        path = _cache_path(job)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(path)
+        with _WRITING:
+            data = _cache_read(job)
+            data[key] = entry
+            path = _cache_path(job)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(path)
     except OSError as exc:
         logger.warning("long description: could not save the cache (%s)", exc)
 
@@ -213,8 +234,43 @@ def cache_key(kind: str, index: int | None) -> str:
     return "full" if kind == "full" else f"{kind}_{int(index or 0):02d}"
 
 
-def _hash(kind: str, title: str, team: str, text: str, chapters: list[str], notes: str = "") -> str:
+# ---- questions whose answer was no use
+
+def _tried_path(job) -> Path:
+    return _cache_path(job).with_name("descriptions_tried.json")
+
+
+def _may_ask(job, key: str, digest: str) -> bool:
+    tried = (_read_json(_tried_path(job)) or {}).get(key) or {}
+    if tried.get("hash") != digest:
+        return True
+    try:
+        return (int(tried["tries"]) < MOST_TRIES
+                and datetime.now(UTC) >= datetime.fromisoformat(tried["at"]) + TRY_AGAIN_AFTER)
+    except (KeyError, TypeError, ValueError):
+        return True
+
+
+def _note_try(job, key: str, digest: str) -> None:
+    path = _tried_path(job)
+    try:
+        with _WRITING:
+            data = _read_json(path)
+            data = data if isinstance(data, dict) else {}
+            old = data.get(key) if isinstance(data.get(key), dict) else {}
+            tries = int(old.get("tries") or 0) if old.get("hash") == digest else 0
+            data[key] = {"hash": digest, "tries": tries + 1, "at": datetime.now(UTC).isoformat(timespec="seconds")}
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(data), encoding="utf-8")
+    except OSError as exc:
+        logger.warning("long description: could not note the try (%s)", exc)
+
+
+def _hash(kind: str, title: str, team: str, text: str, chapters: list[str], notes: str = "",
+          moments: list[str] | None = None) -> str:
     parts = [PROMPT_VERSION, kind, title, team, text, chapters]
+    if moments:
+        parts.append({"moments": moments})
     if notes:  # only with notes, so descriptions made before them stay cached
         parts.append(ai_notes.digest(notes))
     blob = json.dumps(parts, ensure_ascii=False)
@@ -231,29 +287,43 @@ def _usage_since(before: dict, after: dict) -> dict:
             for k in ("calls", "prompt_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")}
 
 
+def _rules(kind: str, video: str) -> str:
+    return RULES.format(video=video, bullets=_BULLETS[kind], target=_TARGET[kind], cap=LIMITS[kind][0],
+                        buzz=", ".join(BUZZWORDS))
+
+
 def system_prompt(kind: str) -> str:
-    return SYSTEM.format(bullets=_BULLETS[kind], target=_TARGET[kind], cap=LIMITS[kind][0], buzz=", ".join(BUZZWORDS))
+    return _rules(kind, "a video of a company's team meeting") + AS_JSON
+
+
+def _question(kind: str, facts: dict, text: str, notes: str, ready: str) -> tuple[str, str]:
+    """(system prompt, question). `ready`: the transcript of the full video, just sent for its chapters."""
+    if ready:  # word for word as decide/chapters.py begins
+        told = "\n".join(f"{name}: {json.dumps(value, ensure_ascii=False)}" for name, value in facts.items())
+        return Once(MEETING_SYSTEM), Shared(ready, ai_notes.with_notes(
+            f"{_rules(kind, 'this video, a team meeting of a company')}\n\n{told}", notes))
+    payload = json.dumps({"kind": {"full": "full meeting", "topic": "topic cut of a meeting",
+                                   "short": "short clip of a meeting"}[kind], **facts, "said": text}, ensure_ascii=False)
+    return Once(system_prompt(kind)), ai_notes.with_notes(payload, notes)
 
 
 def ask(job, *, kind: str, title: str, team: str, text: str, chapters: list[str], meeting: str = "",
-        caller=None, timeout_s: float = TIMEOUT_S, notes: str = "", index: int | None = None) -> str:
-    """The raw answer of the one AI call ("" on any failure). Cost is recorded
-    under "ai:description:<job>:<video>"."""
+        caller=None, timeout_s: float = TIMEOUT_S, notes: str = "", index: int | None = None, ready: str = "",
+        moments: list[str] | None = None) -> str:
+    """The raw answer of the one AI call: "" when none came (nothing was paid), LATE when
+    it took too long. Cost is recorded under "ai:description:<job>:<video>"."""
     try:
         from decide.gemini_client import make_texts_caller
 
         caller = caller or make_texts_caller()
-        payload = json.dumps({"kind": {"full": "full meeting", "topic": "topic cut of a meeting",
-                                       "short": "short clip of a meeting"}[kind],
-                              "title": title, "team": team, "chapters": chapters[:40], "said": text},
-                             ensure_ascii=False)
-        payload = ai_notes.with_notes(payload, notes)
+        facts = {"title": title, "team": team, "best_moments": moments, "chapters": chapters[:40]}
+        system, payload = _question(kind, {k: v for k, v in facts.items() if v}, text, notes, ready)
         job_id = _job_id(job)
 
         def work():
             before = _usage_now(caller)
             try:
-                response = caller.generate(system_prompt(kind), payload, None)
+                response = caller.generate(system, payload, None)
                 return (getattr(response, "text", "") or "").strip()
             finally:
                 used = _usage_since(before, _usage_now(caller))
@@ -274,16 +344,19 @@ def ask(job, *, kind: str, title: str, team: str, text: str, chapters: list[str]
             pool.shutdown(wait=False)
     except FutureTimeout:
         logger.warning("long description: the AI call took longer than %.0fs", timeout_s)
+        return LATE
     except Exception as exc:  # noqa: BLE001 - the template summary is used when this fails
         logger.warning("long description: no AI body (%s: %s)", type(exc).__name__, exc)
     return ""
 
 
 def body_for(job, *, kind: str, index: int | None = None, title: str, team: str, text: str,
-             chapters: list[str], meeting: str = "", caller=None) -> str:
+             chapters: list[str], meeting: str = "", caller=None, ready: str = "",
+             moments: list[str] | None = None) -> str:
     """The cleaned AI body of one video, from the cache when its inputs have not
     changed; "" when the setting is off, there is nothing said to write from, or
-    the AI failed (the caller then keeps the template summary; logged)."""
+    the AI failed (the caller then keeps the template summary; logged). Nothing
+    given here may change once the video is posted: it is all part of the question."""
     from publish import describe
     from publish import settings as pub_settings
 
@@ -295,22 +368,34 @@ def body_for(job, *, kind: str, index: int | None = None, title: str, team: str,
     title = " ".join((title or "").split())
     chapters = [c for c in chapters if c and not describe._leaks(c)]
     notes = ai_notes.clean_combined(getattr(getattr(job, "options", None), "ai_notes", ""))
-    key, digest = cache_key(kind, index), _hash(kind, title, team, text, chapters, notes)
+    key, digest = cache_key(kind, index), _hash(kind, title, team, text, chapters, notes, moments)
+    with _ASKING[int(digest, 16) % len(_ASKING)]:
+        return _body(job, key, digest, kind=kind, index=index, title=title, team=team, text=text, chapters=chapters,
+                     meeting=meeting, caller=caller, ready=ready, moments=moments, notes=notes)
+
+
+def _body(job, key: str, digest: str, *, kind: str, title: str, notes: str, **asked) -> str:
+    """The body from the cache, or a new one."""
+    from publish import describe
+
     names = describe._speaker_names(job)
     cached = _cache_read(job).get(key)
     if isinstance(cached, dict) and cached.get("hash") == digest and isinstance(cached.get("body"), str):
         body = clean_body(cached["body"], kind=kind, title=title, names=names, notes=notes)  # re-checked: the lists may have grown
         if body:
             return body
+    if not _may_ask(job, key, digest):
+        return ""
     if not budget.allows("description", _job_id(job)):
         logger.info("long description: no room in the AI budget; %s of job %s gets the template summary", key, _job_id(job))
         return ""
-    raw = ask(job, kind=kind, title=title, team=team, text=text, chapters=chapters, meeting=meeting, caller=caller,
-              notes=notes, index=index)
+    raw = ask(job, kind=kind, title=title, notes=notes, **asked)
     body = clean_body(raw, kind=kind, title=title, names=names, notes=notes) if raw else ""
     if not body:
         logger.warning("long description: no usable AI body for %s of job %s; using the template summary",
                        key, _job_id(job))
+        if raw:
+            _note_try(job, key, digest)
         return ""
     _cache_write(job, key, {"hash": digest, "body": body})
     return body

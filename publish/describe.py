@@ -447,10 +447,6 @@ def _said_title(row: dict, text: str) -> str:
 
 def _kept_text(job: JobRecord) -> str:
     """What is said in the full video, "" when no transcript is left."""
-    folder = get_settings().jobs_dir / job.job_id
-    rows = _read_json(folder / "clean_transcript.json")
-    if isinstance(rows, list) and rows:
-        return " ".join(str(r.get("word") or "") for r in rows if isinstance(r, dict))
     from publish import longdesc
 
     return longdesc.meeting_text(job, 10_000_000)
@@ -962,7 +958,8 @@ def _summary_lines(job: JobRecord) -> list[str]:
     return lines
 
 
-def _ai_body(job: JobRecord, kind: str, index: int | None, title: str, text: str, chapters: list[str]) -> str:
+def _ai_body(job: JobRecord, kind: str, index: int | None, title: str, text: str, chapters: list[str],
+             **more) -> str:
     """The AI-written body of a description (publish/longdesc.py), "" when the
     ai_descriptions setting is off or it could not be made: the template
     summary is used then."""
@@ -970,10 +967,31 @@ def _ai_body(job: JobRecord, kind: str, index: int | None, title: str, text: str
         from publish import longdesc
 
         return longdesc.body_for(job, kind=kind, index=index, title=title, team=_team_name(job), text=text,
-                                 chapters=chapters, meeting=job.title or "")
+                                 chapters=chapters, meeting=job.title or "", **more)
     except Exception:  # a nicety must never stop a publish
         logger.warning("long description failed for job %s", getattr(job, "job_id", "?"), exc_info=True)
         return ""
+
+
+def full_body(job: JobRecord, ready: str = "") -> str:
+    """The AI body of the full video. Its title is not part of the question: the video gets
+    another one once it is posted (full_title), and the same words would be paid for again.
+    The moments the title is taken from are. `ready`: the transcript, just sent for the
+    chapters (decide/chapters.py)."""
+    from publish import longdesc
+
+    return _ai_body(job, "full", None, "", longdesc.meeting_text(job, longdesc.LIMITS["full"][2]),
+                    _chapter_entries(job), ready=ready, moments=_moments_shown(job))
+
+
+def _moments_shown(job: JobRecord, most: int = 5) -> list[str]:
+    """The titles of the best moments in the highlights reel, best first."""
+    data = _read_json(get_settings().jobs_dir / job.job_id / "selection.json")
+    rows = data.get("moments") if isinstance(data, dict) else None
+    rows = [r for r in rows if isinstance(r, dict) and r.get("in_highlights")] if isinstance(rows, list) else []
+    rows.sort(key=lambda r: -float(r.get("score") or 0))
+    titles = [one_line(str(r.get("title") or "")) for r in rows]
+    return [t for t in dict.fromkeys(titles) if t and not _leaks(t)][:most]
 
 
 def _shrink(body: str, fits) -> str:
@@ -999,12 +1017,7 @@ def full_description(job: JobRecord) -> str:
     summary = "\n".join(_summary_lines(job)) if cfg.title_style == "topic_first" else ""
     tags = _hashtags(job, named_hashtags(job, "full")) if cfg.hashtags else ""
     links = cfg.links_text.strip()
-    ai = ""
-    if cfg.ai_descriptions:
-        from publish import longdesc
-
-        ai = _ai_body(job, "full", None, full_title(job), longdesc.meeting_text(job, longdesc.LIMITS["full"][2]),
-                      _chapter_entries(job))
+    ai = full_body(job) if cfg.ai_descriptions else ""
 
     def build(summary_text: str, links_text: str) -> str:
         return "\n\n".join(p for p in (summary_text, chapters, links_text, tags) if p)
@@ -1130,7 +1143,8 @@ def topic_description(info: TopicInfo, job: JobRecord, full_url: str | None = No
         rest.append(f"Full meeting: {full_url}?t={at}" if at else f"Full meeting: {full_url}")
     ai = ""
     if cfg.ai_descriptions:
-        ai = _ai_body(job, "topic", info.index, topic_title(info, job), info.text,
+        # not topic_title: that one gets the day added once the cut itself is posted
+        ai = _ai_body(job, "topic", info.index, _topic_moment(info, job) or one_line(info.title), info.text,
                       [t for _, t in topic_chapters(info)])
     chapters = _redacted_chapters("\n".join(f"{fmt_clock(t)} {title}" for t, title in topic_chapters(info)))
     tags = _hashtags(job, named_hashtags(job, "topic", info.index)) if cfg.hashtags else ""

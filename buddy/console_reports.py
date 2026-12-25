@@ -22,7 +22,7 @@ from .usage import _purpose
 DAYS = 28
 KINDS = {"full": "Full video", "topic": "Topic video", "short": "Reel"}
 PURPOSES = {"editing": "Editing the meetings", "reel": "Planning the reels", "critic": "The second opinion", "chat": "The chat",
-            "translate": "Translations", "description": "Descriptions", "thumbnail": "Thumbnail cards"}
+            "translate": "Translations", "description": "Descriptions", "thumbnail": "Thumbnail cards", "chapters": "Chapters"}
 
 
 def _s(n: int, one: str) -> str:
@@ -171,7 +171,10 @@ def spending(days: int) -> dict:
     for purpose, usd in _by_purpose(since):
         jobs[PURPOSES.get(purpose, purpose)] += usd
     chat = Counter({k: v for k, v in jobs.items() if k == PURPOSES["chat"]})
-    return {"days": days, "dollars": round(sum(jobs.values()), 2), "for": {k: round(v, 3) for k, v in jobs.most_common()},
+    now = [f"{name} ${money[scope]['spent_usd']:.2f}" + ("" if (limit := money[scope]["limit_usd"]) is None else f" of ${limit:.2f}")
+           for name, scope in (("This month", "monthly"), ("today", "daily"))]
+    return {"sentence": f"{', '.join(now)}. In the last {_s(days, 'day')} the AI cost ${sum(jobs.values()):.2f}.",
+            "days": days, "dollars": round(sum(jobs.values()), 2), "for": {k: round(v, 3) for k, v in jobs.most_common()},
             "of_that_chat": round(sum(chat.values()), 3),
             "limits": {name: {"spent": money[scope]["spent_usd"], "limit": _limit(money[scope])}
                        for name, scope in (("today", "daily"), ("this month", "monthly"))}}
