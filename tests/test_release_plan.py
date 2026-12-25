@@ -12,7 +12,7 @@ import api.main as api_main
 from autopilot import never_post
 from ledger import files, prefs, uploads
 from ledger.uploads import get_ledger
-from publish import describe, media, once, schedule
+from publish import media, once, schedule
 from publish import run as publish_run
 from publish import settings as pub_settings
 from publish import youtube as yt
@@ -77,7 +77,7 @@ def test_the_shorts_link_to_the_full_video_and_the_full_video_lists_no_shorts(ch
     full_url = after.youtube_url
     assert full_url and after.youtube_status == "published"
     full, short1, short2 = channel.uploaded
-    assert describe.SHORTS_HEADING not in full["description"]
+    assert pub_settings.DEFAULTS.desc_shorts_heading not in full["description"]
     assert after.youtube_listed_shorts == []
     assert full_url in short1["description"] and full_url in short2["description"]
 
@@ -122,7 +122,7 @@ def test_everything_else_behaves_as_before(channel, settings, privacy, right_awa
     titles = [v["title"] for v in channel.uploaded]
     assert titles[-1] == "Full video"  # the shorts first, the full video last
     assert all(v["privacy"] == privacy and v["publish_at"] is None for v in channel.uploaded)
-    assert describe.SHORTS_HEADING in channel.uploaded[-1]["description"]
+    assert pub_settings.DEFAULTS.desc_shorts_heading in channel.uploaded[-1]["description"]
     assert schedule.upcoming() == []
     # the owner's fields still go with it
     assert {(v["category_id"], v["language"], v["recording_date"]) for v in channel.uploaded} == {
