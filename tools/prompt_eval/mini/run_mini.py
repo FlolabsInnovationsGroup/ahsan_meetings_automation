@@ -7,6 +7,8 @@ own code.
     python tools/prompt_eval/mini/run_mini.py --yes --compare old.json
     python tools/prompt_eval/mini/run_mini.py --yes --compare old.json --model claude-haiku-5-5
     python tools/prompt_eval/mini/run_mini.py --yes --compare old.json --short-answers
+    python tools/prompt_eval/mini/run_mini.py --yes --texts --out texts.json    # chapters and description, about 1 cent
+    python tools/prompt_eval/mini/run_mini.py --yes --texts --compare texts.json --model claude-haiku-5-5
     python tools/prompt_eval/mini/run_mini.py --fake                    # no AI: checks this script only
 
 It calls the AI the app is set up with (.env), or another Claude model (--model), only
@@ -17,6 +19,11 @@ conf (private), conf? (may be private); "k!" is the strong moment.
 ("314 k 1" for "314 k 1 - -"). An answer costs five times what a question of its length does, and
 these get about a quarter shorter. The parser takes both. When it does as well as the normal way
 on a few runs, put SHORT into decide/prompts.py for good.
+
+--texts tries what comes after the choosing instead: the six meetings as one, its chapters and its
+long description, asked one right after the other as deliver.py does. It counts the chapters that begin
+in the wrong place and the lines that the app has to take out, and prints the text: how it reads, only
+a person can say. Try it before another model gets the texts (setting `texts_model`).
 """
 
 from __future__ import annotations
@@ -33,12 +40,14 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2]))
 
 from core.config import get_settings
-from core.models import Segment
+from core.models import Segment, Word
 from decide import gemini_client, prompts
+from decide.chapters import generate_chapters
 from decide.gemini_client import (
     LLMUsage,
     judge_segments,
     make_caller,
+    make_texts_caller,
     rerank_moments,
     with_model,
 )
@@ -46,6 +55,7 @@ from decide.pricing import estimate_cost_usd
 from decide.privacy import KINDS
 from decide.prompts import judge_prompt, rerank_prompt
 from edl.highlights import candidate_moments
+from publish import longdesc
 
 SECONDS_A_WORD = 0.4
 # what counts, and how much one mistake of it takes off 100
@@ -145,6 +155,65 @@ def score(case: dict, caller) -> dict:
     return {"points": max(0, 100 - sum(COSTS[name] * len(rows) for name, rows in wrong.items())), "wrong": wrong}
 
 
+# ------------------------------------------------------------------ chapters and the long description
+
+MEETING_S = 1500  # so long the six are together: then there may be as many chapters as there are subjects
+
+
+def one_meeting(cases: dict[str, dict]) -> tuple[list[Word], list[int]]:
+    """(what stays of all six, sentence by sentence; the sentences where another subject begins)"""
+    said, starts = [], []
+    for case in cases.values():
+        starts.append(len(said))
+        said += [(speaker, text) for speaker, text, label in case["lines"] if label not in ("r", "conf")]
+    pace, words, t = MEETING_S / sum(len(text.split()) for _, text in said), [], 0.0
+    for speaker, text in said:
+        words.append(Word(word=text, start=round(t, 2), end=round(t + pace * len(text.split()), 2), speaker=speaker))
+        t += pace * len(text.split())
+    return words, starts
+
+
+class FakeWriter:
+    """Chapters at these sentences, and one description."""
+
+    model = "fake"
+
+    def __init__(self, starts: list[int], text: str) -> None:
+        self.starts, self.text, self.usage = starts, text, LLMUsage()
+
+    def generate(self, system: str, contents: str, schema=None):
+        chapters = "\n".join(f"{n}|Subject {k}" for k, n in enumerate(self.starts, 1))
+        return SimpleNamespace(finish_reason="STOP", text=chapters if "Write the YouTube chapters" in contents else self.text)
+
+
+def write_texts(caller) -> dict:
+    """Both texts, and what is wrong with them. One sentence early or late is the right place."""
+    words, starts = one_meeting(load())
+    found = generate_chapters(words, words[-1].end, caller=caller, share=True)
+    at = {w.start: n for n, w in enumerate(words)}
+    began = [at[c.start] for c in found.chapters]
+    raw = caller.generate(*longdesc._question("full", {"team": "Web", "chapters": [c.title for c in found.chapters]}, "", "",
+                                              found.ready)).text or ""
+    text = longdesc.clean_body(raw, kind="full", names={w.speaker.lower() for w in words})
+    kept = " ".join(text.split())
+    return {"chapters": [f"{n} {c.title}" for n, c in zip(began, found.chapters, strict=True)],
+            "missed": [n for n in starts if not any(abs(n - b) <= 1 for b in began)],
+            "elsewhere": [n for n in began if not any(abs(n - s) <= 1 for s in starts)],
+            "taken_out": [line for line in raw.splitlines() if line.strip() and " ".join(line.split()).lstrip("-*# ") not in kept],
+            "text": text}
+
+
+def show_texts(got: dict, before: dict | None) -> None:
+    was = (lambda name: f" (was {len(before[name])})") if before else (lambda name: "")
+    print("Chapters (sentence, title):", *got["chapters"], sep="\n  ")
+    print(f"subjects without a chapter: {len(got['missed'])}{was('missed')} {got['missed'] or ''}\n"
+          f"chapters in the middle of a subject: {len(got['elsewhere'])}{was('elsewhere')} {got['elsewhere'] or ''}\n"
+          f"lines taken out or put right: {len(got['taken_out'])}{was('taken_out')}", *got["taken_out"], sep="\n  ")
+    print(f"\nThe description, {len(got['text'])} characters:\n{got['text'] or '(none that could be used)'}")
+    if before:
+        print(f"\nBefore, {len(before['text'])} characters:\n{before['text']}")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--yes", action="store_true", help="really ask the AI (costs a few cents)")
@@ -153,14 +222,24 @@ def main() -> None:
     ap.add_argument("--compare", type=Path, help="an earlier result to put beside this one")
     ap.add_argument("--model", default="", help="another Claude model than the one the app is set up with")
     ap.add_argument("--short-answers", action="store_true", help="the first pass answers without a - for a code that is not needed")
+    ap.add_argument("--texts", action="store_true", help="the chapters and the long description instead of the choosing")
     args = ap.parse_args()
     if args.yes == args.fake:
         raise SystemExit("Say --yes to ask the AI (it costs a few cents), or --fake to try the script without one.")
     settings = get_settings()
+    before = json.loads(args.compare.read_text(encoding="utf-8")) if args.compare else None
+    if args.texts:
+        starts = one_meeting(load())[1]
+        caller = FakeWriter(starts, "What the team learned.\n" * 30) if args.fake else with_model(make_texts_caller(), args.model)
+        result = {"model": caller.model, **write_texts(caller)}
+        show_texts(result, before)
+        print(f"\nmodel {caller.model}, cost ${estimate_cost_usd(caller.usage.as_dict(), caller.model) or 0:.4f}")
+        if args.out:
+            args.out.write_text(json.dumps(result, indent=1, ensure_ascii=False), encoding="utf-8")
+        return
     caller = None if args.fake else with_model(make_caller(), args.model)
     if args.short_answers:
         short_answers()
-    before = json.loads(args.compare.read_text(encoding="utf-8")) if args.compare else None
     prompt = judge_prompt(settings.highlights_criteria, {k: v[1] for k, v in KINDS.items()}) + rerank_prompt(
         settings.highlights_criteria, settings.shorts_criteria)
     result = {"prompt": hashlib.sha256(prompt.encode()).hexdigest()[:12], "model": caller.model if caller else "fake", "cases": {}}
