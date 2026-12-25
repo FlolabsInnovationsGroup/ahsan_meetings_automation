@@ -18,7 +18,9 @@ import time
 from urllib.parse import urlparse
 
 from autopilot import carry_over, never_post
-from ledger import files
+from core.config import get_settings
+from decide import privacy
+from ledger import files, uploads
 from publish import describe
 from publish import series as team_series
 
@@ -250,10 +252,21 @@ def job_team_label(job) -> str:
     return describe.series_label(job)
 
 
+def holds_a_private_line(job) -> bool:
+    """A line of it waits for the owner's answer, or the owner called one private that these videos still have: the
+    same look as before an upload (publish/run.py private_stop)."""
+    if getattr(job, "files_deleted", False):
+        return False  # nothing that holds it is left
+    if getattr(job, "private_open", 0):
+        return True
+    return bool(privacy.still_in(get_settings().jobs_dir / job.job_id, uploads.source_of(job)))
+
+
 def is_private(job) -> bool:
-    """On the never-post list, or its team isn't Public (archive, never, new). While the
-    list may lack IDs (autopilot/carry_over.py) every meeting counts as private."""
-    return carry_over.waiting() or never_post.match_job(job) is not None or team_series.tier_for_job(job) != "public"
+    """On the never-post list, or its team isn't Public (archive, never, new), or a private line is
+    still in it. While the list may lack IDs (autopilot/carry_over.py) every meeting counts as private."""
+    return (carry_over.waiting() or never_post.match_job(job) is not None or team_series.tier_for_job(job) != "public"
+            or holds_a_private_line(job))
 
 
 def can_see(rec: dict, job) -> bool:

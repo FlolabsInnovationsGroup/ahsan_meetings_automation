@@ -14,8 +14,9 @@ from api import keys, notify
 from api.jobs import job_store
 from core.config import get_settings
 from core.models import ArtifactInfo, JobRecord, JobStatus, YoutubeUpload
+from decide import privacy
 from ledger import files
-from ledger.uploads import get_ledger
+from ledger.uploads import get_ledger, source_of
 from publish import series
 from tests.never_post_list import list_only
 
@@ -834,3 +835,31 @@ def test_a_deleted_key_leaves_the_list_and_stops_working_at_once():
     assert all(k["id"] != made["id"] for k in client.get("/api-keys").json()["keys"])
     assert client.get("/api/v1/health", headers=auth).status_code == 401
     assert client.post(f"/api-keys/{made['record']['id']}/delete").status_code == 404
+
+
+def test_a_private_line_keeps_its_meeting_from_ordinary_keys(client, receiver):
+    team = _team("Gadget Review")
+    site = keys.create("site", [team], notify_url="https://example.com/hook")["key"]
+    own = keys.create("own", [team], include_private=True)["key"]
+    job = _job("Gadget Review", private_open=1)  # one of its lines waits for the owner's answer
+    base = f"/api/v1/meetings/{job.job_id}"
+
+    def ask(key):
+        return [client.get(path, headers=_auth(key)).status_code
+                for path in (base, f"{base}/transcript", f"{base}/files/final.mp4")]
+
+    assert ask(site) == [404, 404, 404] and ask(own) == [200, 200, 200]
+    assert client.get("/api/v1/meetings", headers=_auth(site)).json()["meetings"] == []
+    notify.run_due(now=1.0)
+    assert receiver.calls == []
+
+    job.private_open = 0  # "this was fine"
+    job_store.update(job)
+    assert ask(site) == [200, 200, 200]
+    notify.run_due(now=2.0)
+    assert len(receiver.calls) == 1  # the notice was only late
+
+    privacy.answer(source_of(job), ["a-line"], "private")  # these videos were made before that
+    assert ask(site) == [404, 404, 404]
+    privacy.answer(source_of(job), ["a-line"], None)
+    assert ask(site) == [200, 200, 200]
