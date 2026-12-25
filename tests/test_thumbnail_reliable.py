@@ -185,7 +185,7 @@ def test_a_never_post_word_in_a_series_name_no_longer_hides_it_on_the_neutral_ca
     # only the meeting's title decides never-post (owner, 2026-12-08)
     list_only(["secret"])
     data = thumbnail._neutral_card("Secret", "3A5BA0", tmp_path / "n.jpg", thumbnail.SIZE_FULL)
-    assert data["label"] != thumbnail.BRAND
+    assert data["label"] != "FloLabs"
 
 
 # ------------------------------------------------------------- 7: dedupe on the video id

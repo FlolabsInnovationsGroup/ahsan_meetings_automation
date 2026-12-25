@@ -709,7 +709,7 @@ def render_reel(
         card = None
         if card_frames:
             png = render_end_card(work_dir / "end_card.png", card_title or clip.title, (W, H), card_picture,
-                                  headline=look.card_headline, cue=look.card_line, safe=space_of(look).safe)
+                                  headline=look.card_headline, cue=look.card_line, brand=look.brand, safe=space_of(look).safe)
             card = cv2.cvtColor(cv2.resize(cv2.imread(str(png)), (W, H)), cv2.COLOR_BGR2RGBA)
         total = tl.frames + card_frames
         samples = sum(samples_at_frame(e, fps) - samples_at_frame(s, fps) for s, e in tl.spans)

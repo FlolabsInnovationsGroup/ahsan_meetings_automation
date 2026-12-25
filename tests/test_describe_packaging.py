@@ -316,7 +316,7 @@ def test_registry_hashtags_are_used_capped_and_valid():
     _team("multi modal perception", hashtags=["#Percept", "#Vision"])
     job = _job(rows=[_row(1, title="Moving the session store to Redis ESP32")])
     tags = describe._hashtags(job, "#ESP32").split()
-    assert tags == ["#ESP32", "#ComputerVision", "#AI", "#Percept", "#Vision", "#FloLabs"]  # topic first, the brand last, all of them under the cap of 10
+    assert tags == ["#ESP32", "#Percept", "#Vision", "#ComputerVision", "#AI", "#FloLabs"]  # topic first, the brand last, all of them under the cap of 10
     assert all(re.fullmatch(r"#[A-Za-z0-9]+", t) for t in tags)
     assert "#shorts" not in describe._hashtags(job, "#shorts").lower()
 

@@ -24,6 +24,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, fields, replace
 from datetime import UTC, tzinfo
+from functools import lru_cache
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -42,6 +43,39 @@ def _env(name: str):
     """The starting value of a setting that .env can set too (core/config.py)."""
     value = Settings.model_fields[name].default
     return tuple(value) if isinstance(value, list) else value
+
+
+FIELD_HASHTAGS = """humanoid: #HumanoidRobots #Robotics
+robotics, robotic, robot: #Robotics #Engineering
+iot, internet of things: #IoT #EmbeddedSystems
+space: #SpaceTech #Astronomy
+perception, vision: #ComputerVision #AI
+flobrain, backend: #AI #Backend
+moodchanger: #MentalHealth #AppDevelopment
+neuroscience: #Neuroscience
+automation: #Automation #AI
+design: #Design #UX
+data, analytics: #DataAnalytics
+frontend: #WebDevelopment
+ai: #AI #MachineLearning
+*: #Tech #Innovation"""
+_HASHTAG = re.compile(r"#(?=\w*[A-Za-z])(?!shorts$)[A-Za-z0-9]{1,29}", re.IGNORECASE | re.ASCII)
+
+
+@lru_cache(maxsize=8)
+def field_rules(text: str) -> tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]:
+    """The lines of field_hashtags: (words of a team's name, hashtags). Raises ValueError."""
+    rules = []
+    for line in filter(None, map(str.strip, text.splitlines())):
+        names, colon, tags = line.partition(":")
+        words = tuple(w for w in (" ".join(n.lower().split()) for n in names.split(",")) if w)
+        found = tuple(tags.replace(",", " ").split())
+        if not colon or not words:
+            raise ValueError(f"'{line[:40]}' needs words, a colon and hashtags, such as robot: #Robotics.")
+        if wrong := [t for t in found if not _HASHTAG.fullmatch(t)]:
+            raise ValueError(f"'{wrong[0][:40]}' is not a hashtag: a # and up to 29 letters and digits, not #shorts.")
+        rules.append((words, found))
+    return tuple(rules)
 
 
 @dataclass(frozen=True)
@@ -300,10 +334,32 @@ class Publishing:
     # Let the AI write the body of each description (one call per video, cached):
     # what the video covers, bullet points, takeaways. Off = the short template summary.
     ai_descriptions: bool = True
+    # How long it is ("long", "medium", "short"), its two headings ("" = without that list),
+    # and what the AI is told not to write.
+    ai_desc_length: str = "long"
+    ai_desc_covers: str = "What we cover:"
+    ai_desc_takeaways: str = "Key takeaways:"
+    ai_desc_avoid: str = ("game-changer, revolutionize, unlock, leverage, seamless, cutting-edge, delve, dive into, "
+                          "in today's fast-paced world, elevate, empower")
+    # What a team is about: words of its name, then hashtags. The first line that fits wins;
+    # "*" is for a team no line fits and that has no hashtags of its own.
+    field_hashtags: str = FIELD_HASHTAGS
+    # The company in titles, on cards and in the tags; "" = nowhere.
+    brand_name: str = "FloLabs"
+    brand_hashtag: str = "#FloLabs"
     # Added at the end of every full video's description (website, socials).
     links_text: str = ""
     # Who makes these videos: one sentence in the descriptions of full and topic videos.
     brand_line: str = "A real R&D team meeting from FloLabs Innovations Group."
+    # The app's own lines in the descriptions; what stands in braces is filled in, "" = left out.
+    desc_meeting: str = "{team} team meeting, {day}."
+    desc_also: str = "Also in this meeting:"
+    desc_from_meeting: str = "From the {team} team meeting of {day}."
+    desc_full_meeting: str = "Full meeting:"
+    desc_from_full: str = "From the full meeting: {topic}"
+    desc_clip_starts: str = "This clip starts at {time} in the full video."
+    desc_whole_topic: str = "The whole topic, from the start:"
+    desc_shorts_heading: str = "Shorts from this meeting:"
 
     # --- upload fields (publish/youtube.py) -------------------------------
     # YouTube category: 28 Science & Technology, 27 Education, 22 People & Blogs.
@@ -411,6 +467,8 @@ class Publishing:
 
     # --- caption tracks --------------------------------------------------------
     captions_full: bool = True
+    # What a viewer sees in YouTube's list of subtitles.
+    caption_track_name: str = "English (FloLabs)"
     captions_shorts: bool = False
 
     # --- translations ----------------------------------------------------------
@@ -624,6 +682,13 @@ def _checked_text(name: str, s: Setting, value) -> str:
         raise ValueError(f"at most {s.longest} characters.")
     if s.plain and ("<" in value or ">" in value):
         raise ValueError("no < or > signs (YouTube doesn't allow them).")
+    if s.fills is not None and (wrong := set(re.findall(r"\{[^{}]*\}|[{}]", value)) - {f"{{{f}}}" for f in s.fills}):
+        raise ValueError(f"{', '.join(sorted(wrong))} can't be filled in here."
+                         + (f" Use {' and '.join(f'{{{f}}}' for f in s.fills)}." if s.fills else ""))
+    if name == "brand_hashtag" and value and not _HASHTAG.fullmatch(value):
+        raise ValueError("a # and up to 29 letters and digits, such as #FloLabs.")
+    if name == "field_hashtags":
+        field_rules(value)
     if name == "translation_languages":
         codes = [c.strip() for c in value.split(",")]
         if not 1 <= len(codes) <= 10:
@@ -1113,6 +1178,7 @@ class ShortsLook:
     min_face_px: int = 180  # the smallest camera box a reel shows
     card_headline: str = "Watch the full meeting"
     card_line: str = "Full meeting on our channel"
+    brand: str = "FloLabs"
     # the reel look
     safe_area: str = "strict"
     speaker_height: int = 560
@@ -1162,6 +1228,7 @@ def looks(p: Publishing | None = None) -> Looks:
             trim_pauses=p.shorts_trim_pauses, max_pause_s=p.shorts_max_pause_s,
             end_card=p.shorts_end_card, end_card_seconds=p.shorts_end_card_seconds,
             min_face_px=p.reel_min_face_px, card_headline=p.end_card_headline, card_line=p.end_card_line,
+            brand=p.brand_name,
             safe_area=p.reel_safe_area, speaker_height=p.reel_speaker_height_px, reel_caption_px=p.reel_caption_px,
             reel_caption_chars=p.reel_caption_chars, caption_style=p.reel_caption_style, colours=p.reel_colours,
             takeaway_s=p.reel_takeaway_seconds, cut_zoom_pct=p.reel_cut_zoom_pct,

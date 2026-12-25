@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import itertools
 import math
+import re
 from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
@@ -401,8 +402,15 @@ def chip(c: Canvas, text: str, colour: str, *, x=56, y=50, ink=NAVY, box=WHITE, 
 
 
 def brand(c: Canvas, *, left: bool, margin=58, bottom=44, size=26):
-    """"FloLabs", Flo in yellow, at the bottom left or right."""
-    flo, labs = "Flo", "Labs"
+    """The company's name (setting brand_name), its first part in yellow ("Flo" of "FloLabs"), at the bottom
+    left or right. Nothing without a name, or with one the font can't draw."""
+    from publish.settings import current as publishing
+
+    name = publishing().brand_name
+    if not name or not renderable(name):
+        return
+    first = re.match(r"\W*\w[^A-Z\s]*", name)
+    flo, labs = (name[:first.end()], name[first.end():]) if first else (name, "")
     total = text_width(flo + labs, size)
     x = margin if left else c.w - margin - total
     base = c.h - bottom

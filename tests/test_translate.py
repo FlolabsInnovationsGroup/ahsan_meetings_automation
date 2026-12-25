@@ -10,10 +10,11 @@ from core.config import get_settings
 from costs import db
 from costs.record import record_call
 from decide.gemini_client import LLMUsage
+from publish import settings as pub_settings
 from publish import translate
-from publish.describe import SHORTS_HEADING
 
 TITLE = "Sensor demo with ESP32 boards"
+SHORTS_HEADING = pub_settings.DEFAULTS.desc_shorts_heading
 LINKS = "Docs: https://example.com/docs\nContact: team@example.com"
 SHORTS = f"{SHORTS_HEADING}\n• Quick tip — https://youtu.be/abc123"
 DESC = (

@@ -41,7 +41,7 @@ LABEL_FALLBACK_CHARS = 60
 NO_PICTURE_TEXT = "No picture could be made, so YouTube keeps its own"
 FORBIDDEN_TEXT = "YouTube refused custom thumbnails for this channel (it may need verifying in Studio)"
 BLOCK_HOURS = 24
-BRAND = "FloLabs"
+NO_NAME = "Team meeting"  # on a card for which neither the team nor the company has a name
 PROCESSING_WAIT_FIRST = timedelta(minutes=30)
 PROCESSING_WAIT_LATER = timedelta(hours=2)
 GONE_RETRIES = 2  # a video the API cannot find is looked for this many more times before it is final
@@ -189,7 +189,7 @@ def _shorten(words: list[str]) -> list[str]:
 
 def title_label(job, title: str | None, cfg=None) -> str | None:
     """A label made from the video's own title: the topic before any "(date)"
-    and any " | FloLabs ..." tail, at most about 7 words. None when the title
+    and any " | <company> <team>" tail, at most about 7 words. None when the title
     is empty or the words fail the never-post and person-name checks."""
     from publish import describe, run
     from publish import settings as publishing_settings
@@ -492,15 +492,18 @@ def _neutral_card(chip: str, colour: str, out: Path, size, seed: str = "") -> di
     left, so a video never goes without a picture. None only when even this
     cannot be drawn."""
     from publish import run
+    from publish import settings as publishing_settings
 
+    brand = publishing_settings.current().brand_name
+    brand = brand if brand and thumbart.renderable(brand) else ""
     name = " ".join((chip or "").split())
     if (not name or not thumbart.renderable(name) or "<" in name or ">" in name
             or run.listed_words(name, "") is not None):
-        name = BRAND
+        name = brand or NO_NAME
     design = thumbdesign.default_design(name, chip, seed=seed or name)
     if not design:
         return None
-    design = {**design, "lines": [name], "subtitle": BRAND if name != BRAND else ""}
+    design = {**design, "lines": [name], "subtitle": brand if name != brand else ""}
     try:
         compose(None, "", chip, colour, out, size, design=design)
     except ValueError:

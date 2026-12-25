@@ -52,22 +52,32 @@ MOST_TRIES, TRY_AGAIN_AFTER = 3, timedelta(hours=1)  # of the same question, whe
 LATE = "(no answer in time)"  # paid for all the same, so it counts as an answer that was no use
 # kind -> (hard cap of the body in characters, the least a usable body has, transcript characters sent)
 LIMITS = {"full": (3500, 600, 60_000), "topic": (2400, 350, 30_000), "short": (800, 120, 6_000)}
-_BULLETS = {"full": "6 to 12", "topic": "4 to 8", "short": "2 to 4"}
-_TARGET = {"full": "about 2,800 to 3,200 characters", "topic": "about 1,800 to 2,200 characters",
-           "short": "about 400 to 700 characters"}
+# setting ai_desc_length -> kind -> (hard cap, least, bullet points, characters to aim for)
+_SIZES = {
+    "long": {"full": (*LIMITS["full"][:2], "6 to 12", "2,800 to 3,200"), "topic": (*LIMITS["topic"][:2], "4 to 8", "1,800 to 2,200"),
+             "short": (*LIMITS["short"][:2], "2 to 4", "400 to 700")},
+    "medium": {"full": (2300, 400, "4 to 8", "1,800 to 2,100"), "topic": (1600, 250, "3 to 6", "1,200 to 1,400"),
+               "short": (550, 100, "2 to 3", "300 to 450")},
+    "short": {"full": (1200, 200, "3 to 5", "800 to 1,100"), "topic": (850, 150, "2 to 4", "500 to 750"),
+              "short": (350, 80, "1 to 2", "200 to 300")},
+}
 
-BUZZWORDS = ("game-changer", "revolutionize", "unlock", "leverage", "seamless", "cutting-edge", "delve", "dive into",
-             "in today's fast-paced world", "elevate", "empower")
+
+def _cfg():
+    from publish import settings as pub_settings
+
+    return pub_settings.current()
+
+
+def _size(kind: str) -> tuple[int, int, str, str]:
+    return _SIZES[_cfg().ai_desc_length][kind]
 
 RULES = (
     "Write the body of the YouTube description of {video}. Answer with plain text "
     "only: no preface, no title, no markdown, no code fence.\n"
-    "Be detailed. Structure: first 2 or 3 plain sentences saying what the video covers and who it is useful for; "
-    "then a line 'What we cover:' followed by {bullets} bullet points, each on its own line starting with '- ' "
-    "(a dash and a space), each one concrete point that was actually said in the meeting; then a line "
-    "'Key takeaways:' followed by 2 to 4 short bullet points that start with '- '. "
-    "Length: {target}, and never more than {cap} characters.\n"
-    "Rules: plain wording, short sentences; no emojis; no buzzwords or hype (for example: {buzz}); no clickbait; "
+    "{manner} Structure: first 2 or 3 plain sentences saying what the video covers and who it is useful for{lists}. "
+    "Length: about {target} characters, and never more than {cap} characters.\n"
+    "Rules: plain wording, short sentences; no emojis; no buzzwords or hype{buzz}; no clickbait; "
     "no em dashes or en dashes (use commas or full stops); no markdown (no ** and no #); use only facts said in "
     "the meeting, add nothing from outside it. Never write a person's name. Never write money amounts, budgets, "
     "prices, salaries, API keys, passwords, credentials, access or permission details, client names or anything "
@@ -75,6 +85,9 @@ RULES = (
     "chapters, links and hashtags itself. Proofread before you answer: remove any wording that sounds like "
     "generated text."
 )
+_COVERS = ("; then a line '{heading}' followed by {bullets} bullet points, each on its own line starting with '- ' "
+           "(a dash and a space), each one concrete point that was actually said in the meeting")
+_TAKEAWAYS = "; then a line '{heading}' followed by 2 to 4 short bullet points that start with '- '"
 AS_JSON = "\nThe user message is JSON with the video's kind, title, team, chapter titles and what was said."
 
 _FENCE = re.compile(r"^```[a-z]*\s*|\s*```$")
@@ -108,7 +121,7 @@ def clean_body(raw: str, *, kind: str, title: str = "", names: set[str] | None =
     """The AI's text, proofread and made safe; "" when nothing usable is left."""
     from publish import describe
 
-    cap, least, _ = LIMITS[kind]
+    cap, least = _size(kind)[:2]
     names = names or set()
     lines: list[str] = []
     for original in _FENCE.sub("", (raw or "").strip()).splitlines():
@@ -269,6 +282,8 @@ def _note_try(job, key: str, digest: str) -> None:
 def _hash(kind: str, title: str, team: str, text: str, chapters: list[str], notes: str = "",
           moments: list[str] | None = None) -> str:
     parts = [PROMPT_VERSION, kind, title, team, text, chapters]
+    if own := _own_wording():  # only when it is not the usual one, so what was paid for stays
+        parts.append({"wording": own})
     if moments:
         parts.append({"moments": moments})
     if notes:  # only with notes, so descriptions made before them stay cached
@@ -287,9 +302,27 @@ def _usage_since(before: dict, after: dict) -> dict:
             for k in ("calls", "prompt_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")}
 
 
+_WORDING = ("ai_desc_length", "ai_desc_covers", "ai_desc_takeaways", "ai_desc_avoid")
+
+
+def _own_wording() -> list[str]:
+    from publish import settings as pub_settings
+
+    asked, usual = ([getattr(cfg, name) for name in _WORDING] for cfg in (_cfg(), pub_settings.DEFAULTS))
+    return asked if asked != usual else []
+
+
+def _heading(text: str) -> str:
+    return f"{text.rstrip(':')}:"  # clean_body knows a heading by its colon
+
+
 def _rules(kind: str, video: str) -> str:
-    return RULES.format(video=video, bullets=_BULLETS[kind], target=_TARGET[kind], cap=LIMITS[kind][0],
-                        buzz=", ".join(BUZZWORDS))
+    cfg, (cap, _, bullets, target) = _cfg(), _size(kind)
+    lists = _COVERS.format(heading=_heading(cfg.ai_desc_covers), bullets=bullets) if cfg.ai_desc_covers else ""
+    lists += _TAKEAWAYS.format(heading=_heading(cfg.ai_desc_takeaways)) if cfg.ai_desc_takeaways else ""
+    words = ", ".join(w for w in (" ".join(w.split()) for w in cfg.ai_desc_avoid.replace("\n", ",").split(",")) if w)
+    return RULES.format(video=video, lists=lists, target=target, cap=cap, buzz=f" (for example: {words})" if words else "",
+                        manner="Be brief." if cfg.ai_desc_length == "short" else "Be detailed.")
 
 
 def system_prompt(kind: str) -> str:

@@ -340,6 +340,12 @@ These were fixed in the program:
 | Setting | Default | What it does |
 |---|---|---|
 | Waits between the tries (`autopilot_retry_minutes`) | 30, 120, 360 minutes | The last one counts for every further try |
+| Company name on the videos (`brand_name`) | FloLabs | Before the team in every title, on designed thumbnails and end cards, and the last search tag. Empty = none |
+| The company's hashtag (`brand_hashtag`) | #FloLabs | Always the last one. Empty = none |
+| Hashtags by field (`field_hashtags`) | 14 lines, such as `robotics, robot: #Robotics #Engineering` | The first line that fits a team's name counts; the line with `*` is for a team no line fits and that has no hashtags on the Teams page. A team's own hashtags come before these |
+| Name of our caption track (`caption_track_name`) | English (FloLabs) | What a viewer sees in YouTube's list of subtitles |
+| Lines of every description (`desc_meeting`, `desc_also`, `desc_from_meeting`, `desc_full_meeting`, `desc_from_full`, `desc_clip_starts`, `desc_whole_topic`, `desc_shorts_heading`) | "From the {team} team meeting of {day}." and so on | What stands in braces is filled in. Empty = the line is left out |
+| The AI's descriptions: length, two headings, words to avoid (`ai_desc_length`, `ai_desc_covers`, `ai_desc_takeaways`, `ai_desc_avoid`) | `long`, "What we cover:", "Key takeaways:", eleven words | An empty heading leaves its list out |
 | Sentence about the company in every description (`brand_line`) | "A real R&D team meeting from ..." | Empty = none |
 | Description of new playlists (`playlist_description`) | "Real R&D team meetings from ..." | Playlists that exist keep theirs |
 | Headline on the end card (`end_card_headline`) | Watch the full meeting | |

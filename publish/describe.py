@@ -35,7 +35,6 @@ TITLE_LIMIT = 100  # characters
 DESCRIPTION_LIMIT = 5000  # bytes
 # A clip counts as playing in a kept piece of the meeting from this much on.
 MIN_OVERLAP_S = 1.0
-SHORTS_HEADING = "Shorts from this meeting:"
 
 _ANGLE = re.compile(r"[<>]")
 _SHORT_FILE = re.compile(r"shorts/short_(\d+)\.mp4")
@@ -342,7 +341,6 @@ _LEADING_TIME = re.compile(r"^\s*\d{1,2}:\d{2}(?::\d{2})?\s*")
 _ANY_TIME = re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?(?!\d)")
 _CLOCK_TIME = re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?(?!\d)(?:\s*[ap]\.?m\b\.?)?|\b\d{1,2}\s*[ap]m\b", re.IGNORECASE)
 _CHAPTER_LINE = re.compile(r"^\s*\d{1,2}:\d{2}(?::\d{2})?\s+(.+?)\s*$")
-_BRAND_TAG = "#FloLabs"
 
 
 def series_of(title: str) -> str:
@@ -376,40 +374,64 @@ def _registry_row(job: JobRecord):
 
 
 def _registry_name(job: JobRecord) -> str:
-    """The team's own name from the registry (without a FloLabs prefix), or ""."""
+    """The team's own name from the registry (without the company's name before it), or ""."""
     row = _registry_row(job)
     name = one_line(row.label, 60) if row is not None and row.label else ""
-    if name.lower().startswith("flolabs") and name[len("flolabs"):].strip():
-        name = name[len("flolabs"):].strip()
-    return name
+    return _without_brand(name) or name
 
 
-def _old_series_label(job: JobRecord) -> str:
-    series = series_of(job.title or "")
-    if series.lower().startswith("flolabs"):
-        series = series[len("flolabs"):].strip()
-    return f"FloLabs {series}" if series else "FloLabs"
+def _without_brand(name: str, brand: str | None = None) -> str:
+    brand = pub_settings.current().brand_name if brand is None else brand
+    return name[len(brand):].strip() if brand and name.lower().startswith(brand.lower()) else name
 
 
-def series_label(job: JobRecord) -> str:
-    """"FloLabs <Team>": the team's name in the registry, else the meeting's
-    series; just "FloLabs" when the meeting has none."""
+def _old_series_label(job: JobRecord, brand: str | None = None) -> str:
+    brand = pub_settings.current().brand_name if brand is None else brand
+    return f"{brand} {_without_brand(series_of(job.title or ''), brand)}".strip()
+
+
+def series_label(job: JobRecord, brand: str | None = None) -> str:
+    """"<Company> <Team>": the team's name in the registry, else the meeting's series; just
+    the company when the meeting has none, and "" when that has no name either (brand_name)."""
+    brand = pub_settings.current().brand_name if brand is None else brand
     name = _registry_name(job)
-    return f"FloLabs {name}" if name and name.lower() != "flolabs" else _old_series_label(job)
+    return f"{brand} {name}".strip() if name and name.lower() != brand.lower() else _old_series_label(job, brand)
+
+
+def _and_label(moment: str, label: str) -> str:
+    return f"{moment} | {label}" if label else moment
+
+
+def _filled(line: str, **values: str) -> str:
+    """One of the owner's lines of a description with its braces filled in. A value that is not known goes with
+    the word or comma before it: "of {day}", ", {day}", ": {topic}"."""
+    line = _no_times(line)
+    for name, value in values.items():
+        here = f"{{{name}}}"
+        line = line.replace(here, value) if value else re.sub(rf"(?:\s*[,:]|\s+(?:of|on))?\s*{re.escape(here)}", "", line)
+    return line.strip()
+
+
+def _day_of(job: JobRecord) -> str:
+    try:
+        d = date.fromisoformat(meeting_date(job))
+        return f"{d.day} {d:%B %Y}"
+    except ValueError:
+        return ""
 
 
 def _series_tag(job: JobRecord) -> str:
-    """The team's own hashtags from the registry (at most 2, space-separated),
-    else "Multi-modal perception" -> "#MultiModalPerception"; "" when empty or
-    the same as the brand tag."""
-    row = _registry_row(job)
-    if row is not None and row.hashtags:
-        tags = [t for t in row.hashtags if re.fullmatch(r"#[A-Za-z0-9]+", t) and t.lower() != "#shorts"]
-        if tags:
-            return " ".join(tags[:2])
+    """"Multi-modal perception" -> "#MultiModalPerception", for a team without hashtags of its own;
+    "" when empty or the company's name."""
     words = re.findall(r"[^\W_]+", series_of(job.title or ""))
     tag = "".join(w[0].upper() + w[1:] for w in words)[:30]
-    return f"#{tag}" if tag and f"#{tag}".lower() != _BRAND_TAG.lower() else ""
+    return f"#{tag}" if tag and tag.lower() != pub_settings.current().brand_name.lower() else ""
+
+
+def _own_hashtags(job: JobRecord) -> list[str]:
+    """The team's own hashtags from the Teams page (at most 2)."""
+    row = _registry_row(job)
+    return [t for t in (row.hashtags if row is not None else None) or [] if _valid_hashtag(t)][:2]
 
 
 def _main_words(text: str) -> set[str]:
@@ -618,7 +640,7 @@ def _title_candidates(job: JobRecord, label: str | None = None) -> list[str]:
     """The topic-first title this meeting gets: "<moment> | FloLabs <Series> — <day>".
     The moment differs from every Short and topic title of the meeting. The day
     is always there; only the moment is shortened to fit TITLE_LIMIT."""
-    label = label or series_label(job)
+    label = series_label(job) if label is None else label
     room = TITLE_LIMIT - len(label) - 3
     day = meeting_date(job)
     room -= len(day) + 3  # " — <day>"
@@ -629,7 +651,7 @@ def _title_candidates(job: JobRecord, label: str | None = None) -> list[str]:
     moment = _full_moment(job, room)
     if not moment:
         return []
-    return [f"{one_line(moment, room)} | {label} — {day}"]
+    return [f"{_and_label(one_line(moment, room), label)} — {day}"]
 
 
 def _full_cfg(job: JobRecord) -> pub_settings.Publishing:
@@ -646,8 +668,10 @@ def title_variants(job: JobRecord) -> set[str]:
     if _full_cfg(job).title_style != "topic_first":
         return {_title_meeting_date(job).lower()}
     # both the team-list name and the old name taken from the meeting's title,
-    # so renaming a team can't dodge the duplicate-title hold
-    found = {t.lower() for t in _title_candidates(job)} | {t.lower() for t in _title_candidates(job, _old_series_label(job))}
+    # so renaming a team can't dodge the duplicate-title hold; nor can another company name
+    brands = {pub_settings.current().brand_name, pub_settings.DEFAULTS.brand_name}
+    found = {t.lower() for brand in brands for label in (series_label(job, brand), _old_series_label(job, brand))
+             for t in _title_candidates(job, label)}
     return found | {_title_meeting_date(job).lower()}
 
 
@@ -678,25 +702,6 @@ def _chapter_entries(job: JobRecord) -> list[str]:
     return [one_line(m[1]) for m in found if m]
 
 
-# What a team is about -> (hashtag, plain search word) pairs; the first rule whose
-# keyword is a word of the team's name wins. A team no rule knows gets the last row.
-_FIELD_RULES: tuple[tuple[tuple[str, ...], tuple[tuple[str, str], ...]], ...] = (
-    (("humanoid",), (("#HumanoidRobots", "Humanoid Robots"), ("#Robotics", "Robotics"))),
-    (("robotics", "robotic", "robot"), (("#Robotics", "Robotics"), ("#Engineering", "Engineering"))),
-    (("iot", "internet of things"), (("#IoT", "IoT"), ("#EmbeddedSystems", "Embedded Systems"))),
-    (("space",), (("#SpaceTech", "Space Tech"), ("#Astronomy", "Astronomy"))),
-    (("perception", "vision"), (("#ComputerVision", "Computer Vision"), ("#AI", "AI"))),
-    (("flobrain", "backend"), (("#AI", "AI"), ("#Backend", "Backend"))),
-    (("moodchanger",), (("#MentalHealth", "Mental Health"), ("#AppDevelopment", "App Development"))),
-    (("neuroscience",), (("#Neuroscience", "Neuroscience"),)),
-    (("automation",), (("#Automation", "Automation"), ("#AI", "AI"))),
-    (("design",), (("#Design", "Design"), ("#UX", "UX"))),
-    (("data", "analytics"), (("#DataAnalytics", "Data Analytics"),)),
-    (("frontend",), (("#WebDevelopment", "Web Development"),)),
-    (("ai",), (("#AI", "AI"), ("#MachineLearning", "Machine Learning"))),
-)
-_BRAND_WORD = "FloLabs"  # the one public brand tag; other spellings are not tagged
-_FIELD_UNKNOWN =(("#Tech", "Tech"), ("#Innovation", "Innovation"))
 _HASHTAG_SHAPE = re.compile(r"#[A-Za-z0-9]{1,29}")
 _NAME_WORD = re.compile(r"[A-Za-z][A-Za-z0-9]*")
 _SENTENCE_BREAK = re.compile(r"[.!?:;|\n]\s*|\s[—–-]\s")
@@ -822,14 +827,23 @@ def _team_words(job: JobRecord) -> tuple[set[str], str]:
 
 
 def _field_pairs(job: JobRecord) -> tuple[tuple[str, str], ...]:
-    """The field hashtags (with the plain word of each) the team's name points to:
-    robotics -> #Robotics #Engineering ... a team no rule knows -> #Tech #Innovation."""
+    """The hashtags (with the plain words of each) of the field the team's name points to, from the
+    owner's lines (field_hashtags): robotics -> #Robotics #Engineering ... The line "*" is for a team
+    no other line fits, unless it has hashtags of its own."""
     words, name = _team_words(job)
-    for keywords, pairs in _FIELD_RULES:
+    others: tuple[str, ...] = ()
+    for keywords, tags in pub_settings.field_rules(pub_settings.current().field_hashtags):
         for kw in keywords:
-            if kw in words or (" " in kw and kw in name) or (len(kw) >= 5 and any(w.startswith(kw) for w in words)):
-                return pairs
-    return _FIELD_UNKNOWN
+            if kw == "*":
+                others = tags
+            elif kw in words or (" " in kw and kw in name) or (len(kw) >= 5 and any(w.startswith(kw) for w in words)):
+                return tuple((t, _plain(t)) for t in tags)
+    return () if _own_hashtags(job) else tuple((t, _plain(t)) for t in others)
+
+
+def _plain(tag: str) -> str:
+    """#ComputerVision -> Computer Vision; #IoT stays IoT."""
+    return re.sub(r"(?<=[a-z])(?=[A-Z][a-z])", " ", tag.lstrip("#"))
 
 
 def _valid_hashtag(tag: str) -> bool:
@@ -838,23 +852,25 @@ def _valid_hashtag(tag: str) -> bool:
 
 def _hashtags(job: JobRecord, extra: str | list[str] | tuple[str, ...] = ()) -> str:
     """Up to the owner's hashtags_max hashtags, space-separated, topic first: the
-    `extra` tools and topics said in the video (each "#Name"), the team's field,
-    the team's own tags, and #FloLabs always last. Each is letters and digits
+    `extra` tools and topics said in the video (each "#Name"), the team's own tags,
+    those of its field, and the company's (brand_hashtag) always last. Each is letters and digits
     only, at most 30 characters, never #shorts, and appears once (any case).
     YouTube shows the first three above the title and ignores ALL of them when
     a video has more than 60."""
-    limit = pub_settings.current().hashtags_max
+    cfg = pub_settings.current()
+    limit, last = cfg.hashtags_max, cfg.brand_hashtag
     if limit <= 0:
         return ""
     if isinstance(extra, str):
         extra = extra.split()
     tags: list[str] = []
-    seen: set[str] = {_BRAND_TAG.lower()}
-    for tag in (*extra, *(h for h, _ in _field_pairs(job)), *_series_tag(job).split()):
+    seen: set[str] = {last.lower(), f"#{cfg.brand_name}".lower()}
+    own = _own_hashtags(job)
+    for tag in (*extra, *own, *(h for h, _ in _field_pairs(job)), *([] if own else [_series_tag(job)])):
         if tag and _valid_hashtag(tag) and tag.lower() not in seen:
             seen.add(tag.lower())
             tags.append(tag)
-    return " ".join([*tags[:limit - 1], _BRAND_TAG])
+    return " ".join([*tags[:limit - 1], last] if last else tags[:limit])
 
 
 def named_hashtags(job: JobRecord, kind: str, index: int | None = None) -> list[str]:
@@ -866,19 +882,20 @@ def named_hashtags(job: JobRecord, kind: str, index: int | None = None) -> list[
 def search_tags(job: JobRecord, kind: str = "full", index: int | None = None, limit: int = 11) -> list[str]:
     """The hidden search tags (snippet.tags) beside the upload's own marker, as
     plain words, topic first: the names said in the video, the team's field and
-    the team, then the one brand tag "FloLabs" last. At most `limit`, no repeats
+    the team, then the company's name last. At most `limit`, no repeats
     (any case), none with a never-post word."""
     try:
         from autopilot import never_post
 
         found: list[str] = []
+        brand = pub_settings.current().brand_name
         words = [*_named_words(job, kind, index), *(plain for _, plain in _field_pairs(job)), _team_name(job)]
         for word in words:
             word = one_line(word, 100)
-            if (word and word.lower() not in {t.lower() for t in found} and word.lower() not in ("shorts", _BRAND_WORD.lower())
+            if (word and word.lower() not in {t.lower() for t in found} and word.lower() not in ("shorts", brand.lower())
                     and never_post.match_words(word) is None):
                 found.append(word)
-        return [*found[:max(limit - 1, 0)], _BRAND_WORD][:limit]
+        return [*found[:max(limit - 1, 0)], brand][:limit] if brand else found[:limit]
     except Exception:  # a tag nicety must never stop a publish
         logger.warning("could not build search tags for job %s", getattr(job, "job_id", "?"), exc_info=True)
         return []
@@ -936,25 +953,17 @@ def _no_times(text: str) -> str:
 def _summary_lines(job: JobRecord) -> list[str]:
     """The lines above the chapters. None starts with a time, which would break
     YouTube's chapter list."""
-    lines = []
+    lines, cfg = [], pub_settings.current()
     _, why = _best_moment(job)
     if why and not _leaks(why):
         lines.append(_no_times(why))
     titles = [_no_times(t) for t in _chapter_entries(job)[1:] if t and not _leaks(t)]
-    if titles:
-        lines.append(one_line("Also in this meeting: " + ", ".join(titles[:3]), 250))
-    series, brand = _registry_name(job) or series_of(job.title or ""), pub_settings.current().brand_line
-    try:
-        d = date.fromisoformat(meeting_date(job))
-        day = f"{d.day} {d:%B %Y}"
-    except ValueError:
-        day = ""
-    if series and day:
-        lines.append(f"{series} team meeting, {day}. {brand}".strip())
-    elif series:
-        lines.append(f"{series} team meeting. {brand}".strip())
-    elif brand:
-        lines.append(brand)
+    if titles and cfg.desc_also:
+        lines.append(one_line(f"{_filled(cfg.desc_also)} {', '.join(titles[:3])}", 250))
+    series, brand = _team_name(job), cfg.brand_line
+    where = _filled(cfg.desc_meeting, team=series, day=_day_of(job)) if series else ""
+    if where or brand:
+        lines.append(f"{where} {brand}".strip())
     return lines
 
 
@@ -1039,7 +1048,8 @@ def full_description(job: JobRecord) -> str:
         text = build("", "")
     if len(text.encode("utf-8")) > budget and tags:  # the chapters are never cut: hashtags give way last
         for keep in range(len(tags.split()) - 1, 0, -1):
-            tags = " ".join([*tags.split()[:keep - 1], _BRAND_TAG])  # topic tags give way first, #FloLabs stays last
+            last = [cfg.brand_hashtag] if cfg.brand_hashtag else []  # topic tags give way first, the company's stays last
+            tags = " ".join([*tags.split()[:keep - len(last)], *last])
             text = build("", "")
             if len(text.encode("utf-8")) <= budget:
                 break
@@ -1091,11 +1101,11 @@ def topic_title(info: TopicInfo, job: JobRecord) -> str:
     if moment is None:
         return one_line(f"{_topic(job) or 'Meeting'} — topic {info.index}")
     posted = _posted_titles() | {full_title(job).lower()}
-    plain = f"{moment} | {label}"
+    plain = _and_label(moment, label)
     if plain.lower() not in posted:
         return plain
     day = meeting_date(job)
-    return f"{one_line(moment, room - len(day) - 3)} ({day}) | {label}"
+    return _and_label(f"{one_line(moment, room - len(day) - 3)} ({day})", label)
 
 
 def topic_chapters(info: TopicInfo) -> list[tuple[int, str]]:
@@ -1127,20 +1137,12 @@ def topic_description(info: TopicInfo, job: JobRecord, full_url: str | None = No
     links and a few hashtags (never #shorts). No line but a chapter starts with
     a time. At most 5000 bytes: the chapters are never cut, extras give way."""
     cfg = pub_settings.current()
-    team = _team_name(job)
-    try:
-        d = date.fromisoformat(meeting_date(job))
-        day = f"{d.day} {d:%B %Y}"
-    except ValueError:
-        day = ""
-    where = f"From the {team} team meeting" if team else "From the team meeting"
     hook = "" if _leaks(info.hook) else _no_times(one_line(info.hook, 300))
-    rest = [f"{where} of {day}." if day else f"{where}."]
-    if cfg.brand_line:
-        rest.append(cfg.brand_line)
-    if full_url:
+    where = _filled(cfg.desc_from_meeting, team=_team_name(job), day=_day_of(job))
+    rest = [line for line in (where, cfg.brand_line) if line]
+    if full_url and cfg.desc_full_meeting:
         at = full_at_s if full_at_s is not None else info.at_s
-        rest.append(f"Full meeting: {full_url}?t={at}" if at else f"Full meeting: {full_url}")
+        rest.append(f"{_filled(cfg.desc_full_meeting)} {full_url}?t={at}" if at else f"{_filled(cfg.desc_full_meeting)} {full_url}")
     ai = ""
     if cfg.ai_descriptions:
         # not topic_title: that one gets the day added once the cut itself is posted
@@ -1192,12 +1194,10 @@ def short_description(info: ShortInfo, job: JobRecord, full_url: str | None = No
     hook = "" if _leaks(info.hook) else one_line(info.hook, 300)
     if hook:
         lines += [hook, ""]
-    lines += _short_body_lines(info, job)
-    topic = _topic(job)
-    day = "" if date_in_text(topic) is not None else f" ({meeting_date(job)})"
-    lines.append(f"From the full meeting: {topic}{day}" if topic else f"From the full meeting{day}")
+    lines += [*_short_body_lines(info, job), *_from_full(job)]
     if info.at_s is not None:
-        lines.append(f"This clip starts at {fmt_clock(info.at_s)} in the full video.")
+        if starts := pub_settings.current().desc_clip_starts:
+            lines.append(_filled(starts, time=fmt_clock(info.at_s)))
         if full_url:
             lines.append(f"{full_url}?t={info.at_s}")
     elif full_url:
@@ -1207,6 +1207,15 @@ def short_description(info: ShortInfo, job: JobRecord, full_url: str | None = No
         if tags:
             lines += ["", tags]
     return "\n".join(lines)
+
+
+def _from_full(job: JobRecord) -> list[str]:
+    """"From the full meeting: IoT Team Meeting (2026-11-04)", or [] when the owner took that line out."""
+    line, topic = pub_settings.current().desc_from_full, _topic(job)
+    if not line:
+        return []
+    day = "" if date_in_text(topic) is not None else f" ({meeting_date(job)})"
+    return [_filled(line, topic=f"{topic}{day}") if topic else _filled(line, topic="") + day]
 
 
 def _short_body_lines(info: ShortInfo, job: JobRecord) -> list[str]:
@@ -1222,11 +1231,9 @@ def _short_description_cut(info: ShortInfo, job: JobRecord, cut_url: str, cut_at
     hook = "" if _leaks(info.hook) else one_line(info.hook, 300)
     if hook:
         lines += [hook, ""]
-    lines += _short_body_lines(info, job)
-    topic = _topic(job)
-    day = "" if date_in_text(topic) is not None else f" ({meeting_date(job)})"
-    lines.append(f"From the full meeting: {topic}{day}" if topic else f"From the full meeting{day}")
-    lines.append("The whole topic, from the start:")
+    lines += [*_short_body_lines(info, job), *_from_full(job)]
+    if whole := pub_settings.current().desc_whole_topic:
+        lines.append(_filled(whole))
     lines.append(f"{cut_url}?t={cut_at_s}" if cut_at_s else cut_url)
     if pub_settings.current().hashtags:
         tags = _hashtags(job, named_hashtags(job, "short", info.index))
@@ -1249,9 +1256,13 @@ def short_cut_position(short: ShortInfo, cut: TopicInfo, job: JobRecord) -> int 
     return max(0, math.floor(cut.open_s + cut.card_s + max(0.0, cleaned_at - cut.cleaned_start) + 1e-6))
 
 
+def _shorts_heading() -> str:
+    return _filled(pub_settings.current().desc_shorts_heading)
+
+
 def shorts_block(shorts: list[tuple[int, str, str]]) -> str:
     """The "Shorts from this meeting" list, one line per (index, title, url)."""
-    return "\n".join([SHORTS_HEADING, *(_block_line(title, url) for _, title, url in shorts)])
+    return "\n".join([_shorts_heading(), *(_block_line(title, url) for _, title, url in shorts)])
 
 
 def with_shorts_block(description: str, shorts: list[tuple[int, str, str]]) -> tuple[str, list[int]]:
@@ -1262,7 +1273,7 @@ def with_shorts_block(description: str, shorts: list[tuple[int, str, str]]) -> t
     base = description.rstrip()
     lines = [_block_line(title, url) for _, title, url in shorts]
     for count in range(len(lines), 0, -1):
-        text = (base + "\n\n" if base else "") + "\n".join([SHORTS_HEADING, *lines[:count]])
+        text = (base + "\n\n" if base else "") + "\n".join([_shorts_heading(), *lines[:count]])
         if len(text.encode("utf-8")) <= DESCRIPTION_LIMIT:
             return text, [index for index, _, _ in shorts[:count]]
     return base, []

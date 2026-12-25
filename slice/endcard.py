@@ -51,7 +51,8 @@ def _picture(path: Path | None) -> Image.Image | None:
 
 
 def render_end_card(dest: Path, title: str, size: tuple[int, int] = (_W, _H), picture: Path | None = None, *,
-                    headline: str = HEADLINE, cue: str = CUE, safe: Box = SAFE["strict"]) -> Path:
+                    headline: str = HEADLINE, cue: str = CUE, brand: str = "FloLabs",
+                    safe: Box = SAFE["strict"]) -> Path:
     """Draw the card to `dest` (a PNG of `size`), all of it inside `safe` (of 1080 x 1920).
     Text only when `picture` is missing or unreadable; no `cue` = nothing under the arrow.
     Words the font can't draw give way to the usual ones."""
@@ -108,7 +109,8 @@ def render_end_card(dest: Path, title: str, size: tuple[int, int] = (_W, _H), pi
         c.poly([(ax - 40, y + 34), (ax + 40, y + 34), (ax, y + 86)], fill=art.rgb(art.YELLOW))
         if cue:
             c.text(_W / 2, y + 144, _wrap(cue, 44, 880, 1)[0], art.heavy(44 * k), art.rgb(art.WHITE), anchor="ms")
-        c.text(_W / 2, y + 190, "FloLabs", art.heavy(30 * k), art.rgb(art.WHITE, 0.6), anchor="ms")
+        if brand and art.renderable(brand):
+            c.text(_W / 2, y + 190, brand, art.heavy(30 * k), art.rgb(art.WHITE, 0.6), anchor="ms")
 
     img = c.finish()
     if (w, h) != (_W, _H):

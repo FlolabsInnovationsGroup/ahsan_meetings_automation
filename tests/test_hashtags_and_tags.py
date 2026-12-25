@@ -223,11 +223,11 @@ def test_a_topic_cut_and_a_short_get_hashtags_too():
     assert describe.short_description(short, job).splitlines()[-1].endswith(" #FloLabs")
 
 
-def test_a_registry_team_keeps_its_own_hashtags_after_the_field_and_the_brand_last():
+def test_the_hashtags_of_the_teams_page_come_before_the_field_and_the_brand_is_last():
     from publish import series
 
     series.set_row("robotics and dev", hashtags=["#RoboLab", "#Builders"])
-    assert _short_tags(_job(rows=[_row(1)])) == ["#Redis", "#Robotics", "#Engineering", "#RoboLab", "#Builders", "#FloLabs"]
+    assert _short_tags(_job(rows=[_row(1)])) == ["#Redis", "#RoboLab", "#Builders", "#Robotics", "#Engineering", "#FloLabs"]
 
 
 # ------------------------------------------------------ description limits

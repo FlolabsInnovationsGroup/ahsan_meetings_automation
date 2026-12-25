@@ -19,7 +19,6 @@ from publish import extras, optional
 logger = get_logger(__name__)
 
 UNITS = 400  # YouTube quota cost of captions.insert
-TRACK_NAME = "English (FloLabs)"
 MAX_CHARS = 42
 
 
@@ -178,10 +177,12 @@ def run(task: extras.Task) -> optional.Outcome:
 
     if not task.file or not Path(task.file).is_file():
         return optional.Outcome(optional.SKIPPED, reason="the caption file is gone")
-    language = publishing_settings.current().language or "en"
+    cfg = publishing_settings.current()
+    language = cfg.language or "en"
     return optional.call(
         "captions", UNITS,
-        lambda: youtube_extra.insert_caption(task.video_id, task.file, language=language, name=TRACK_NAME),
+        lambda: youtube_extra.insert_caption(task.video_id, task.file, language=language,
+                                             name=cfg.caption_track_name),
         attempt=task.attempts, forbidden_reason="YouTube would not take a caption track for this video")
 
 

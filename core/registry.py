@@ -41,6 +41,7 @@ class Setting:
     most: int | None = None  # entries of a list
     needed: bool = False  # a text that can't be empty
     plain: bool = False  # a text without < or > (YouTube refuses them)
+    fills: tuple[str, ...] | None = None  # what may stand in braces in this text; None: braces mean nothing
     lines: bool = False  # a text of several lines
     advanced: bool = False
     aliases: tuple[str, ...] = ()
@@ -461,19 +462,70 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
            "Hashtags at the end of each description.",
            outside=True, aliases=("tags",)),
         _s("ai_descriptions", 2, "Let the AI write long descriptions",
-           "One AI call per video (cached): what the video covers, bullet points and takeaways, from what was said. Off = the "
-           "short template summary.",
+           "One AI call per video: what it covers, bullet points and takeaways, from what was said. Uploading the same video "
+           "again costs nothing more. Off = a short summary without the AI.",
            quieter="off", aliases=("long descriptions", "description text")),
+        _s("ai_desc_length", 1, "Length of the AI's descriptions",
+           "Long: about 3,000 characters for a full video, with up to 12 points. Medium: about two thirds of that. Short: about "
+           "a third. Videos that are up keep theirs.",
+           choices=(("long", "Long (recommended for being found)"), ("medium", "Medium"), ("short", "Short")),
+           aliases=("description length", "shorter descriptions")),
+        _s("ai_desc_covers", 1, "Heading over the points the AI writes",
+           "Up to 60 characters. Empty = no list of points.",
+           longest=60, plain=True, own_words=True, advanced=True, aliases=("what we cover",)),
+        _s("ai_desc_takeaways", 1, "Heading over the takeaways the AI writes",
+           "Up to 60 characters. Empty = no takeaways.",
+           longest=60, plain=True, own_words=True, advanced=True, aliases=("key takeaways",)),
+        _s("ai_desc_avoid", 1, "Words the AI must not use in a description",
+           "Separated by commas. The AI is told to leave them out.",
+           longest=600, own_words=True, advanced=True, lines=True, aliases=("buzzwords", "forbidden words", "words to avoid")),
         _s("hashtags_max", 1, "Most hashtags per video",
-           "0-15; 0 = none. Tools and the field named in the video come first, the company's own hashtag is always last. "
+           "0-15; 0 = none. The tools named in the video come first, then the team's own hashtags (Teams page), then those of "
+           "its field; the company's hashtag is always last. "
            "YouTube shows the first 3 above the title, and ignores all of them when a video has more than 60.",
            low=0, high=15, unit="hashtags", outside=True, aliases=("number of hashtags", "how many hashtags")),
+        _s("field_hashtags", 1, "Hashtags by field",
+           "One line for each field: words of a team's name, a colon, then the hashtags. The first line that fits a team counts. "
+           "The line that starts with * is for a team that no other line fits and that has no hashtags on the Teams page. "
+           "The same words become search tags.",
+           longest=3000, own_words=True, advanced=True, lines=True, aliases=("field hashtags", "hashtags for a team")),
+        _s("brand_name", 1, "Company name on the videos",
+           "Stands before the team in every title, on designed thumbnails and end cards, and as the last search tag. Up to 30 "
+           "characters. Empty = no company name.",
+           longest=30, plain=True, own_words=True, aliases=("company name", "brand name")),
+        _s("brand_hashtag", 1, "The company's hashtag",
+           "Always the last hashtag under a video. Letters and digits after the #. Empty = none.",
+           longest=30, own_words=True, aliases=("company hashtag", "brand hashtag")),
         _s("links_text", 2, "Links added to every full video's description",
            "Your website or socials. No < or > signs.",
            plain=True, own_words=True, longest=1000, lines=True, aliases=("links", "website", "socials")),
         _s("brand_line", 1, "Sentence about the company in every description",
            "Up to 200 characters, no < or >; empty = none. It stands in the descriptions of full and topic videos.",
            longest=200, plain=True, own_words=True, aliases=("company line", "about us")),
+        _s("desc_meeting", 1, "Description: which meeting it is",
+           "Under a full video without a description by the AI. {team} and {day} are filled in. Empty = left out.",
+           longest=200, plain=True, own_words=True, advanced=True, aliases=("meeting line",), fills=("team", "day")),
+        _s("desc_also", 1, "Description: other topics of the meeting",
+           "Before the names of up to three chapters, under a full video without a description by the AI. Empty = left out.",
+           longest=100, plain=True, own_words=True, advanced=True, aliases=("other topics line",), fills=()),
+        _s("desc_from_meeting", 1, "Description: where a topic video comes from",
+           "{team} and {day} are filled in. Empty = left out.",
+           longest=200, plain=True, own_words=True, advanced=True, aliases=("topic video line",), fills=("team", "day")),
+        _s("desc_full_meeting", 1, "Description: before the link to the full video",
+           "Under a topic video. Empty = the link is left out too.",
+           longest=100, plain=True, own_words=True, advanced=True, aliases=("full meeting link words",), fills=()),
+        _s("desc_from_full", 1, "Description: where a Short comes from",
+           "{topic} is the name of the meeting and its day. Empty = left out.",
+           longest=200, plain=True, own_words=True, advanced=True, aliases=("short comes from line",), fills=("topic",)),
+        _s("desc_clip_starts", 1, "Description: where a Short starts in the full video",
+           "{time} is filled in. Empty = left out.",
+           longest=200, plain=True, own_words=True, advanced=True, aliases=("clip starts line",), fills=("time",)),
+        _s("desc_whole_topic", 1, "Description: before the link to the topic video",
+           "Under a Short that is part of a topic video. Empty = only the link.",
+           longest=200, plain=True, own_words=True, advanced=True, aliases=("topic video link words",), fills=()),
+        _s("desc_shorts_heading", 1, "Description: heading over the list of Shorts",
+           "Under a full video, before the links to its Shorts.",
+           longest=100, plain=True, own_words=True, advanced=True, needed=True, aliases=("shorts list heading",), fills=()),
     )),
     ("Thumbnails", (
         _s("thumbnail_mode", 1, "Custom thumbnails for full videos",
@@ -482,7 +534,8 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
            choices=(("custom", "Custom for all (recommended)"), ("test", "Test: half and half"), ("off", "Off")),
            outside=True, test_values=("custom", "off"), aliases=("thumbnails", "custom thumbnails")),
         _s("thumbnail_shorts", 1, "Thumbnails on Shorts too",
-           "Set a custom thumbnail on Shorts once YouTube has finished processing them (new in the API, unproven).",
+           "Our own picture on Shorts as well. YouTube has allowed this only for a short time, and it has not been tried on our "
+           "channel yet.",
            outside=True, aliases=("thumbnails on shorts",)),
         _s("thumbnail_faces", 1, "Allow faces",
            "Allow a camera or gallery frame (people's faces) when the moment has no shared screen; off = a text card in the "
@@ -799,8 +852,9 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
     )),
     ("Playlists", (
         _s("playlists", 1, "Team playlists for full videos",
-           "Each public full video goes into its team's playlist, created on first use, added when the video goes public. Needs "
-           "the reconnect; 50 units per add.",
+           "Each public full video is put into its team's playlist; the playlist is made the first time it is needed. Before "
+           "this works, connect YouTube once more and allow the app to manage playlists and captions. Each video uses 50 of the "
+           "day's YouTube allowance (see \"Daily quota\").",
            aliases=("team playlists",)),
         _s("playlist_shorts", 1, "Team Shorts playlists",
            "Also keep a Shorts playlist per team.",
@@ -823,10 +877,16 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
     )),
     ("Caption tracks", (
         _s("captions_full", 1, "Caption track for full videos",
-           "Our own English caption track from the kept transcript. Needs the reconnect; 400 quota units each.",
+           "A subtitle track of our own, in the video's language, from what was kept of the transcript. Before this works, "
+           "connect YouTube once more and allow the app to manage playlists and captions. Each track uses 400 of the day's "
+           "YouTube allowance (see \"Daily quota\").",
            aliases=("captions", "subtitles")),
+        _s("caption_track_name", 1, "Name of our caption track",
+           "What a viewer sees in YouTube's list of subtitles. Change it when the language code changes.",
+           longest=100, plain=True, own_words=True, needed=True, advanced=True, aliases=("caption name", "subtitle name")),
         _s("captions_shorts", 1, "Caption track for Shorts",
-           "Shorts already have burned-in captions; 400 units each.",
+           "Shorts already show their words in the picture. On: they get a subtitle track too; each uses 400 of the day's "
+           "YouTube allowance.",
            advanced=True, aliases=("captions on shorts",)),
     )),
     ("Translations", (
@@ -836,7 +896,7 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
            owner_choice=True, quieter="off", aliases=("translate", "other languages")),
         _s("translation_languages", 1, "Languages",
            "1-10 codes separated by commas (es, pt, hi, id, ja, de = Spanish, Portuguese, Hindi, Indonesian, Japanese, German); "
-           "not the video's own language. Review after 8 weeks.",
+           "not the video's own language. After about 8 weeks look at the views by language and take off the ones nobody watches.",
            own_words=True, aliases=("languages",)),
     )),
     ("Views", (
@@ -863,8 +923,8 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
            "With 3, 7, 28 it is read when a video has been public for that many days.",
            low=0, high=90, most=5, unit="days", advanced=True, aliases=("viewing curve", "retention", "where people leave")),
         _s("views_rankings", 2, "Rankings and suggestions",
-           "Show which teams, topics, formats and Short styles do best. Turn on only after YouTube accepts the derived-metrics "
-           "amendment.",
+           "Show which teams, topics, formats and Short styles do best. YouTube's rules allow such comparisons only once "
+           "YouTube has agreed to them for our Google project; switch this on only then.",
            owner_choice=True, quieter="off",
            aliases=("worked-out numbers", "derived numbers", "raw numbers", "suggestions")),
     )),
@@ -873,11 +933,11 @@ _GROUPS: tuple[tuple[str, tuple[Setting, ...]], ...] = (
            "1000-1000000: the Google Cloud project's daily YouTube quota (shared units, not the upload calls).",
            low=1000, high=1000000, unit="units", advanced=True, quieter="lower", aliases=("quota",)),
         _s("quota_reserve_units", 1, "Quota kept in reserve (units)",
-           "0-9000 and below the daily quota. Kept free each day for read-backs, the channel check and recovering cut-off "
-           "uploads; thumbnails, captions and playlists stop when only this much is left.",
+           "0-9000 and below the daily quota. Kept free each day for checking that an upload arrived, for the look at the "
+           "channel and for finishing cut-off uploads; thumbnails, captions and playlists stop when only this much is left.",
            low=0, high=9000, unit="units", advanced=True, aliases=("quota reserve",)),
         _s("extras_retry_days", 1, "Days a waiting extra keeps retrying",
-           "1-30. How long a waiting thumbnail, caption track or playlist add retries (or waits for the reconnect) before it is "
+           "1-30. How long a waiting thumbnail, caption track or playlist entry is tried again (or waits until YouTube is connected again) before it is "
            "shown as given up.",
            low=1, high=30, unit="days", advanced=True, aliases=("retry extras",)),
     )),

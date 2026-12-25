@@ -32,10 +32,10 @@ from core.logging import get_logger
 from costs import budget
 from decide.reuse import Once
 
+from . import settings as publishing_settings
 from .describe import (
     _ANY_NUMBER,
     DESCRIPTION_LIMIT,
-    SHORTS_HEADING,
     SHORTS_ROOM,
     TITLE_LIMIT,
 )
@@ -86,8 +86,9 @@ def _tool_tokens(text: str) -> set[str]:
 
 def protected_tokens(text: str, series: str = "") -> set[str]:
     tokens = _tool_tokens(text) | set(_HASHTAG.findall(text))
-    if "FloLabs" in text:
-        tokens.add("FloLabs")
+    brand = publishing_settings.current().brand_name
+    if brand and brand in text:
+        tokens.add(brand)
     if series.strip():
         tokens.add(series.strip())
     return tokens
@@ -141,12 +142,19 @@ _SYSTEM = (
 )
 
 
+def _system() -> str:
+    brand = publishing_settings.current().brand_name
+    return _SYSTEM.replace("the word FloLabs, ", f"the word {brand}, " if brand else "")
+
+
 def _split(description: str, links_text: str) -> tuple[str, list[str]]:
     """The description with the Shorts block and the links text swapped for
     placeholder lines, and the verbatim blocks those lines stand for."""
     kept: list[str] = []
     text = description
-    block_at = text.find(SHORTS_HEADING)
+    # the usual heading too: a video that is up may still carry it
+    headings = {publishing_settings.current().desc_shorts_heading, publishing_settings.DEFAULTS.desc_shorts_heading}
+    block_at = max((m.start() for h in headings for m in re.finditer(rf"^{re.escape(h)}$", text, re.MULTILINE)), default=-1)
     if block_at >= 0:
         kept.append(text[block_at:])
         text = text[:block_at] + _PLACEHOLDER.format(len(kept))
@@ -247,7 +255,7 @@ def localizations(title: str, description: str, langs: list[str], *, cache_key: 
             # answer) and the result is cached, so the next attempt is free.
             before = _usage_now(caller)
             try:
-                response = caller.generate(Once(_SYSTEM), payload, _schema(langs))
+                response = caller.generate(Once(_system()), payload, _schema(langs))
                 answer = _parse(response.text)
             finally:
                 used = _usage_since(before, _usage_now(caller))
