@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import api.main as api_main
+from api import keys
 from api.jobs import job_store
 from api.queue import delete_job_files
 from archive import db, keep, upkeep, watch
@@ -309,3 +310,23 @@ def test_the_topics_of_a_meeting_wait_for_the_answer_about_a_private_line(rt, cl
     privacy.answer(source_of(job), ["a-line"], "private")  # and these videos still have it
     keep.keep(job)
     assert topics() == []
+
+
+@pytest.mark.parametrize("waits", ["private_open", "private_in_shorts"])
+def test_a_private_line_of_an_older_meeting_without_files_stays_inside(rt, client, hub, waits):
+    """Its chapters were written down before anybody asked about the line, and its files are deleted."""
+    def told():
+        return _call(client, hub, "list_meetings").json()["result"]["meetings"][0]["topics"]
+
+    job = _finished_job("pub-9")
+    keep.keep(job)
+    assert told() and keep.known(job.job_id)["chapters"]
+    job.files_deleted = True
+    setattr(job, waits, 1)
+    job_store.update(job)
+    assert keys.holds_a_private_line(job) and keys.is_private(job)
+    with db.connect() as con:  # as the older code left it
+        db.put(con, "meeting", (job.job_id,), **{waits: 1})
+    assert told() == []
+    keep.keep(job)
+    assert told() == [] and not keep.known(job.job_id)["chapters"]

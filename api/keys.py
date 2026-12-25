@@ -255,10 +255,10 @@ def job_team_label(job) -> str:
 def holds_a_private_line(job) -> bool:
     """A line of it waits for the owner's answer, or the owner called one private that these videos still have: the
     same look as before an upload (publish/run.py private_stop)."""
-    if getattr(job, "files_deleted", False):
-        return False  # nothing that holds it is left
     if getattr(job, "private_open", 0):
         return True
+    if getattr(job, "files_deleted", False):  # its titles and words are still in the archive
+        return getattr(job, "private_in_shorts", 0) > 0
     return bool(privacy.still_in(get_settings().jobs_dir / job.job_id, uploads.source_of(job)))
 
 

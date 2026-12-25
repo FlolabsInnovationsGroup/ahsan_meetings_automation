@@ -78,6 +78,14 @@ def test_first_letters_of_little_words_are_no_name(text, spoken):
     assert unsaid(text, spoken)
 
 
+@pytest.mark.parametrize(("title", "spoken"), [
+    ("ROI of the New Campaign", "the return on investment of the new campaign"), ("WIP Limits for the Board", "work in progress limits"),
+    ("TTS Voices Compared", "text to speech voices"), ("OTA Updates for the Robots", "over the air updates"),
+    ("Our CTA Button", "a call to action button"), ("The DIY Kit", "a do it yourself kit"), ("ASAP Fix", "as soon as possible")])
+def test_a_name_said_in_full_may_hold_little_words(title, spoken):
+    assert unsaid(title, spoken + " the new board and the voices for the robots compared with our kit and limits and a fix") == ""
+
+
 @pytest.mark.parametrize("spoken", ["sixty frames per second", "f p s", "the FPS went up", "f.p.s. is what counts"])
 def test_a_name_said_in_full_or_spelled_out_was_said(spoken):
     assert unsaid("More FPS", f"we get more {spoken}") == ""

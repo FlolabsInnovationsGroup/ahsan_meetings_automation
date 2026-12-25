@@ -160,7 +160,7 @@ def _keep(job: JobRecord, old: bool) -> None:
     verdict = allowed(topic, meeting_id, team_key, title=job.title)
     private = verdict.reason in (NEVER_POST, TEAM_OFF)  # nothing that was said in it is written down
     # a line that waits for an answer, or one called private that these videos still have, is in the topics and chapters
-    held = here and (job.private_open > 0 or bool(_still_in(folder, uploads.source_of(job))))
+    held = job.private_open > 0 or (bool(_still_in(folder, uploads.source_of(job))) if here else job.private_in_shorts > 0)
     tell = here and not private and not held
     try:
         minutes = float(info.get("duration_min"))

@@ -71,7 +71,10 @@ _FILLER = _LITTLE | {
     "then", "than", "there", "here", "just", "like", "also", "well", "now", "yes", "yeah", "okay", "some", "into", "from",
     "about", "because", "saw", "see", "say", "said", "know", "think", "want", "let", "put", "take", "come", "came", "went",
 }
-_INNER = {"per", "of", "and"}  # may stand inside a name said in full: "frames per second"
+# may stand inside a name said in full: "frames per second", "return on investment"
+_INNER = {"per", "of", "and", "on", "in", "to", "the", "it", "as", "for", "a"}
+# names whose full form begins with a little word
+_IN_FULL = {"diy": "do it yourself", "asap": "as soon as possible", "wip": "work in progress", "fyi": "for your information"}
 
 
 # ------------------------------------------------------------------ numbers
@@ -219,6 +222,8 @@ class Spoken:
         """Its letters were spelled out ("m c p"), or are the first ones of words with a meaning ("frames per
         second"). "As we saw" is no AWS."""
         n = len(low)
+        if low in _IN_FULL and f" {_IN_FULL[low]} " in f" {' '.join(self._row)} ":
+            return True
         for i in range(len(self._row) - n + 1):
             run = self._row[i: i + n]
             if all(w[0] == c for w, c in zip(run, low, strict=True)) and (all(len(w) == 1 for w in run) or (

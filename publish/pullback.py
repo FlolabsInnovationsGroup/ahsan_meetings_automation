@@ -254,30 +254,31 @@ def _cut_off(record: dict, now: datetime) -> dict[str, dict]:
 
 def _settle(upload: Upload) -> bool:
     """Ask YouTube where a cut-off upload stands. True: it is on the posted list now, or it can never
-    become a video. False: nobody can tell."""
-    where, value = "gone", None
-    if upload.session_uri:
-        where, value = youtube.session_status(upload.session_uri, _size(upload))
-    if where == "partial":
-        youtube.close_session(upload.session_uri)
-        get_ledger().resolve(upload.key, on_youtube=False, why=CLOSED)
-        logger.warning("closed the cut-off upload %s: its meeting must not be on the channel", upload.key)
+    become a video, or somebody else just settled or started it. False: nobody can tell."""
+    from autopilot import never_post
+
+    ledger = get_ledger()
+    if not ledger.hold(upload.key):
         return True
-    found = value if where == "done" else youtube.find_by_marker(upload.marker)
-    if not found:
-        return False
-    logger.warning("the cut-off upload %s is on the channel after all: %s", upload.key, found)
-    get_ledger().published(upload.key, str(found))
-    return True
-
-
-def _size(upload: Upload) -> int | str:
-    name = {"full": "final.mp4", "short": f"shorts/short_{upload.index or 0:02d}.mp4",
-            "topic": f"topic/topic_{upload.index or 0:02d}.mp4"}.get(upload.kind, "")
     try:
-        return (get_settings().jobs_dir / upload.job_id / name).stat().st_size if upload.job_id and name else "*"
-    except OSError:  # the job's files are gone
-        return "*"
+        if why_private(upload, never_post.entries()) is None:  # allowed again since the pass began
+            return True
+        where, value = "gone", None
+        if upload.session_uri:  # without a size: the file may have been made again since, with another one
+            where, value = youtube.session_status(upload.session_uri, "*")
+        if where == "partial":
+            youtube.close_session(upload.session_uri)
+            ledger.resolve(upload.key, on_youtube=False, why=CLOSED, held=True)
+            logger.warning("closed the cut-off upload %s: its meeting must not be on the channel", upload.key)
+            return True
+        found = value if where == "done" else youtube.find_by_marker(upload.marker)
+        if not found:
+            return False
+        logger.warning("the cut-off upload %s is on the channel after all: %s", upload.key, found)
+        ledger.published(upload.key, str(found))
+        return True
+    finally:
+        ledger.end(upload.key)
 
 
 def _pass(now: datetime) -> dict:

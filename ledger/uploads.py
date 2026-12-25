@@ -461,20 +461,31 @@ class Ledger:
             self._uploads[item.key] = upload
             return True
 
+    def hold(self, key: str) -> bool:
+        """The app itself is about to settle a cut-off upload: nobody may start it or settle it meanwhile.
+        False when somebody just did. end() lets it go."""
+        with self._lock:
+            upload = self._uploads.get(key)
+            if upload is None or key in self._active or upload.state not in ("unsure", "interrupted", "uploading"):
+                return False
+            self._active.add(key)
+            return True
+
     def end(self, key: str) -> None:
         """The thread is done with `key`, whatever happened (always called)."""
         with self._lock:
             self._active.discard(key)
 
-    def resolve(self, key: str, *, on_youtube: bool, url: str = "", why: str = "") -> Upload:
+    def resolve(self, key: str, *, on_youtube: bool, url: str = "", why: str = "", held: bool = False) -> Upload:
         """A person checked YouTube for an item waiting for a check (or one
         whose upload was cut off): it is there (`url`), or it is not, and then
-        it may be uploaded again. `why`: how the app itself knows that it is not there."""
+        it may be uploaded again. `why`: how the app itself knows that it is not there (it holds
+        the upload then: `held`)."""
         with self._lock:
             upload = self._uploads.get(key)
             if upload is None:
                 raise KeyError(key)
-            if key in self._active:
+            if key in self._active and not held:
                 raise InFlight("This video is being uploaded right now.", replace(upload))
             if upload.state == "published":
                 raise AlreadyPosted("This video is already on the list.", replace(upload))

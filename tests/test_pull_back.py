@@ -483,3 +483,35 @@ def test_a_meeting_that_is_allowed_again_is_no_open_problem(channel, link):
     assert pullback.run(NOW)["open"] == 1
     never_post.set_entries([*never_post.DEFAULT_ENTRIES])
     assert pullback.run(NOW + timedelta(minutes=1)) == {"made_private": 0, "open": 0}
+
+
+def test_a_person_who_settles_it_first_is_not_written_over(channel, link, monkeypatch):
+    key = _cut_off()
+    [upload] = get_ledger().needing_check()
+    get_ledger().resolve(key, on_youtube=True, url="https://youtu.be/abcdefghijk")
+    never_post.set_entries([*never_post.DEFAULT_ENTRIES, WANTED_ID])
+    assert pullback._settle(upload) is True and link.asked == []
+    assert get_ledger().get(key).video_id == "abcdefghijk" and len(get_ledger().posted()) == 1
+
+
+def test_nobody_starts_or_settles_it_while_youtube_is_asked(channel, link, monkeypatch):
+    key = _cut_off()
+    never_post.set_entries([*never_post.DEFAULT_ENTRIES, WANTED_ID])
+    refused = []
+
+    def close(uri):
+        for act in (lambda: get_ledger().resolve(key, on_youtube=True, url="https://youtu.be/abcdefghijk"), lambda: _cut_off()):
+            try:
+                act()
+            except uploads.InFlight:
+                refused.append(uri)
+    monkeypatch.setattr(yt, "close_session", close)
+    link.status = ("partial", 5000)
+    assert pullback.run(NOW)["open"] == 0
+    assert len(refused) == 2 and not get_ledger().busy() and get_ledger().get(key).error == pullback.CLOSED
+
+
+def test_an_upload_that_is_allowed_again_keeps_its_link(channel, link):
+    _cut_off()
+    [upload] = get_ledger().needing_check()
+    assert pullback._settle(upload) is True and link.asked == link.closed == [] and not get_ledger().busy()
