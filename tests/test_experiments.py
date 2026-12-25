@@ -588,3 +588,55 @@ def test_an_error_in_the_book_of_tests_never_stops_a_video(monkeypatch):
     assert _tests("m2").of == {}
     publishing.save({"shorts_style": "new"}, ANN)
     assert publishing.current().shorts_style == "new"
+
+
+# ------------------------------------------------------------------ a test that is full
+
+
+def test_a_full_test_can_be_stopped_and_stays_stopped(client, hub):
+    id_ = begin("title_style", max_items=2)
+    sides = {j: _tests(j).give("full") for j in ("m1", "m2")}
+    assert all(sides.values()) and _state(id_) == "full"
+    assert _stop(client, hub, id_, "B", sub="buddy:growth").json()["result"]["state"] == "stopped"
+    assert _state(id_) == "stopped" and publishing.current().title_style == "meeting_date"
+    experiments.leave("m1", "full", 0, "it was never posted")
+    assert _state(id_) == "stopped" and _tests("m4").give("full") is None
+
+
+def test_a_person_stops_a_full_test():
+    id_ = begin("title_style", max_items=2)
+    assert _tests("m1").give("full") and _tests("m2").give("full")
+    experiments.stop_by_person(id_, ANN)
+    assert _state(id_) == "stopped"
+    with pytest.raises(experiments.No):
+        experiments.stop_by_person(id_, ANN)
+
+
+def test_a_full_test_goes_on_only_while_the_owner_allows_it():
+    id_ = begin("title_style", max_items=2)
+    tests = [_tests(j) for j in ("m1", "m2", "m3")]
+    assert tests[0].give("full") and tests[1].give("full")
+    publishing.save({"outside_tests": False}, ANN)
+    experiments.leave("m1", "full", 0, "it was never posted")
+    assert _state(id_) == "full" and tests[2].give("full") is None
+
+
+def test_a_video_that_comes_back_needs_a_free_place():
+    id_ = begin("title_style", max_items=2)
+    tests = {j: _tests(j) for j in ("m1", "m2", "m3")}
+    assert tests["m1"].give("full") and tests["m2"].give("full")
+    experiments.leave("m1", "full", 0, "it was not made")
+    assert _state(id_) == "running" and tests["m3"].give("full") and _state(id_) == "full"
+    assert tests["m1"].give("full") is None and experiments.side_of("m1", "full", 0) is None
+    assert sum(i["applied"] for i in _items()) == 2
+    experiments.leave("m3", "full", 0, "it was not made")
+    assert tests["m1"].give("full") and _state(id_) == "full"  # and the last free place ends it again
+
+
+def test_an_id_in_capitals_is_answered_as_it_was_sent():
+    sent = str(uuid.uuid4()).upper()
+    assert begin("title_style", experiment_id=sent) == sent
+    assert [t["experiment_id"] for t in experiments.listed()] == [sent]
+    side = _tests("m1").give("full")
+    assert side.experiment_id == sent and experiments.columns("m1", "full")["experiment_id"] == sent
+    assert experiments.find(sent.lower())["id"] == sent

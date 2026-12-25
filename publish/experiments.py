@@ -154,8 +154,7 @@ class JobTests:
                     if not fits(had["setting"]):
                         _drop(con, had, "both values can't be made of it")
                         return None
-                    _apply(con, had)
-                    return _side(had)
+                    return _side(had) if _apply(con, had) else None
                 test = _get(con, self.of.get(kind) or "")
                 if test is None or _over(con, test)["state"] != RUNNING or not fits(test["setting"]):
                     return None
@@ -281,18 +280,33 @@ def _drop(con, row: dict, why: str) -> None:
                     (why, row["job_id"], row["kind"], row["idx"]))
         logger.info("job %s: %s %d leaves its test: %s", row["job_id"], row["kind"], row["idx"], why)
         test = _get(con, row["experiment_id"])
-        # its place is free again: the test goes on, unless another one runs there by now
-        if test["state"] == FULL and _time(test["ends_at"]) > datetime.now(UTC) and not db.rows(
+        # its place is free again: the test goes on, unless another one runs there by now or it may not any more
+        if test["state"] == FULL and _time(test["ends_at"]) > datetime.now(UTC) and _may_go_on(test) and not db.rows(
                 con, "SELECT id FROM experiment WHERE state=? AND format=?", RUNNING, test["format"]):
             db.put(con, "experiment", (test["id"],), state=RUNNING, stopped_at=None)
     _mark(con, row, False)
 
 
-def _apply(con, row: dict) -> None:
+def _may_go_on(test: dict) -> bool:
+    """Whether the owner still allows this test, and nobody changed its setting since it began."""
+    cfg, last = publishing.current(), audit.last_change(test["setting"])
+    return (cfg.outside_tests and test["setting"] in cfg.outside_allowed_keys
+            and (last is None or _time(last["at"]) < _time(test["started_at"]).replace(microsecond=0)))
+
+
+def _apply(con, row: dict) -> bool:
+    """The video counts in its test (again). False: it had left, and its place went to another one."""
     if not row["applied"]:
+        test = _get(con, row["experiment_id"])
+        free = test["max_items"] - sum(_counts(con, test["id"]).values())
+        if free <= 0:
+            return False
         con.execute("UPDATE experiment_item SET applied=1, why=NULL WHERE job_id=? AND kind=? AND idx=?",
                     (row["job_id"], row["kind"], row["idx"]))
+        if free == 1 and test["state"] == RUNNING:
+            _end(con, test["id"], FULL)
     _mark(con, row, True)
+    return True
 
 
 def _change(where: str, args: tuple, change: Callable) -> None:
@@ -353,7 +367,7 @@ def _read(row: dict) -> dict:
 
 
 def _get(con, id_: str) -> dict | None:
-    row = db.get(con, "experiment", id_)
+    row = next(iter(db.rows(con, "SELECT * FROM experiment WHERE lower(id)=?", id_.lower())), None)
     return _read(row) if row else None
 
 
@@ -420,7 +434,8 @@ def start(*, id: str, key: str, arms: dict[str, object], design: str, platforms:
           ends_at: datetime, reason: str, source: str, caller: str) -> dict:
     """Start a test, or say again how it was started: the same id twice changes nothing."""
     try:
-        id = str(uuid.UUID(id))
+        if id.lower() != str(uuid.UUID(id)):  # written in another way; capitals stay as they were sent
+            id = str(uuid.UUID(id))
     except ValueError:
         raise No("experiment_id must be a uuid.") from None
     kinds = FORMATS.get(key, ())
@@ -472,10 +487,11 @@ def _started(row: dict) -> dict:
 
 
 def _stop(row: dict, reason: str, who: audit.Who) -> bool:
-    """False: it was over already, and keeps the way it ended."""
+    """False: it was over already, and keeps the way it ended. A test that is only full can be stopped: it
+    would go on when one of its videos leaves."""
     with _lock, db.connect() as con:
         test = _over(con, _get(con, row["id"]))
-        if test["state"] != RUNNING:
+        if test["state"] not in (RUNNING, FULL):
             return False
         _end(con, row["id"], STOPPED, stopped_reason=reason, stopped_by=who.name[:64])
     said = "" if reason != CHANGED else ", because the setting was changed"
@@ -486,7 +502,7 @@ def _stop(row: dict, reason: str, who: audit.Who) -> bool:
 
 def find(id_: str) -> dict:
     with db.connect() as con:
-        row = _get(con, str(id_).lower())
+        row = _get(con, str(id_))
     if row is None:
         raise No("There is no such test.", "NOT_FOUND")
     return row

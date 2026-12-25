@@ -353,3 +353,64 @@ def test_every_look_at_youtube_reads_all_of_them(monkeypatch):
     assert pull.pull_stats(SimpleNamespace())["ok"]
     assert seen == ["analytics.yta.pull_daily", "analytics.yta.pull_where", "analytics.retention.pull", "analytics.reach.pull"]
     assert json.dumps(missing.overview())
+
+
+# ------------------------------------------------------------------ what one video or one quiet day may not spoil
+
+
+def test_a_click_rate_in_percent_is_read_like_that_on_every_day():
+    _know("v1", "v2")
+    fake = FakeReporting({BASIC: [_file("f1", "2026-12-03T01:00:00Z", "2026-12-01", ("v1", 200, 0.5)),
+                                  _file("f2", "2026-12-04T01:00:00Z", "2026-12-02", ("v1", 100, 4.0)),
+                                  _file("f3", "2026-12-05T01:00:00Z", "2026-12-03", ("v1", 200, 0.5))]})
+    reach.pull(fake)
+    assert [round(r["ctr"], 6) for r in _rows("reach_daily")] == [0.005, 0.04, 0.005]
+
+
+def test_a_video_that_youtube_refuses_does_not_keep_the_other_curves_away():
+    _know("new", days_ago=6)
+    _know("old", days_ago=40)
+
+    def answer(kw):
+        if kw["filters"] == "video==new":
+            raise _http_error(400, "badRequest", "no such video")
+        return [[0.5, 0.6, None]]
+
+    result = retention.pull(FakeAnswers(answer))
+    assert result["ok"] and result["videos"] == 1
+    assert {(r["video_id"], r["points"] != "[]") for r in _rows("retention", "video_id")} == {("new", False), ("old", True)}
+
+
+@pytest.mark.parametrize("error", [("400", "badRequest"), (403, "accessNotConfigured"), (429, "rateLimitExceeded")])
+def test_when_every_curve_is_refused_no_try_is_used_up(error):
+    _know(*(f"v{n}" for n in range(9)), days_ago=6)
+
+    def answer(kw):
+        raise _http_error(*error)
+
+    fake = FakeAnswers(answer)
+    result = retention.pull(fake)
+    assert not result["ok"] and "stopped" in result["status"] and _rows("retention", "video_id") == []
+    assert len(fake.queries) == (yta.MOST_REFUSED if error[0] == "400" else 1)
+
+
+def test_a_video_that_youtube_refuses_does_not_keep_the_other_words_away():
+    _know("v1", "v2")
+    good = _where([["v1", _day(0), "YT_SEARCH", 7], ["v2", _day(0), "YT_SEARCH", 3]], [["garden robots", 5]])
+    plain = good.answer
+
+    def answer(kw):
+        if kw["dimensions"] == "insightTrafficSourceDetail" and "v1" in kw["filters"]:
+            raise _http_error(400, "badRequest")
+        return plain(kw)
+
+    good.answer = answer
+    assert yta.pull_where(good)["ok"]
+    assert {(r["video_id"], r["term"]) for r in _rows("search_terms", "term")} == {("v1", ""), ("v2", ""), ("v2", "garden robots")}
+
+
+def test_an_error_of_the_program_is_said_in_plain_words(monkeypatch):
+    monkeypatch.setattr(retention, "_due", lambda ages: 1 / 0)
+    retention.pull(_curve())
+    said = missing.why()["curve"]
+    assert said == missing.WENT_WRONG and "Zero" not in said

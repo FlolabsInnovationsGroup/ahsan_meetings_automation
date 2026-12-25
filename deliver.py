@@ -873,7 +873,9 @@ def _topic_thumbnails(job: JobRecord, job_dir: Path, source, topics: list[dict],
 
     try:
         cfg = publishing()
-        if all((tests or JobTests()).cfg(TOPIC, n, cfg).thumbnail_mode == "off" for n in range(1, len(topics) + 1)):
+        # by the numbers they carry: one that could not be made leaves a gap
+        numbers = [int(m.group(1)) if (m := re.search(r"topic_(\d+)\.mp4$", t["file"])) else n for n, t in enumerate(topics, 1)]
+        if all((tests or JobTests()).cfg(TOPIC, n, cfg).thumbnail_mode == "off" for n in numbers):
             return
         with _stage(job, "topic_thumbnails"):
             header = probe_header(Path(source))
@@ -887,9 +889,7 @@ def _topic_thumbnails(job: JobRecord, job_dir: Path, source, topics: list[dict],
                 rows = []
             rows = [r for r in rows if r.get("video") != tf.VIDEO_TOPIC]
             made = []
-            for number, topic in enumerate(topics, 1):
-                match = re.search(r"topic_(\d+)\.mp4$", topic["file"])
-                number = int(match.group(1)) if match else number
+            for number, topic in zip(numbers, topics, strict=True):
                 start, end = topic["source_start"], topic["source_end"]
                 p = tf.pick(keyframes, start, end, faces=cfg.thumbnail_faces, peak=topic["thumb_src_s"],
                             src_w=header.width, src_h=header.height)

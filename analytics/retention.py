@@ -80,19 +80,26 @@ def pull(service=None) -> dict:
         due = _due([a for a in ages if a])
         result["ran"] = True
         service = service or (yta._build_service() if due else None)
-        for video, age, start, end in due:
-            try:
-                rows = yta.ask(service, start, end, "audienceWatchRatio,relativeRetentionPerformance",
-                               "elapsedVideoTimeRatio", filters=f"video=={video}")
-            except yta.Stop as stop:
-                return finish(f"The viewing curves stopped: {stop}")
+
+        def ask_one(item: tuple) -> list[list]:
+            video, _, start, end = item
+            return yta.ask(service, start, end, "audienceWatchRatio,relativeRetentionPerformance",
+                           "elapsedVideoTimeRatio", filters=f"video=={video}")
+
+        def answered(item: tuple, rows: list[list]) -> None:
+            video, age, _, end = item
             points = sorted([float(r[0]), float(r[1]), yta._number(r[2]) if len(r) > 2 else None] for r in rows
                             if len(r) > 1 and yta._number(r[0]) is not None and yta._number(r[1]) is not None)
             with db.connect() as con:
                 con.execute("INSERT INTO retention (video_id, age_days, points, to_day, at) VALUES (?,?,?,?,?) "
                             "ON CONFLICT (video_id, age_days) DO UPDATE SET points=excluded.points, to_day=excluded.to_day, "
                             "at=excluded.at, tries=tries+1", (video, age, json.dumps(points), end, db.now_iso()))
-            result["videos"] += 1
+            result["videos"] += bool(rows)
+
+        try:
+            yta.one_by_one(due, ask_one, answered, lambda item: answered(item, []))
+        except yta.Stop as stop:
+            return finish(f"The viewing curves stopped: {stop}")
         result["ok"] = True
         return finish(f"{result['videos']} viewing curve{'' if result['videos'] == 1 else 's'} read")
     except Exception as exc:

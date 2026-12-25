@@ -8,6 +8,7 @@ from . import db, reach, retention, yta
 RECONNECT = "The YouTube connection may not read these numbers. Reconnect YouTube and leave every box ticked."
 NOT_CONNECTED = "YouTube is not connected."
 FROM_THAT_DAY = "YouTube counts them from the day they are switched on, and gives the 30 days before."
+WENT_WRONG = "The last look at YouTube went wrong. It is tried again tomorrow."
 NEXT_LOOK = "They come with the next daily look at YouTube."
 
 # what -> (its name on the page, its switch, where its status is kept)
@@ -47,7 +48,9 @@ def why() -> dict[str, str]:
             out[what] = f"This is switched off (setting \"{SETTINGS[switch].label}\")."
         elif not allowed:
             out[what] = RECONNECT if what != "impressions" else f"{RECONNECT} {FROM_THAT_DAY}"
-        elif " stopped: " in status[what] or " failed: " in status[what]:
+        elif " failed: " in status[what]:  # an error of the program: its name is in the log
+            out[what] = WENT_WRONG
+        elif " stopped: " in status[what]:
             out[what] = f"The last look at YouTube did not get them: {status[what].split(': ', 1)[1].rstrip('.')}."
         elif what not in there:
             out[what] = _NOT_YET[what] if status[what] else NEXT_LOOK

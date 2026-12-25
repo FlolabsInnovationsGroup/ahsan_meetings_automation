@@ -19,6 +19,7 @@ engaged views are stored as views.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 
 from core.logging import get_logger
@@ -71,7 +72,9 @@ def _number(value, cast=float):
 def last_status(meta: str = META_STATUS) -> str:
     """The status line of the last watch-time pull ('' when none ran)."""
     try:
-        return db.get_meta(meta) or ""
+        text = db.get_meta(meta) or ""
+        what, failed, _ = text.partition(" failed: ")  # the error's own name is for the log
+        return f"{what} went wrong. It is tried again tomorrow." if failed else text
     except Exception:  # noqa: BLE001
         return ""
 
@@ -226,6 +229,36 @@ class Stop(Exception):
     """A question that YouTube did not answer; nothing more is asked in this run."""
 
 
+class Refused(Stop):
+    """YouTube refused this very question (a 400 or 404): one about another video may still be answered."""
+
+
+MOST_REFUSED = 5  # this many in a row without one answer: it is not about the videos
+
+
+def one_by_one(items: list, ask_one: Callable, answered: Callable, refused: Callable) -> int:
+    """Asks about each item. One that YouTube refuses does not keep the others from being read; it is
+    noted (`refused`) only when another one was answered, so that a refusal of everything uses up no
+    tries. Raises Stop when nothing was answered. Returns how many were."""
+    count, waiting, last = 0, [], None
+    for item in items:
+        try:
+            found = ask_one(item)
+        except Refused as stop:
+            logger.warning("views: YouTube refused one video: %s", stop)
+            waiting, last = [*waiting, item], stop
+            if not count and len(waiting) >= MOST_REFUSED:
+                raise
+            continue
+        answered(item, found)
+        count += 1
+    if last is not None and not count:
+        raise last
+    for item in waiting:
+        refused(item)
+    return count
+
+
 def ask(service, start: str, end: str, metrics: str, dimensions: str, **more) -> list[list]:
     """The rows of one Analytics report. Raises Stop with the reason when there is no answer."""
     from publish import optional
@@ -234,7 +267,8 @@ def ask(service, start: str, end: str, metrics: str, dimensions: str, **more) ->
         ids="channel==MINE", startDate=start, endDate=end, metrics=metrics, dimensions=dimensions, **more).execute(),
         forbidden_reason=NOT_ENABLED)
     if outcome.status != optional.DONE:
-        raise Stop(RECONNECT if outcome.status == optional.NEEDS_RECONNECT else (outcome.reason or outcome.status))
+        raise (Refused if outcome.this_one else Stop)(
+            RECONNECT if outcome.status == optional.NEEDS_RECONNECT else (outcome.reason or outcome.status))
     return [row for row in (outcome.value or {}).get("rows") or [] if isinstance(row, list | tuple)]
 
 
@@ -300,16 +334,25 @@ def _terms(service, end: str) -> None:
             "SELECT t.video_id, (SELECT MAX(at) FROM search_terms s WHERE s.video_id=t.video_id) asked FROM traffic_daily t "
             "WHERE t.source=? AND t.day>=? GROUP BY t.video_id HAVING SUM(t.views)>0 ORDER BY asked, SUM(t.views) DESC LIMIT ?",
             (SEARCH, start, TERMS_VIDEOS))]
-    for video in videos:
-        found = ask(service, start, end, "views", "insightTrafficSourceDetail", sort="-views", maxResults=TERMS_MOST,
-                    filters=f"video=={video};insightTrafficSourceType=={SEARCH}")
+
+    def ask_one(video: str) -> list[list]:
+        return ask(service, start, end, "views", "insightTrafficSourceDetail", sort="-views", maxResults=TERMS_MOST,
+                   filters=f"video=={video};insightTrafficSourceType=={SEARCH}")
+
+    asked = "INSERT OR REPLACE INTO search_terms (video_id, term, views, from_day, to_day, at) VALUES (?,?,?,?,?,?)"
+
+    def answered(video: str, found: list[list]) -> None:
         terms = {" ".join(str(r[0]).split())[:200]: _number(r[1], int) for r in found if len(r) >= 2}
         with db.connect() as con:
             con.execute("DELETE FROM search_terms WHERE video_id=?", (video,))
-            con.executemany(
-                "INSERT OR REPLACE INTO search_terms (video_id, term, views, from_day, to_day, at) VALUES (?,?,?,?,?,?)",
-                [(video, term, views, start, end, db.now_iso()) for term, views in [("", 0), *terms.items()]
-                 if views is not None and (term or not views)])
+            con.executemany(asked, [(video, term, views, start, end, db.now_iso()) for term, views in [("", 0), *terms.items()]
+                                    if views is not None and (term or not views)])
+
+    def refused(video: str) -> None:  # its turn comes again after the others
+        with db.connect() as con:
+            con.execute(asked, (video, "", 0, start, end, db.now_iso()))
+
+    one_by_one(videos, ask_one, answered, refused)
 
 
 def pull_where(service=None) -> dict:

@@ -18,7 +18,7 @@ call: the connection is gone or the quota is used up).
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -57,6 +57,8 @@ class Outcome:
     value: Any = None
     reason: str = ""
     retry_at: datetime | None = None
+    # skipped because of what was asked about (a 400 or a 404), not because of the connection
+    this_one: bool = field(default=False, compare=False)
 
 
 def reconnect_words(feature: str) -> str:
@@ -137,12 +139,12 @@ def _map_error(exc: BaseException, attempt: int, forbidden_reason: str, retry_un
         if early:  # a video can be unknown to the API for a moment after its upload
             return Outcome(RETRY, reason="The video is not visible yet; trying again later",
                            retry_at=_backoff(attempt))
-        return Outcome(SKIPPED, reason=GONE)
+        return Outcome(SKIPPED, reason=GONE, this_one=True)
     if status == 400:
         text400 = (message or reason or "YouTube refused the request")[:200]
         if early:
             return Outcome(RETRY, reason=text400, retry_at=_backoff(attempt))
-        return Outcome(SKIPPED, reason=text400)
+        return Outcome(SKIPPED, reason=text400, this_one=True)
     other = (message or reason or text)[:200]
     if early:
         return Outcome(RETRY, reason=other, retry_at=_backoff(attempt))

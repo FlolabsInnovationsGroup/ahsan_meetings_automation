@@ -5,7 +5,9 @@ writes one CSV file for every Pacific day, the first within about two days, with
 well. Files are kept there for 60 days. When YouTube corrects a day it writes a new file for it: that
 one replaces what was stored, and an older file never replaces a newer one.
 
-The click rate is stored as YouTube defines it, clicks divided by times shown (0 to 1).
+The click rate is stored as YouTube defines it, clicks divided by times shown (0 to 1). Should its files
+hold percent instead, one rate over 1 shows that, and from then on every file is read like that, also the
+days that are stored already.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from . import db, yta
 
 logger = get_logger(__name__)
 
-META_STATUS, META_SEEN = "reach_status", "reach_seen:"
+META_STATUS, META_SEEN, META_PERCENT = "reach_status", "reach_seen:", "reach_in_percent"
 NOT_ENABLED = ("The YouTube Reporting API is not turned on in the Google Cloud project. "
                "Turn it on there; how often videos were shown is skipped until then.")
 MOST_FILES = 200  # in one run; what is left follows the next day
@@ -68,10 +70,9 @@ def _day(text: str) -> str:
     return date.fromisoformat(f"{text[:4]}-{text[4:6]}-{text[6:8]}" if len(text) == 8 else text[:10]).isoformat()
 
 
-def _added(rows: list[dict], key: Callable, count: str, part: str) -> dict:
+def _added(rows: list[dict], key: Callable, count: str, part: str, scale: int) -> dict:
     """{key: (how many, the part of them)}: the rows of one key together."""
     out: dict = {}
-    scale = 100 if any((yta._number(r.get(part)) or 0) > 1 for r in rows) else 1  # in case they come as percent
     for row in rows:
         n, share = yta._number(row.get(count), int), yta._number(row.get(part))
         if n is None:
@@ -84,17 +85,31 @@ def _added(rows: list[dict], key: Callable, count: str, part: str) -> dict:
 _SHOWN, _RATE = "video_thumbnail_impressions", "video_thumbnail_impressions_ctr"
 
 
+def _scale(con, rows: list[dict]) -> int:
+    """100 when this channel's files hold the click rate in percent. Decided once for all days: on a quiet day
+    no video is over 1 percent, and the day alone would look like fractions."""
+    if con.execute("SELECT 1 FROM meta WHERE key=?", (META_PERCENT,)).fetchone():
+        return 100
+    if not any((yta._number(r.get(_RATE)) or 0) > 1 for r in rows):
+        return 1
+    con.execute("UPDATE reach_daily SET ctr=ctr/100.0")  # what came before was percent as well
+    con.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?,?)", (META_PERCENT, db.now_iso()))
+    return 100
+
+
 def _basic(con, day: str, rows: list[dict]) -> None:
+    scale = _scale(con, rows)
     con.execute("DELETE FROM reach_daily WHERE day=? AND source=''", (day,))
     con.executemany("INSERT INTO reach_daily (video_id, day, source, impressions, ctr) VALUES (?,?,'',?,?)", [
-        (video, day, n, rate) for video, (n, rate) in _added(rows, lambda r: r["video_id"], _SHOWN, _RATE).items()])
+        (video, day, n, rate) for video, (n, rate) in _added(rows, lambda r: r["video_id"], _SHOWN, _RATE, scale).items()])
 
 
 def _by_place(con, day: str, rows: list[dict]) -> None:
+    scale = _scale(con, rows)
     con.execute("DELETE FROM reach_daily WHERE day=? AND source!=''", (day,))
     con.executemany("INSERT INTO reach_daily (video_id, day, source, impressions, ctr) VALUES (?,?,?,?,?)", [
         (video, day, source, n, rate) for (video, source), (n, rate) in _added(
-            rows, lambda r: (r["video_id"], r.get("traffic_source_type") or "unknown"), _SHOWN, _RATE).items()])
+            rows, lambda r: (r["video_id"], r.get("traffic_source_type") or "unknown"), _SHOWN, _RATE, scale).items()])
 
 
 def _end_screens(con, day: str, rows: list[dict]) -> None:
