@@ -640,3 +640,18 @@ def test_an_id_in_capitals_is_answered_as_it_was_sent():
     side = _tests("m1").give("full")
     assert side.experiment_id == sent and experiments.columns("m1", "full")["experiment_id"] == sent
     assert experiments.find(sent.lower())["id"] == sent
+
+
+def test_the_pictures_of_topic_videos_are_asked_for_by_their_own_numbers(monkeypatch, tmp_path):
+    """Topic 1 could not be made, and topic 2 is on the side with our own picture."""
+    import deliver
+
+    publishing.save({"thumbnail_mode": "off"}, ANN)
+    started = []
+    monkeypatch.setattr("slice.profile.probe_header", lambda path: started.append(path) or 1 / 0)
+    sides = SimpleNamespace(cfg=lambda kind, n, base: SimpleNamespace(thumbnail_mode="custom" if n == 2 else "off"))
+    job = JobRecord(job_id="m1", status=JobStatus.QUEUED, title=TEAM)
+    deliver._topic_thumbnails(job, tmp_path, "a.mp4", [{"file": "topic/topic_02.mp4"}], sides)
+    assert started
+    deliver._topic_thumbnails(job, tmp_path, "a.mp4", [{"file": "topic/topic_01.mp4"}], sides)
+    assert len(started) == 1
