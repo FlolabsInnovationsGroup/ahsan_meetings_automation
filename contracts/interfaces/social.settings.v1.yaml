@@ -35,7 +35,6 @@ tools:
               caller_may_change: {type: boolean}
               testable: {type: boolean}
               test_values: {type: [array, "null"]}
-              growth_may_change: {type: boolean, deprecated: true, description: "Old name of caller_may_change."}
         next_cursor: {type: [string, "null"], maxLength: 200}
   - name: apply_setting
     kind: action

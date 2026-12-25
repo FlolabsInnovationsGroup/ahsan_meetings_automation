@@ -65,14 +65,3 @@ events:
         kind: {type: string}
         title: {type: string}
         severity: {type: string}
-  - type: growth.alert.v1
-    summary: Old name of growth.alert.raised.v1.
-    deprecated: true
-    data:
-      type: object
-      required: [alert_id, kind, title, severity]
-      properties:
-        alert_id: {type: string}
-        kind: {type: string}
-        title: {type: string}
-        severity: {type: string}
