@@ -134,6 +134,12 @@ def keep(job: JobRecord, *, old: bool = False) -> bool:
     return True
 
 
+def _still_in(folder, source: str) -> list[dict]:
+    from decide import privacy
+
+    return privacy.still_in(folder, source)
+
+
 def _keep(job: JobRecord, old: bool) -> None:
     from ledger import uploads
     from publish import describe
@@ -153,7 +159,9 @@ def _keep(job: JobRecord, old: bool) -> None:
     team_key, team = _team(topic, job.title)
     verdict = allowed(topic, meeting_id, team_key, title=job.title)
     private = verdict.reason in (NEVER_POST, TEAM_OFF)  # nothing that was said in it is written down
-    tell = here and not private
+    # a line that waits for an answer, or one called private that these videos still have, is in the topics and chapters
+    held = here and (job.private_open > 0 or bool(_still_in(folder, uploads.source_of(job))))
+    tell = here and not private and not held
     try:
         minutes = float(info.get("duration_min"))
     except (TypeError, ValueError):
@@ -183,6 +191,8 @@ def _keep(job: JobRecord, old: bool) -> None:
                 created_at=db.when(job.created_at) or now,
                 finished_at=(before or {}).get("finished_at") or db.when(job.updated_at) or now,
                 updated_at=now, seen=seen)
+        if held:  # what an earlier look wrote down goes too; the answer or the next render brings them back
+            db.put(con, "meeting", (job.job_id,), topics=None, chapters=None)
         if here and (before or {}).get("files_gone_at"):
             db.put(con, "meeting", (job.job_id,), files_gone_at=None)
         if (before or {}).get("replaced_at"):  # it was thrown away and is back after all
@@ -260,7 +270,11 @@ def _keep_reel(con, job: JobRecord, index: int, info, row: dict, words, cover: f
         excerpt=" ".join(text.split())[:MAX_EXCERPT] or None, cover_at_s=cover,
         undecided=1 if undecided and before is None else None,
         created_at=(before or {}).get("created_at") or _made_at(job, index) or now)
-    if (before or {}).get("withdrawn_reason") == "owner":  # rendered again after it was gone
+    if job.private_in_shorts:  # the owner called a line in it private: whoever has the reel must take it down
+        if not (before or {}).get("withdrawn_at"):
+            db.put(con, "reel", (reel_id,), withdrawn_at=now, withdrawn_reason="owner", withdrawn_told=0)
+            changed = True
+    elif (before or {}).get("withdrawn_reason") == "owner":  # rendered again after it was gone, or the answer was taken back
         db.put(con, "reel", (reel_id,), withdrawn_at=None, withdrawn_reason=None, withdrawn_told=0)
         changed = True
     if changed:

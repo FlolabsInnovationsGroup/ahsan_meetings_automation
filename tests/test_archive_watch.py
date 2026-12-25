@@ -10,8 +10,9 @@ import api.main as api_main
 from api.jobs import job_store
 from api.queue import delete_job_files
 from archive import db, keep, upkeep, watch
+from decide import privacy
 from ledger import files
-from ledger.uploads import get_ledger
+from ledger.uploads import get_ledger, source_of
 from publish import settings as pub_settings
 from publish import youtube_extra
 from tests.contract_check import check_event
@@ -262,3 +263,49 @@ def test_a_daily_copy_is_made(rt):
     made = copy.stat().st_mtime_ns
     upkeep.run()
     assert copy.stat().st_mtime_ns == made  # not every round
+
+
+def test_a_line_called_private_takes_the_reels_back_until_the_answer_is_taken_back(rt, client, hub, channel):
+    pub_settings.save({"scheduled": False})
+    job = _publish()
+    before = _call(client, hub, "list_reels").json()["result"]["reels"]
+    assert before
+    since = max(r["updated_at"] for r in before)
+
+    job.private_in_shorts = 1  # "that is private", about a line the settings had let through
+    job_store.update(job)
+    keep.keep(job)
+    for _ in range(3):
+        upkeep.run()
+    told = _events(rt, WITHDRAWN)
+    assert {(e["reel_id"], e["reason_code"]) for e in told} == {(r["reel_id"], "owner") for r in before}
+    assert len(told) == len(before)  # each one once
+    said = _call(client, hub, "check_reel", {"reel_id": "pub-9:short_01"}).json()["result"]
+    assert said["allowed"] is False and said["reason_code"] == "withdrawn"
+
+    job.private_in_shorts = 0  # the answer is taken back
+    job_store.update(job)
+    keep.keep(job)
+    upkeep.run()
+    assert _call(client, hub, "check_reel", {"reel_id": "pub-9:short_01"}).json()["result"]["allowed"] is True
+    changed = _call(client, hub, "list_reels", {"changed_since": since}).json()["result"]["reels"]
+    assert {r["reel_id"] for r in changed} == {r["reel_id"] for r in before}
+    assert len(_events(rt, WITHDRAWN)) == len(before)
+
+
+def test_the_topics_of_a_meeting_wait_for_the_answer_about_a_private_line(rt, client, hub):
+    def topics():
+        return _call(client, hub, "list_meetings").json()["result"]["meetings"][0]["topics"]
+
+    job = _finished_job("pub-9")
+    keep.keep(job)
+    assert topics() == ["The plan", "Questions"]
+    job.private_open = 1
+    keep.keep(job)
+    assert topics() == []  # what was written down before went too
+    job.private_open = 0
+    keep.keep(job)
+    assert topics() == ["The plan", "Questions"]
+    privacy.answer(source_of(job), ["a-line"], "private")  # and these videos still have it
+    keep.keep(job)
+    assert topics() == []
