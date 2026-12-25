@@ -11,9 +11,11 @@ import hashlib
 import logging
 import re
 import uuid
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -69,6 +71,8 @@ _GOING_ON = {"what is going on", "what's going on", "how do things stand"}
 _WAITS = {"what waits for me", "what is waiting for me", "what needs me"}
 _DECIDE = {"what do i still have to decide", "what do i have to decide"}
 _COST = {"what did the ai cost", "what did the ai cost this month"}
+_HAPPENED = {f"what {has}happened {when}": days for has in ("", "has ") for when, days in (("since yesterday", 1), ("today", 0))}
+_FIRST = {"failed": 0, "public": 1, "change": 2}  # of what happened; the work of every day comes last
 LISTED = 10  # things of one buddy in an answer that code gives; the rest is counted
 _HELP = {"help", "help me", "what can you do", "what can i ask", "what can i say"}
 EXAMPLES = ("What waits for me?", "What happened since yesterday?", "What do I still have to decide?", "What did the AI cost?")
@@ -481,8 +485,10 @@ class Chat:
         if word in _COST:
             said = self.backend.costs(30).get("sentence")
             return self._finish(run, said, told=True) if said else None
-        members, tell = list(self.backend.members()), {**dict.fromkeys(_WAITS, self._waiting), **dict.fromkeys(
-            _DECIDE, self._undecided), **dict.fromkeys(_GOING_ON, self._status)}.get(word)
+        members, tell = list(self.backend.members()), {
+            **dict.fromkeys(_WAITS, self._waiting), **dict.fromkeys(_DECIDE, self._undecided),
+            **dict.fromkeys(_GOING_ON, self._status),
+            **{asked: partial(self._happened, days) for asked, days in _HAPPENED.items()}}.get(word)
         if tell is None:
             found = _STATUS.fullmatch(word)
             what = found and (found["of"] or found["whose"] or "").removeprefix("the ")
@@ -494,10 +500,12 @@ class Chat:
         return self._finish(run, "\n".join(self._named({"buddy": m.id}, self._told_by(run, m, tell)) for m in members), told=True)
 
     def _told_by(self, run: _Run, member: Member, tell: Callable[[_Run, Member], str]) -> str:
-        """These words are kept, so no private title is among them, whatever the buddy tells about it."""
+        """These words are kept, so no private title is among them, whichever buddy tells about it."""
         try:
-            text, private = tell(run, member), self._private(run, member.id)
-            return private.hide(text) if private else text
+            text = tell(run, member)
+            for private in [self._private(run, m.id) for m in self.backend.members()]:
+                text = private.hide(text) if private else text
+            return text
         except BuddyError as exc:
             return _sentence(exc.message)
         except Exception:  # noqa: BLE001 - one broken buddy must not hide the others
@@ -524,6 +532,32 @@ class Chat:
         return _listing("1 thing waits for you." if n == 1 else f"{n} things wait for you.", [
             f"{PRIVATE}." if i["private_title"] else f"{full_name(i['title'], i.get('platform'))}: {_sentence(i['why'])}"
             for i in out["items"]], n)
+
+    def _happened(self, days: int, run: _Run, member: Member) -> str:
+        """What failed first, then what went out. A line that comes again and again is told once."""
+        since = (run.now - timedelta(days=days)).replace(hour=0, minute=0, second=0, microsecond=0)
+        rows, cursor = [], None
+        while len(rows) < 250:
+            out = self.backend.call(member.id, "console_activity", {
+                "since": since.isoformat(), **({"cursor": cursor} if cursor else {})}, run.who)
+            rows += out["entries"]
+            if not (cursor := out["next_cursor"]):
+                break
+        when = "since yesterday" if days else "today"
+        if not rows:
+            return f"Nothing happened {when}."
+        times, newest = Counter(e["text"] for e in rows), {e["text"]: e for e in reversed(rows)}
+        lines = [f"{_sentence(e['text'])} ({f'{times[text]} times' if times[text] > 1 else self._at(run, e['at'])})"
+                 for text, e in sorted(newest.items(), key=lambda x: (_FIRST.get(x[1]["kind"], 3), rows.index(x[1])))]
+        if len(lines) > LISTED and member.page_url:
+            run.answer.links.append({"label": member.name, "url": member.page_url})
+        many = "1 thing" if len(rows) == 1 else f"{'More than ' if cursor else ''}{len(rows)} things"
+        return _listing(f"{many} happened {when}.", lines, len(lines))
+
+    @staticmethod
+    def _at(run: _Run, at: str) -> str:
+        """In the owner's zone: "Tue 09:05"."""
+        return datetime.fromisoformat(at).astimezone(run.now.tzinfo).strftime("%a %H:%M")
 
     def _undecided(self, run: _Run, member: Member) -> str:
         rows = [s for s in every_setting(self.backend, member.id, {}, run.who) if s.get("owner_choice") and not s.get("chosen")]
